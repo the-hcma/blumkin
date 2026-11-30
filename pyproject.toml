@@ -35,11 +35,11 @@ dependencies = [
     "azure-identity>=1.27.0",
     "click>=8.5.1",
     "google-api-python-client>=2.202.0",
-    "google-auth>=2.62.2",
+    "google-auth>=2.63.0",
     "google-auth-httplib2>=0.4.4",
     "google-auth-oauthlib>=1.5.0",
     "httplib2>=0.32.1",
-    "icalendar>=7.3.0",
+    "icalendar>=7.3.2",
     "mcp>=2.3.0",
     "msal>=1.39.0",
     # msgraph-core 1.5.2 is the first release whose AsyncGraphTransport honors
@@ -63,7 +63,7 @@ dependencies = [
     "keyring>=25.7.0; sys_platform == 'darwin'",
     "oauthlib>=4.0.1",
     "pyjwt>=2.15.1",
-    "certifi>=2026.10.23",
+    "certifi>=2026.11.20",
     "pillow>=13.0.0",
     "opentelemetry-api>=1.45.2",
     "pexpect>=4.9.0",
@@ -75,7 +75,7 @@ dependencies = [
 dev = [
     "keyring>=25.7.0",
     "openpyxl>=3.1.5",
-    "pdfplumber>=0.11.10",
+    "pdfplumber>=0.11.11",
     "pyright>=1.1.414",
     "pytest>=9.2.0",
     "ruff>=0.17.6",
@@ -87,7 +87,7 @@ dev = [
 keychain = ["keyring>=25.7.0"]
 mcp = ["mcp>=2.3.0"]
 ocr = ["pytesseract>=0.3", "pdf2image>=1.17", "pillow>=13.0.0"]
-pdf = ["pdfplumber>=0.11.10"]
+pdf = ["pdfplumber>=0.11.11"]
 xlsx = ["openpyxl>=3.1.5"]
 
 [project.scripts]
@@ -144,7 +144,7 @@ package = true
 [dependency-groups]
 dev = [
     "openpyxl>=3.1.5",
-    "pdfplumber>=0.11.10",
+    "pdfplumber>=0.11.11",
     "pyright>=1.1.414",
     "pytest>=9.2.0",
     "ruff>=0.17.6",
