@@ -291,6 +291,31 @@ def test_the_mix_delays_each_cue_to_its_start_and_mixes_them_without_rescaling()
     assert graph.endswith("[mixed]apad=whole_dur=9.000[mix]")  # padded to the video's length
 
 
+def test_the_mix_is_encoded_at_48_khz_to_avoid_ffmpeg_9_1s_aac_hang(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: dict[str, Any] = {}
+
+    def fake_run(command: list[str], **kwargs: Any) -> Any:
+        seen["command"] = command
+        return SimpleNamespace(returncode=0, stderr="")
+
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    target = tmp_path / "mix.m4a"
+    target.write_bytes(b"x")
+    spoken = [
+        narration.Spoken(cue=narration.Cue(t=0.0, text="hi"), path=tmp_path / "a.wav", seconds=1.0)
+    ]
+    placements = [narration.Placement(planned=0.5, start=0.5, seconds=1.0)]
+
+    narration.mix_track(spoken, placements, 8.687, target)
+
+    command = seen["command"]
+    assert command[command.index("-ar") + 1] == "48000"
+    assert command[command.index("-c:a") + 1] == "aac"
+
+
 # --------------------------------------------------------------------------- the engine
 
 

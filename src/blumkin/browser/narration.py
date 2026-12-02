@@ -395,6 +395,11 @@ def synthesize_cues(
     return spoken
 
 
+# ffmpeg 9.1's native AAC encoder never returns on this mono 24 kHz mix at 96 kbps (CPU at 100%,
+# SIGTERM ignored). Encoding at 48 kHz avoids it; the mix itself stays at MIX_RATE.
+AAC_RATE = 48000
+
+
 def mix_filter(placements: Sequence[Placement], total: float) -> str:
     """The `ffmpeg` filter graph that delays each cue to its start, mixes them and pads the
     result with silence to `total` seconds, so the sound track is as long as the video."""
@@ -422,7 +427,8 @@ def mix_track(
         command += ["-i", str(item.path)]
     command += [
         "-filter_complex", mix_filter(placements, total), "-map", "[mix]",
-        "-t", f"{total:.3f}", "-c:a", "aac", "-b:a", "96k", "-f", "ipod", str(target),
+        "-t", f"{total:.3f}", "-c:a", "aac", "-b:a", "96k", "-ar", str(AAC_RATE),
+        "-f", "ipod", str(target),
     ]  # fmt: skip
     try:
         done = subprocess.run(  # noqa: S603 - a fixed command with paths this module made
