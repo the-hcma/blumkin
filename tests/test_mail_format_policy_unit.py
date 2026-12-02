@@ -240,3 +240,39 @@ def test_a_body_that_repeats_an_html_only_signature_template_is_refused(
     object.__setattr__(cfg.mail_signature, "html_template", "<p>Custom Signer</p>")
     with pytest.raises(ValueError, match="already ends with a signature"):
         append_mail_signature("<p>Hi</p><p>Custom Signer</p>", body_type="html", config=cfg)
+
+
+def test_one_authored_font_that_differs_from_the_preference_is_allowed(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    body, label, _ = resolve_mail_body(
+        body='<div style="font-family:Arial;font-size:14.6667px">Hi</div>',
+        body_type="html",
+        config=cfg,
+    )
+    assert "Arial" in append_mail_signature(body, body_type=label, config=cfg)
+
+
+def test_authored_fonts_that_mix_are_still_refused_inside_the_preference_wrapper(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    body, label, _ = resolve_mail_body(
+        body='<p style="font-family:Arial">A</p><p style="font-family:Georgia">B</p>',
+        body_type="html",
+        config=cfg,
+    )
+    with pytest.raises(ValueError, match="mixes font families"):
+        append_mail_signature(body, body_type=label, config=cfg)
+
+
+@pytest.mark.parametrize("closing", ["Thanks, Ada", "Let's ask Ada", "Thanks for the help, Ada"])
+def test_addressing_someone_who_shares_the_first_name_is_not_a_signature(
+    tmp_path: Path, monkeypatch, closing: str
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    body, label, _ = resolve_mail_body(
+        body=f"Call me later.\n\n{closing}", body_type="markdown", config=cfg
+    )
+    assert "Engineer" in append_mail_signature(body, body_type=label, config=cfg)

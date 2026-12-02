@@ -140,25 +140,53 @@ def validate_no_double_signature(
     """
     if not config.message_policy.forbid_double_signature:
         return
-    configured = config.mail_signature
-    names = [part for part in (configured.name.strip(),) if part]
-    if names:
-        names.append(names[0].split()[0])
-    tail = _plain_lines(content, body_type=body_type)[-3:]
+    full_name = config.mail_signature.name.strip().casefold()
+    first_name = full_name.split()[0] if full_name else ""
+    lines = _plain_lines(content, body_type=body_type)
     signature_lines = {line.casefold() for line in _plain_lines(signature_text, body_type="html")}
-    for line in tail:
+    for index in range(max(0, len(lines) - 3), len(lines)):
+        line = lines[index]
         stripped = line.strip(" ,.;:-").casefold()
-        ends_with_name = any(
-            re.search(rf"(?<!\w){re.escape(name.casefold())}$", stripped) is not None
-            and len(stripped.split()) <= len(name.split()) + 2
-            for name in names
+        previous = lines[index - 1].strip(" ,.;:-").casefold() if index else ""
+        # The full name at the end of a short line is a signature. The first name counts only
+        # on a line of its own right after a closing word ("Best,"), so "Thanks, Ada" or
+        # "Let's ask Ada", addressed to someone who shares the first name, is not refused.
+        is_signature = (
+            bool(full_name)
+            and re.search(rf"(?<!\w){re.escape(full_name)}$", stripped) is not None
+            and len(stripped.split()) <= len(full_name.split()) + 2
+        ) or (
+            bool(first_name)
+            and stripped == first_name
+            and (previous in _CLOSING_WORDS or index == 0)
         )
-        if ends_with_name or (stripped and stripped in signature_lines):
+        if is_signature or (stripped and stripped in signature_lines):
             raise ValueError(
                 f"mail body already ends with a signature ({line.strip()!r}) and the configured "
                 "[mail.signature] would be appended as well; drop the sign-off from the body, "
                 "or pass --no-signature (see docs/outbound-message-policy.md)"
             )
+
+
+_CLOSING_WORDS = frozenset(
+    {
+        "all the best",
+        "best",
+        "best regards",
+        "best wishes",
+        "cheers",
+        "kind regards",
+        "many thanks",
+        "regards",
+        "respectfully",
+        "sincerely",
+        "thank you",
+        "thanks",
+        "warm regards",
+        "yours",
+        "yours truly",
+    }
+)
 
 
 def _plain_lines(content: str, *, body_type: str) -> list[str]:

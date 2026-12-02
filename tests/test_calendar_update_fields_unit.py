@@ -138,6 +138,25 @@ def test_graph_update_converting_all_day_to_timed_with_attendees_needs_a_teams_l
     client.me.events.by_event_id.return_value.patch.assert_not_awaited()
 
 
+def test_graph_update_with_attendees_on_a_personal_account_needs_no_teams_link(
+    monkeypatch,
+) -> None:
+    client = _graph_client(
+        monkeypatch, existing=SimpleNamespace(id="evt-1", is_all_day=False, online_meeting=None)
+    )
+    monkeypatch.setattr(
+        "blumkin.skills.calendar_writes.load_config",
+        lambda: SimpleNamespace(
+            default_tz=_NY,
+            client_id="x",
+            account_type="personal",
+            message_policy=MessagePolicyConfig(),
+        ),
+    )
+    asyncio.run(calendar_update(event_id="evt-1", with_emails=["sam@example.com"], tz_name=_NY))
+    assert [a.email_address.address for a in _posted(client).attendees] == ["sam@example.com"]
+
+
 def test_graph_update_without_attendees_needs_no_teams_link(monkeypatch) -> None:
     client = _graph_client(monkeypatch)
     asyncio.run(calendar_update(event_id="evt-1", subject="Renamed", tz_name=_NY))

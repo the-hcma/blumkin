@@ -239,7 +239,9 @@ def append_mail_signature(
     """
     validate_outbound_text(content, config=config, field_name="mail body")
     if body_type == "html":
-        validate_mail_html_format(content, config=config, field_name="mail body")
+        validate_mail_html_format(
+            _authored_html(content, config), config=config, field_name="mail body"
+        )
     signature = config.mail_signature
     if no_signature or not signature.enabled:
         return content
@@ -2592,14 +2594,31 @@ def _apply_font_preference(html_body: str, config: BlumkinConfig | None) -> str:
     prefs = getattr(config, "preferences", None)
     if prefs is None:
         return html_body
+    opening = _font_wrapper_open(config)
+    if not opening:
+        return html_body
+    return f"{opening}{html_body}</div>"
+
+
+def _font_wrapper_open(config: BlumkinConfig | None) -> str:
+    """The opening tag ``_apply_font_preference`` wraps a body in, or ``""`` with no preference."""
+    prefs = getattr(config, "preferences", None)
+    if prefs is None:
+        return ""
     declarations: list[str] = []
     if prefs.font_name:
         declarations.append(f"font-family:{html_lib.escape(prefs.font_name, quote=True)}")
     if prefs.font_size is not None:
         declarations.append(f"font-size:{prefs.font_size}pt")
-    if not declarations:
-        return html_body
-    return f'<div style="{";".join(declarations)}">{html_body}</div>'
+    return f'<div style="{";".join(declarations)}">' if declarations else ""
+
+
+def _authored_html(content: str, config: BlumkinConfig) -> str:
+    """The body without the preference wrapper, so the font rule checks only what was written."""
+    opening = _font_wrapper_open(config)
+    if opening and content.startswith(opening) and content.endswith("</div>"):
+        return content[len(opening) : -len("</div>")]
+    return content
 
 
 def _compose_wire_label(raw: str | None, config: BlumkinConfig | None = None) -> MailBodyType:
