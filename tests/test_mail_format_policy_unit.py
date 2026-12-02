@@ -195,3 +195,48 @@ def test_format_rule_can_be_switched_off(tmp_path: Path, monkeypatch) -> None:
     assert append_mail_signature(
         "First<br><br>Second", body_type="html", config=cfg, no_signature=True
     )
+
+
+def test_one_font_with_other_attributes_after_the_style_is_not_mixed(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    html = (
+        '<p style="font-family:Arial" id="a">One</p><p style="font-family:Arial" class="b">Two</p>'
+        '<span style="font-size:11pt" id="c">x</span><span style="font-size:11pt">y</span>'
+    )
+    assert append_mail_signature(html, body_type="html", config=cfg, no_signature=True) == html
+
+
+def test_a_font_list_counts_by_its_first_family(tmp_path: Path, monkeypatch) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    html = (
+        '<div style="font-family:Calibri, sans-serif;font-size:11pt">'
+        '<p style="font-family:Calibri">Hi</p></div>'
+    )
+    assert append_mail_signature(html, body_type="html", config=cfg, no_signature=True) == html
+
+
+def test_escaped_br_text_is_not_a_paragraph_break(tmp_path: Path, monkeypatch) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    html = "<p>Do not use &lt;br&gt;&lt;br&gt; here.</p>"
+    assert append_mail_signature(html, body_type="html", config=cfg, no_signature=True) == html
+
+
+def test_br_with_only_whitespace_between_is_still_a_paragraph_break(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match="consecutive <br> tags"):
+        append_mail_signature("A<br> \n <br/>B", body_type="html", config=cfg, no_signature=True)
+
+
+def test_a_body_that_repeats_an_html_only_signature_template_is_refused(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    object.__setattr__(cfg.mail_signature, "name", "")
+    object.__setattr__(cfg.mail_signature, "title", "")
+    object.__setattr__(cfg.mail_signature, "html_template", "<p>Custom Signer</p>")
+    with pytest.raises(ValueError, match="already ends with a signature"):
+        append_mail_signature("<p>Hi</p><p>Custom Signer</p>", body_type="html", config=cfg)

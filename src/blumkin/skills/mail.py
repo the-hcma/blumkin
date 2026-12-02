@@ -260,7 +260,7 @@ def append_mail_signature(
         content,
         config=config,
         body_type=body_type,
-        signature_text=render_mail_signature(signature, body_type="text"),
+        signature_text=render_mail_signature(signature, body_type="html"),
     )
     if body_type == "html":
         # The signature sits outside the body's font wrapper, so give it the same

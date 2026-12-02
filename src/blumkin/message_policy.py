@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import re
+from html.parser import HTMLParser
 
 from blumkin.config import BlumkinConfig
 
@@ -55,23 +56,27 @@ def validate_invite_has_teams_link(
 
 
 def validate_mail_html_format(content: str, *, config: BlumkinConfig, field_name: str) -> None:
-    """Reject HTML mail that mixes fonts or fakes paragraph spacing with ``<br><br>``."""
+    """Reject HTML mail that mixes fonts or fakes paragraph spacing with ``<br><br>``.
+
+    Reads real ``style`` attributes and real ``<br>`` elements (escaped text such as
+    ``&lt;br&gt;`` is only text). A font list counts by its first family.
+    """
     if not config.message_policy.require_consistent_mail_format:
         return
-    content = html.unescape(content)
-    families = {_normalize_css(m) for m in _FONT_FAMILY_RE.findall(content)}
-    if len(families) > 1:
+    scan = _HtmlFormatScan()
+    scan.feed(content)
+    scan.close()
+    if len(scan.families) > 1:
         raise ValueError(
-            f"{field_name} mixes font families ({', '.join(sorted(families))}); "
+            f"{field_name} mixes font families ({', '.join(sorted(scan.families))}); "
             "use one font family throughout (see docs/outbound-message-policy.md)"
         )
-    sizes = {_normalize_css(m) for m in _FONT_SIZE_RE.findall(content)}
-    if len(sizes) > 1:
+    if len(scan.sizes) > 1:
         raise ValueError(
-            f"{field_name} mixes font sizes ({', '.join(sorted(sizes))}); "
+            f"{field_name} mixes font sizes ({', '.join(sorted(scan.sizes))}); "
             "use one font size throughout (see docs/outbound-message-policy.md)"
         )
-    if _FAKE_PARAGRAPH_BREAK_RE.search(content):
+    if scan.consecutive_br:
         raise ValueError(
             f"{field_name} separates paragraphs with consecutive <br> tags; "
             "put each paragraph in its own <p> (or use a blank line in markdown) "
@@ -80,12 +85,58 @@ def validate_mail_html_format(content: str, *, config: BlumkinConfig, field_name
         )
 
 
+class _HtmlFormatScan(HTMLParser):
+    """Collects the font families and sizes set by ``style`` attributes, and ``<br><br>``."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.families: set[str] = set()
+        self.sizes: set[str] = set()
+        self.consecutive_br = False
+        self._after_br = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "br":
+            if self._after_br:
+                self.consecutive_br = True
+            self._after_br = True
+        else:
+            self._after_br = False
+        for name, value in attrs:
+            if name.lower() == "style" and value:
+                self._read_style(value)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag: str) -> None:
+        self._after_br = False
+
+    def handle_data(self, data: str) -> None:
+        if data.strip():
+            self._after_br = False
+
+    def _read_style(self, style: str) -> None:
+        for declaration in style.split(";"):
+            prop, _, value = declaration.partition(":")
+            prop = prop.strip().casefold()
+            value = value.strip()
+            if not value:
+                continue
+            if prop == "font-family":
+                first = value.split(",")[0]
+                self.families.add(re.sub(r"[\s'\"]+", "", first).casefold())
+            elif prop == "font-size":
+                self.sizes.add(re.sub(r"\s+", "", value).casefold())
+
+
 def validate_no_double_signature(
     content: str, *, config: BlumkinConfig, body_type: str, signature_text: str
 ) -> None:
     """Refuse a body that already ends in a sign-off when blumkin is about to append one.
 
-    ``signature_text`` is the plain text of the configured signature that would be appended.
+    ``signature_text`` is the HTML (or plain text) rendering of the signature that would be
+    appended; it is reduced to text lines before comparing.
     """
     if not config.message_policy.forbid_double_signature:
         return
@@ -94,7 +145,7 @@ def validate_no_double_signature(
     if names:
         names.append(names[0].split()[0])
     tail = _plain_lines(content, body_type=body_type)[-3:]
-    signature_lines = {line.casefold() for line in _plain_lines(signature_text, body_type="text")}
+    signature_lines = {line.casefold() for line in _plain_lines(signature_text, body_type="html")}
     for line in tail:
         stripped = line.strip(" ,.;:-").casefold()
         ends_with_name = any(
@@ -110,18 +161,9 @@ def validate_no_double_signature(
             )
 
 
-def _normalize_css(value: str) -> str:
-    return re.sub(r"[\s'\"]+", "", value).casefold()
-
-
 def _plain_lines(content: str, *, body_type: str) -> list[str]:
     text = content
     if body_type == "html":
         text = re.sub(r"(?i)<\s*(br|/p|/div|/li|/h[1-6])\b[^>]*>", "\n", text)
         text = html.unescape(re.sub(r"<[^>]+>", "", text))
     return [line.strip() for line in text.splitlines() if line.strip()]
-
-
-_FAKE_PARAGRAPH_BREAK_RE = re.compile(r"(?i)<br\s*/?>\s*<br\s*/?>")
-_FONT_FAMILY_RE = re.compile(r"(?i)font-family\s*:\s*([^;<>]+)")
-_FONT_SIZE_RE = re.compile(r"(?i)font-size\s*:\s*([^;<>]+)")
