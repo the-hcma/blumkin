@@ -250,3 +250,15 @@ def test_no_signed_in_user_stops_before_creating_a_chat(monkeypatch, tmp_path: P
     with pytest.raises(RuntimeError, match="signed-in user"):
         asyncio.run(chat_send(draft_id=draft["draft"]["id"], config=cfg))
     client.chats.post.assert_not_awaited()
+
+
+def test_an_expired_session_in_the_people_lookup_stays_an_auth_error(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from msgraph.generated.models.o_data_errors.o_data_error import ODataError
+
+    _no_chat(monkeypatch)
+    expired = ODataError(response_status_code=401)
+    monkeypatch.setattr("blumkin.skills.chat.people_resolve", AsyncMock(side_effect=expired))
+    with pytest.raises(ODataError):
+        asyncio.run(chat_draft(with_name="Sam", text="hi", config=_cfg(tmp_path)))

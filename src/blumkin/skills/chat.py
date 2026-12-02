@@ -954,6 +954,8 @@ async def _person_for_new_chat(
     except LookupError:
         raise cause from None
     except ODataError as err:
+        if _is_reauth_error(err):
+            raise  # an expired session stays an auth failure (EXIT_AUTH), not a missing chat
         # People.Read not consented or the lookup refused: say so, never a bare Graph error.
         raise LookupError(
             f"{cause} (the people lookup to start a new chat failed: "
