@@ -68,12 +68,12 @@ def validate_mail_html_format(content: str, *, config: BlumkinConfig, field_name
     scan = _scan_html(content)
     if len(scan.families) > 1:
         raise ValueError(
-            f"{field_name} mixes font families ({', '.join(sorted(scan.families))}); "
+            f"{field_name} mixes font families ({_labels(scan.families)}); "
             "use one font family throughout (see docs/outbound-message-policy.md)"
         )
     if len(scan.sizes) > 1:
         raise ValueError(
-            f"{field_name} mixes font sizes ({', '.join(sorted(scan.sizes))}); "
+            f"{field_name} mixes font sizes ({_labels(scan.sizes)}); "
             "use one font size throughout (see docs/outbound-message-policy.md)"
         )
     if scan.consecutive_br:
@@ -83,6 +83,10 @@ def validate_mail_html_format(content: str, *, config: BlumkinConfig, field_name
             "so the spacing renders the same in every client "
             "(see docs/outbound-message-policy.md)"
         )
+
+
+def _labels(values: dict[str, str | None]) -> str:
+    return ", ".join(sorted(key or "client default" for key in values))
 
 
 def body_font_declarations(content: str) -> str:
@@ -122,7 +126,8 @@ def _family_key(value: str) -> str:
 
 
 _VOID_TAGS = frozenset({"area", "base", "br", "col", "hr", "img", "input", "link", "meta", "wbr"})
-_CSS_KEEP = frozenset({"inherit", "initial", "unset", "revert"})
+_CSS_INHERIT = frozenset({"inherit", "unset"})
+_CSS_RESET = frozenset({"initial", "revert"})
 _FONT_SHORTHAND_RE = re.compile(
     r"(?:^|\s)(\d+(?:\.\d+)?(?:px|pt|em|rem|%))(?:/\S+)?\s+(?P<family>\S.*)$", re.IGNORECASE
 )
@@ -186,7 +191,14 @@ class _HtmlFormatScan(HTMLParser):
             prop, _, value = declaration.partition(":")
             prop = prop.strip().casefold()
             value = re.sub(r"\s*!important\s*$", "", value.strip(), flags=re.IGNORECASE)
-            if not value or value.casefold() in _CSS_KEEP:
+            keyword = value.casefold()
+            if not value or keyword in _CSS_INHERIT:
+                continue
+            if keyword in _CSS_RESET:  # back to the client default, not the parent's font
+                if prop in ("font-family", "font"):
+                    family = None
+                if prop in ("font-size", "font"):
+                    size = None
                 continue
             if prop == "font-family":
                 family = value

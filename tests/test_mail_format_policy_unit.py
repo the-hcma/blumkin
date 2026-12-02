@@ -339,3 +339,66 @@ def test_signature_punctuation_does_not_hide_a_duplicate(tmp_path: Path, monkeyp
     object.__setattr__(cfg.mail_signature, "html_template", "<p>Custom Signer.</p>")
     with pytest.raises(ValueError, match="already ends with a signature"):
         append_mail_signature("<p>Hi</p><p>Custom Signer.</p>", body_type="html", config=cfg)
+
+
+def test_unstyled_text_is_named_as_the_client_default_in_the_error(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    with pytest.raises(
+        ValueError,
+        match=r"mixes font families \(arial, client default\)|"
+        r"mixes font families \(client default, arial\)",
+    ):
+        append_mail_signature(
+            '<p style="font-family:Arial">A</p><p>B</p>',
+            body_type="html",
+            config=cfg,
+            no_signature=True,
+        )
+
+
+def test_a_family_on_some_elements_and_a_size_on_others_is_mixed_without_a_wrapper(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    html = '<p style="font-family:Arial">A</p><p style="font-size:11pt">B</p>'
+    with pytest.raises(ValueError, match="mixes font"):
+        append_mail_signature(html, body_type="html", config=cfg, no_signature=True)
+
+
+@pytest.mark.parametrize("keyword", ["initial", "revert"])
+def test_initial_resets_to_the_client_default_so_it_is_a_different_font(
+    tmp_path: Path, monkeypatch, keyword: str
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    html = (
+        '<div style="font-family:Arial;font-size:11pt">'
+        f'<span style="font-family:{keyword}">x</span><span>y</span></div>'
+    )
+    with pytest.raises(ValueError, match="mixes font families"):
+        append_mail_signature(html, body_type="html", config=cfg, no_signature=True)
+
+
+def test_the_signature_falls_back_to_the_preference_font_without_one_explicit_body_font(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    wrapper = 'style="font-family:Calibri;font-size:11pt"'
+    # no explicit body font at all (a family without a size, here)
+    only_family = append_mail_signature(
+        '<p style="font-family:Arial">Hi</p>', body_type="html", config=cfg
+    )
+    assert wrapper in only_family and only_family.count("font-family:Arial") == 1
+    # a body with several fonts and the rule switched off
+    loose = _config(
+        tmp_path,
+        monkeypatch,
+        extra="[profiles.default.message_policy]\nrequire_consistent_mail_format = false\n",
+    )
+    mixed = append_mail_signature(
+        '<p style="font-family:Arial">A</p><p style="font-family:Georgia">B</p>',
+        body_type="html",
+        config=loose,
+    )
+    assert wrapper in mixed
