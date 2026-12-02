@@ -8663,7 +8663,10 @@ def chat_delete_cmd(
     "--with",
     "with_name",
     default=None,
-    help="Display-name match for the recipient (exclusive with --chat-id).",
+    help=(
+        "Display name or email of the recipient; with no existing chat, the person is "
+        "looked up and `chat send` creates it (exclusive with --chat-id)."
+    ),
 )
 @click.option(
     "--chat-id",

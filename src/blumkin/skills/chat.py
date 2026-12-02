@@ -14,8 +14,12 @@ from urllib.parse import urlparse
 from kiota_abstractions.method import Method
 from kiota_abstractions.request_information import RequestInformation
 from kiota_abstractions.serialization.parsable_factory import ParsableFactory
+from msgraph.generated.models.aad_user_conversation_member import AadUserConversationMember
 from msgraph.generated.models.body_type import BodyType
+from msgraph.generated.models.chat import Chat
 from msgraph.generated.models.chat_message import ChatMessage
+from msgraph.generated.models.chat_type import ChatType
+from msgraph.generated.models.conversation_member import ConversationMember
 from msgraph.generated.models.item_body import ItemBody
 from msgraph.generated.models.o_data_errors.o_data_error import ODataError
 from msgraph.generated.users.item.chats.item.messages.messages_request_builder import (
@@ -38,6 +42,7 @@ from blumkin.config import BlumkinConfig, load_config
 from blumkin.graph import create_graph_client, request_config
 from blumkin.message_policy import validate_outbound_text
 from blumkin.output import sanitize_terminal
+from blumkin.skills.people import people_resolve
 
 # Teams stores chat files in SharePoint/OneDrive, so bytes come from the shares API
 # rather than the chat message itself — that needs a delegated Files.* scope.
@@ -251,16 +256,28 @@ async def chat_draft(
         raise ValueError("--text must be non-empty")
     cfg = config or load_config()
     validate_outbound_text(body_text, config=cfg, field_name="chat text")
-    chat, target_id, partial, skipped = await _resolve_chat_target(
-        chat_id=chat_id, with_name=with_name, config=cfg
-    )
+    new_chat: dict[str, Any] | None = None
+    try:
+        chat, target_id, partial, skipped = await _resolve_chat_target(
+            chat_id=chat_id, with_name=with_name, config=cfg
+        )
+    except LookupError as no_chat:
+        person = await _person_for_new_chat(with_name, config=cfg, chat_id=chat_id, cause=no_chat)
+        chat = {"chat_type": "oneOnOne", "id": None, "members": [person["display_name"]]}
+        target_id, partial, skipped = None, False, 0
+        new_chat = person
     draft_id = f"chat-send-{uuid.uuid4().hex}"
-    record_composed(
-        cfg, draft_id, content={"chat_id": target_id, "kind": "send", "text": body_text}
-    )
+    content: dict[str, Any] = {"chat_id": target_id, "kind": "send", "text": body_text}
+    if new_chat is not None:
+        content["new_chat"] = new_chat
+    record_composed(cfg, draft_id, content=content)
+    draft: dict[str, Any] = {"chat_id": target_id, "id": draft_id, "text": body_text}
+    if new_chat is not None:
+        draft["creates_chat"] = True
+        draft["new_chat"] = new_chat
     return {
         "chat": chat,
-        "draft": {"chat_id": target_id, "id": draft_id, "text": body_text},
+        "draft": draft,
         "partial": partial,
         "query": (with_name or "").strip() or None,
         "skipped": skipped,
@@ -511,18 +528,27 @@ async def chat_send(
 ) -> dict[str, Any]:
     cfg = config or load_config()
     draft = _require_chat_draft(cfg, draft_id, kind="send")
-    target_id = str(draft["chat_id"])
     body_text = str(draft["text"])
     validate_outbound_text(body_text, config=cfg, field_name="chat text")
     client = create_graph_client(cfg)
+    new_chat = draft.get("new_chat")
+    if isinstance(new_chat, dict):
+        # The first message to someone with no chat: creating the chat is part of the
+        # notifying step, so it happens here and never in `chat draft`.
+        target_id = await _create_one_on_one_chat(client, new_chat)
+    else:
+        target_id = str(draft["chat_id"])
     message = ChatMessage(body=ItemBody(content=body_text, content_type=BodyType.Text))
     created = await client.me.chats.by_chat_id(target_id).messages.post(message)
     if created is None:
         raise RuntimeError("chat message create returned empty response")
-    return {
+    payload: dict[str, Any] = {
         "chat_id": target_id,
         "message": _message_to_dict(created),
     }
+    if isinstance(new_chat, dict):
+        payload["created_chat"] = True
+    return payload
 
 
 def format_attachments_download_human(payload: dict[str, Any]) -> list[str]:
@@ -570,6 +596,12 @@ def format_draft_human(payload: dict[str, Any]) -> list[str]:
         f"Chat draft composed: {draft.get('id')!r} (chat={draft.get('chat_id')!r})",
         f"  text: {text}",
     ]
+    new_chat = draft.get("new_chat")
+    if draft.get("creates_chat") and isinstance(new_chat, dict):
+        who = sanitize_terminal(str(new_chat.get("display_name") or ""))
+        email = sanitize_terminal(str(new_chat.get("email") or ""))
+        lines[0] = f"Chat draft composed: {draft.get('id')!r} (no existing chat)"
+        lines.append(f"  no existing chat: will create one with {who} <{email}> on send")
     if payload.get("partial"):
         lines.append("  (target resolution was partial; some chats were skipped)")
     return lines
@@ -645,11 +677,14 @@ def format_last_human(payload: dict[str, Any]) -> list[str]:
 def format_send_human(payload: dict[str, Any]) -> list[str]:
     msg = payload.get("message") or {}
     text = sanitize_terminal(str(msg.get("body_text") or ""))
-    return [
+    lines = [
         f"Sent message in chat {payload.get('chat_id')!r}",
         f"  id={msg.get('id')}",
         f"  text: {text}",
     ]
+    if payload.get("created_chat"):
+        lines.insert(1, "  started the one-on-one chat (Teams reuses one that already exists)")
+    return lines
 
 
 _CARD_CONTENT_TYPE_PREFIX = "application/vnd.microsoft.card."
@@ -895,6 +930,83 @@ def _require_files_scope(config: BlumkinConfig, content_url: str) -> None:
         "and re-login. Until then, open the file in a browser: "
         f"{sanitize_terminal(content_url)}"
     )
+
+
+async def _person_for_new_chat(
+    with_name: str | None,
+    *,
+    config: BlumkinConfig,
+    chat_id: str | None,
+    cause: LookupError,
+) -> dict[str, Any]:
+    """Resolve ``--with`` to one person when no chat matches, failing closed otherwise.
+
+    Only a name or email with no existing chat gets here; a ``--chat-id`` never does. Zero
+    or several people re-raise or refuse, so a message is never started with a guess.
+    """
+    name = (with_name or "").strip()
+    if not name or (chat_id or "").strip() or not getattr(config, "wo1162425_scopes", False):
+        raise cause
+    try:
+        found = await people_resolve(
+            name=None if "@" in name else name, email=name if "@" in name else None, config=config
+        )
+    except LookupError:
+        raise cause from None
+    except ODataError as err:
+        if _is_reauth_error(err):
+            raise  # an expired session stays an auth failure (EXIT_AUTH), not a missing chat
+        # People.Read not consented or the lookup refused: say so, never a bare Graph error.
+        raise LookupError(
+            f"{cause} (the people lookup to start a new chat failed: "
+            f"{getattr(err.error, 'message', None) or 'Graph refused it'})"
+        ) from err
+    if found["ambiguous"]:
+        candidates = ", ".join(
+            f"{p.get('display_name')} <{p.get('email')}>" for p in found["matches"]
+        )
+        raise ValueError(
+            f"no existing chat with {name!r}, and {len(found['matches'])} people match; "
+            f"pass the exact email of one of: {candidates}"
+        )
+    person = found["person"]
+    # Only a directory account can be bound as a chat member: an email-only hit is a personal
+    # contact or an outside address, and its bind would fail at send time.
+    user = person.get("user_principal_name")
+    if not user:
+        raise cause
+    if "#EXT#" in str(user).upper():
+        # A guest needs the `guest` member role and a `#`-safe bind key; neither is resolved here.
+        raise LookupError(
+            f"{cause} ({person.get('display_name') or name} is a guest account, so blumkin "
+            "cannot start the chat; start it once in Teams, then draft with --with again)"
+        )
+    return {
+        "display_name": person.get("display_name") or name,
+        "email": person.get("email"),
+        "user": user,
+    }
+
+
+async def _create_one_on_one_chat(client: Any, person: dict[str, Any]) -> str:
+    """Create (or get back, since Graph returns an existing one) the 1:1 chat with ``person``."""
+    me = await client.me.get()
+    if me is None or not me.id:
+        raise RuntimeError("could not read the signed-in user to start a chat")
+    base = "https://graph.microsoft.com/v1.0/users('{}')"
+    other = str(person["user"]).replace("'", "''")  # OData doubles quotes inside a key literal
+    members: list[ConversationMember] = [
+        AadUserConversationMember(
+            odata_type="#microsoft.graph.aadUserConversationMember",
+            roles=["owner"],
+            additional_data={"user@odata.bind": base.format(who)},
+        )
+        for who in (me.id, other)
+    ]
+    created = await client.chats.post(Chat(chat_type=ChatType.OneOnOne, members=members))
+    if created is None or not created.id:
+        raise RuntimeError("Graph returned no chat from create")
+    return str(created.id)
 
 
 async def _resolve_chat_target(
