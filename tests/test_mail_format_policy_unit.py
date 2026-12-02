@@ -531,3 +531,40 @@ def test_a_plain_text_body_is_checked_against_the_text_signature_not_the_html_te
     assert "Engineer" in append_mail_signature(
         "Thanks\n\nCustom Signer", body_type="text", config=cfg
     )
+
+
+def test_nested_relative_sizes_with_no_known_size_compound(tmp_path: Path, monkeypatch) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    html = (
+        '<span style="font-family:Arial;font-size:2em">a'
+        '<span style="font-family:Arial;font-size:2em">b</span></span>'
+    )
+    with pytest.raises(ValueError, match="mixes font sizes"):
+        append_mail_signature(html, body_type="html", config=cfg, no_signature=True)
+
+
+def test_a_relative_size_of_one_is_the_client_default(tmp_path: Path, monkeypatch) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    html = '<p>a</p><p style="font-size:100%">b</p><p style="font-size:1em">c</p>'
+    assert append_mail_signature(html, body_type="html", config=cfg, no_signature=True) == html
+
+
+def test_whitespace_around_the_shorthand_line_height_separator(tmp_path: Path, monkeypatch) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    html = '<p style="font:11pt / 1.4 Arial">a</p><p style="font-family:Arial;font-size:11pt">b</p>'
+    assert append_mail_signature(html, body_type="html", config=cfg, no_signature=True) == html
+
+
+def test_a_table_sign_off_keeps_its_row_and_cell_boundaries(tmp_path: Path, monkeypatch) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    html = "<table><tr><td>Ada Example</td></tr><tr><td>Engineer</td></tr></table>"
+    with pytest.raises(ValueError, match="already ends with a signature"):
+        append_mail_signature(html, body_type="html", config=cfg)
+
+
+def test_source_newlines_inside_a_paragraph_are_not_signature_lines(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    html = "<p>Please ask\nAda Example\nabout the patch.</p>"
+    assert "Engineer" in append_mail_signature(html, body_type="html", config=cfg)

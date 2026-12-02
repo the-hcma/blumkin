@@ -128,14 +128,27 @@ def _points(value: str) -> float | None:
     return float(match.group(1)) * (0.75 if match.group(2) == "px" else 1.0)
 
 
-def _resolve_font_size(value: str, parent: str | None) -> str:
-    """Turn an ``em`` or ``%`` size into points against the inherited size, when it is known."""
+def _resolve_font_size(value: str, parent: str | None) -> str | None:
+    """Resolve an ``em`` or ``%`` size against the inherited size.
+
+    With a known size in points the result is in points. With none (the client default) it is
+    a multiple of the default, ``"2em"``, so nested ``2em`` becomes ``"4em"``, and a multiple of
+    one is the default itself (``None``). A keyword or unit it cannot resolve is kept as is.
+    """
     match = re.fullmatch(r"(\d+(?:\.\d+)?)(em|%)", re.sub(r"\s+", "", value).casefold())
-    parent_points = _points(parent) if parent else None
-    if match is None or parent_points is None:
+    if match is None:
         return value
     factor = float(match.group(1)) / (100.0 if match.group(2) == "%" else 1.0)
-    return f"{parent_points * factor:.1f}pt"
+    if parent is None:
+        return None if factor == 1.0 else f"{factor:g}em"
+    parent_points = _points(parent)
+    if parent_points is not None:
+        return f"{parent_points * factor:.1f}pt"
+    multiple = re.fullmatch(r"(\d+(?:\.\d+)?)em", parent)
+    if multiple is None:
+        return value
+    combined = float(multiple.group(1)) * factor
+    return None if combined == 1.0 else f"{combined:g}em"
 
 
 _LEGACY_FONT_SIZES = {1: "8pt", 2: "10pt", 3: "12pt", 4: "14pt", 5: "18pt", 6: "24pt", 7: "36pt"}
@@ -178,7 +191,7 @@ _IMPLIED_END = {
 _CSS_INHERIT = frozenset({"inherit", "unset"})
 _CSS_RESET = frozenset({"initial", "revert"})
 _FONT_SHORTHAND_RE = re.compile(
-    r"(?:^|\s)(\d+(?:\.\d+)?(?:px|pt|em|rem|%))(?:/\S+)?\s+(?P<family>\S.*)$", re.IGNORECASE
+    r"(?:^|\s)(\d+(?:\.\d+)?(?:px|pt|em|rem|%))(?:\s*/\s*\S+)?\s+(?P<family>\S.*)$", re.IGNORECASE
 )
 
 
@@ -361,9 +374,17 @@ _CLOSING_WORDS = frozenset(
 )
 
 
+_BLOCK_TAG_RE = re.compile(
+    r"(?i)<\s*/?\s*(?:br|p|div|li|ul|ol|dl|dd|dt|table|thead|tbody|tfoot|tr|td|th|blockquote"
+    r"|pre|hr|h[1-6]|section|article|header|footer)\b[^>]*>"
+)
+
+
 def _plain_lines(content: str, *, body_type: str) -> list[str]:
+    """The lines a reader sees: HTML source newlines collapse to spaces, block tags break lines."""
     text = content
     if body_type == "html":
-        text = re.sub(r"(?i)<\s*(br|/p|/div|/li|/h[1-6])\b[^>]*>", "\n", text)
+        text = re.sub(r"\s+", " ", text)
+        text = _BLOCK_TAG_RE.sub("\n", text)
         text = html.unescape(re.sub(r"<[^>]+>", "", text))
     return [line.strip() for line in text.splitlines() if line.strip()]
