@@ -58,6 +58,7 @@ def validate_mail_html_format(content: str, *, config: BlumkinConfig, field_name
     """Reject HTML mail that mixes fonts or fakes paragraph spacing with ``<br><br>``."""
     if not config.message_policy.require_consistent_mail_format:
         return
+    content = html.unescape(content)
     families = {_normalize_css(m) for m in _FONT_FAMILY_RE.findall(content)}
     if len(families) > 1:
         raise ValueError(
@@ -97,7 +98,8 @@ def validate_no_double_signature(
     for line in tail:
         stripped = line.strip(" ,.;:-").casefold()
         ends_with_name = any(
-            stripped.endswith(name.casefold()) and len(stripped.split()) <= len(name.split()) + 2
+            re.search(rf"(?<!\w){re.escape(name.casefold())}$", stripped) is not None
+            and len(stripped.split()) <= len(name.split()) + 2
             for name in names
         )
         if ends_with_name or (stripped and stripped in signature_lines):
@@ -121,5 +123,5 @@ def _plain_lines(content: str, *, body_type: str) -> list[str]:
 
 
 _FAKE_PARAGRAPH_BREAK_RE = re.compile(r"(?i)<br\s*/?>\s*<br\s*/?>")
-_FONT_FAMILY_RE = re.compile(r"(?i)font-family\s*:\s*([^;\"'>]+(?:'[^']*'[^;\"'>]*)*)")
-_FONT_SIZE_RE = re.compile(r"(?i)font-size\s*:\s*([^;\"'>]+)")
+_FONT_FAMILY_RE = re.compile(r"(?i)font-family\s*:\s*([^;<>]+)")
+_FONT_SIZE_RE = re.compile(r"(?i)font-size\s*:\s*([^;<>]+)")

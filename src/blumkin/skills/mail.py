@@ -266,12 +266,11 @@ def append_mail_signature(
         # The signature sits outside the body's font wrapper, so give it the same
         # font; otherwise the sign-off renders in the client default.
         rendered = _apply_font_preference(rendered, config)
-        validate_mail_html_format(
-            f"{content}{rendered}", config=config, field_name="mail body with signature"
-        )
         if not content.strip():
             return rendered
-        return f"{content.rstrip()}<br><br>{rendered}"
+        # One blank line (Outlook's own idiom) between body and signature; the signature
+        # itself is the user's configured template and is not held to the body rules.
+        return f"{content.rstrip()}<div><br></div>{rendered}"
     if not content.strip():
         return rendered
     return f"{content.rstrip()}\n\n{rendered}"

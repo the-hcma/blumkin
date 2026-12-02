@@ -536,7 +536,7 @@ def test_mail_forward_appends_html_signature(monkeypatch) -> None:
     )
 
     comment = _patched_body(item).content
-    assert comment.startswith("<p>FYI</p><br><br>")
+    assert comment.startswith("<p>FYI</p><div><br></div>")
     assert "Ada" in comment
     assert "font-weight:bold" in comment
 

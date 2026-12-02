@@ -361,7 +361,7 @@ async def calendar_update(
             config=cfg,
             has_attendees=True,
             has_join_url=bool(_event_join_url(existing)),
-            is_all_day=bool(existing.is_all_day) or bool(all_day),
+            is_all_day=bool(existing.is_all_day) if all_day is None else all_day,
             teams=teams,
         )
 

@@ -129,20 +129,49 @@ def test_html_body_mixing_font_sizes_is_refused(tmp_path: Path, monkeypatch) -> 
         append_mail_signature(html, body_type="html", config=cfg)
 
 
-def test_html_body_in_a_different_font_than_the_signature_is_refused(
-    tmp_path: Path, monkeypatch
-) -> None:
-    cfg = _config(tmp_path, monkeypatch)
-    with pytest.raises(ValueError, match="mixes font families"):
-        append_mail_signature(
-            '<div style="font-family:Arial">Hi</div>', body_type="html", config=cfg
-        )
-
-
 def test_html_body_with_br_br_paragraph_breaks_is_refused(tmp_path: Path, monkeypatch) -> None:
     cfg = _config(tmp_path, monkeypatch)
     with pytest.raises(ValueError, match="consecutive <br> tags.*own <p>"):
         append_mail_signature("First<br><br>Second", body_type="html", config=cfg)
+
+
+def test_a_word_ending_in_the_first_name_is_not_a_sign_off(tmp_path: Path, monkeypatch) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    body, label, _ = resolve_mail_body(body="We ship to Canada", body_type="markdown", config=cfg)
+    assert "Engineer" in append_mail_signature(body, body_type=label, config=cfg)
+
+
+@pytest.mark.parametrize("quote", ["'", "&quot;"])
+def test_html_body_mixing_quoted_font_families_is_refused(
+    tmp_path: Path, monkeypatch, quote: str
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    html = (
+        f'<p style="font-family:{quote}Arial{quote}">One</p>'
+        f'<p style="font-family:{quote}Georgia{quote}">Two</p>'
+    )
+    with pytest.raises(ValueError, match="mixes font families"):
+        append_mail_signature(html, body_type="html", config=cfg, no_signature=True)
+
+
+def test_signature_template_with_its_own_fonts_is_not_refused(tmp_path: Path, monkeypatch) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    object.__setattr__(
+        cfg.mail_signature,
+        "html_template",
+        '<span style="font-family:Arial;font-size:9pt">Ada</span><br><br>Example',
+    )
+    body, label, _ = resolve_mail_body(body="Hello", body_type="markdown", config=cfg)
+    result = append_mail_signature(body, body_type=label, config=cfg)
+    assert "font-size:9pt" in result
+
+
+def test_body_and_signature_are_joined_without_br_br(tmp_path: Path, monkeypatch) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    body, label, _ = resolve_mail_body(body="Hello", body_type="markdown", config=cfg)
+    result = append_mail_signature(body, body_type=label, config=cfg)
+    assert "<br><br>" not in result
+    assert "<div><br></div>" in result
 
 
 def test_markdown_paragraphs_get_real_paragraph_spacing(tmp_path: Path, monkeypatch) -> None:

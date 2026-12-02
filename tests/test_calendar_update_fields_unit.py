@@ -119,6 +119,25 @@ def test_graph_update_with_attendees_on_all_day_event_needs_no_teams_link(monkey
     assert [a.email_address.address for a in _posted(client).attendees] == ["sam@example.com"]
 
 
+def test_graph_update_converting_all_day_to_timed_with_attendees_needs_a_teams_link(
+    monkeypatch,
+) -> None:
+    client = _graph_client(
+        monkeypatch, existing=SimpleNamespace(id="evt-1", is_all_day=True, online_meeting=None)
+    )
+    with pytest.raises(ValueError, match="no Teams link"):
+        asyncio.run(
+            calendar_update(
+                event_id="evt-1",
+                all_day=False,
+                duration="30m",
+                with_emails=["sam@example.com"],
+                tz_name=_NY,
+            )
+        )
+    client.me.events.by_event_id.return_value.patch.assert_not_awaited()
+
+
 def test_graph_update_without_attendees_needs_no_teams_link(monkeypatch) -> None:
     client = _graph_client(monkeypatch)
     asyncio.run(calendar_update(event_id="evt-1", subject="Renamed", tz_name=_NY))
