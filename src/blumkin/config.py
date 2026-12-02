@@ -257,8 +257,11 @@ class MailSignatureConfig:
 class MessagePolicyConfig:
     """Config-driven lint rules for outbound drafted text."""
 
+    forbid_double_signature: bool = True
     forbid_unicode_dashes: bool = True
     honor_client_signature_suppression: bool = True
+    require_consistent_mail_format: bool = True
+    require_teams_link: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -1299,6 +1302,15 @@ def _mail_signature_config(file_data: dict[str, Any]) -> MailSignatureConfig:
     )
 
 
+_MESSAGE_POLICY_RULES = (
+    "forbid_double_signature",
+    "forbid_unicode_dashes",
+    "honor_client_signature_suppression",
+    "require_consistent_mail_format",
+    "require_teams_link",
+)
+
+
 def _message_policy_config(file_data: dict[str, Any], *, profile: str) -> MessagePolicyConfig:
     """Parse optional ``[message_policy]`` rules under ``[profiles.<name>]``."""
     raw = file_data.get("message_policy")
@@ -1309,31 +1321,23 @@ def _message_policy_config(file_data: dict[str, Any], *, profile: str) -> Messag
             f"profiles.{profile}.message_policy must be a table in config.toml, "
             f"got {type(raw).__name__}"
         )
-    unknown_keys = sorted(
-        set(raw) - {"forbid_unicode_dashes", "honor_client_signature_suppression"}
-    )
+    unknown_keys = sorted(set(raw) - set(_MESSAGE_POLICY_RULES))
     if unknown_keys:
         raise ProviderConfigError(
             f"unknown key(s) in profiles.{profile}.message_policy: {', '.join(unknown_keys)}"
         )
-    forbid = _coerce_bool(raw.get("forbid_unicode_dashes"))
-    if "forbid_unicode_dashes" in raw and forbid is None:
-        raise ProviderConfigError(
-            "profiles."
-            f"{profile}.message_policy.forbid_unicode_dashes must be a boolean in config.toml, "
-            f"got {raw.get('forbid_unicode_dashes')!r}"
-        )
-    suppress = _coerce_bool(raw.get("honor_client_signature_suppression"))
-    if "honor_client_signature_suppression" in raw and suppress is None:
-        raise ProviderConfigError(
-            "profiles."
-            f"{profile}.message_policy.honor_client_signature_suppression must be a boolean "
-            f"in config.toml, got {raw.get('honor_client_signature_suppression')!r}"
-        )
-    return MessagePolicyConfig(
-        forbid_unicode_dashes=True if forbid is None else forbid,
-        honor_client_signature_suppression=True if suppress is None else suppress,
-    )
+    values: dict[str, bool] = {}
+    for rule in _MESSAGE_POLICY_RULES:
+        if rule not in raw:
+            continue
+        parsed = _coerce_bool(raw.get(rule))
+        if parsed is None:
+            raise ProviderConfigError(
+                f"profiles.{profile}.message_policy.{rule} must be a boolean in config.toml, "
+                f"got {raw.get(rule)!r}"
+            )
+        values[rule] = parsed
+    return MessagePolicyConfig(**values)
 
 
 def _normalize_selector(value: str) -> str:

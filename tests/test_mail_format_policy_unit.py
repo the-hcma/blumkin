@@ -1,0 +1,168 @@
+"""Outbound mail lint: one font, real paragraph spacing, no double signature."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from blumkin.config import BlumkinConfig, ProviderConfigError, load_config
+from blumkin.skills.mail import append_mail_signature, resolve_mail_body
+
+
+def _config(tmp_path: Path, monkeypatch, *, extra: str = "") -> BlumkinConfig:
+    monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "config.toml").write_text(
+        "\n".join(
+            [
+                "[profiles.default]",
+                'client_id = "abc"',
+                "[profiles.default.mail.signature]",
+                "enabled = true",
+                'name = "Ada Example"',
+                'title = "Engineer"',
+                "[profiles.default.preferences]",
+                'font_name = "Calibri"',
+                "font_size = 11",
+                extra,
+                "",
+            ]
+        )
+    )
+    return load_config()
+
+
+def test_message_policy_parses_the_new_rules(tmp_path: Path, monkeypatch) -> None:
+    cfg = _config(
+        tmp_path,
+        monkeypatch,
+        extra="[profiles.default.message_policy]\nforbid_double_signature = false\n"
+        "require_teams_link = false\nrequire_consistent_mail_format = false\n",
+    )
+    assert cfg.message_policy.forbid_double_signature is False
+    assert cfg.message_policy.require_teams_link is False
+    assert cfg.message_policy.require_consistent_mail_format is False
+    assert cfg.message_policy.forbid_unicode_dashes is True
+
+
+def test_message_policy_rules_default_to_on(tmp_path: Path, monkeypatch) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    assert cfg.message_policy.forbid_double_signature is True
+    assert cfg.message_policy.require_teams_link is True
+    assert cfg.message_policy.require_consistent_mail_format is True
+
+
+def test_message_policy_rejects_a_non_boolean_new_rule(tmp_path: Path, monkeypatch) -> None:
+    with pytest.raises(ProviderConfigError, match="require_teams_link must be a boolean"):
+        _config(
+            tmp_path,
+            monkeypatch,
+            extra='[profiles.default.message_policy]\nrequire_teams_link = "yes please"\n',
+        )
+
+
+def test_signature_is_wrapped_in_the_body_font(tmp_path: Path, monkeypatch) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    body, label, _ = resolve_mail_body(body="Hello there", body_type="markdown", config=cfg)
+    result = append_mail_signature(body, body_type=label, config=cfg)
+    assert result.count("font-family:Calibri;font-size:11pt") == 2
+    assert result.index("Ada Example") > result.rindex("</p>")
+
+
+def test_body_ending_in_the_configured_name_is_refused(tmp_path: Path, monkeypatch) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    body, label, _ = resolve_mail_body(
+        body="Thanks for the time.\n\nAda Example", body_type="markdown", config=cfg
+    )
+    with pytest.raises(ValueError, match="already ends with a signature.*--no-signature"):
+        append_mail_signature(body, body_type=label, config=cfg)
+
+
+def test_body_ending_in_a_first_name_sign_off_is_refused(tmp_path: Path, monkeypatch) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    body, label, _ = resolve_mail_body(
+        body="See you then.\n\nBest,\nAda", body_type="markdown", config=cfg
+    )
+    with pytest.raises(ValueError, match="already ends with a signature"):
+        append_mail_signature(body, body_type=label, config=cfg)
+
+
+def test_sign_off_is_allowed_when_the_signature_is_opted_out(tmp_path: Path, monkeypatch) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    body, label, _ = resolve_mail_body(
+        body="See you then.\n\nBest,\nAda", body_type="markdown", config=cfg
+    )
+    assert append_mail_signature(body, body_type=label, config=cfg, no_signature=True) == body
+
+
+def test_double_signature_rule_can_be_switched_off(tmp_path: Path, monkeypatch) -> None:
+    cfg = _config(
+        tmp_path,
+        monkeypatch,
+        extra="[profiles.default.message_policy]\nforbid_double_signature = false\n",
+    )
+    body, label, _ = resolve_mail_body(body="Hi\n\nAda Example", body_type="markdown", config=cfg)
+    assert "Engineer" in append_mail_signature(body, body_type=label, config=cfg)
+
+
+def test_a_mention_of_the_name_mid_body_is_not_a_signature(tmp_path: Path, monkeypatch) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    body, label, _ = resolve_mail_body(
+        body="Ada Example will join the call.\n\nPlease confirm the time.\n\nThanks for the help.",
+        body_type="markdown",
+        config=cfg,
+    )
+    assert "Engineer" in append_mail_signature(body, body_type=label, config=cfg)
+
+
+def test_html_body_mixing_font_families_is_refused(tmp_path: Path, monkeypatch) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    html = '<p style="font-family:Arial">One</p><p style="font-family:Georgia">Two</p>'
+    with pytest.raises(ValueError, match="mixes font families"):
+        append_mail_signature(html, body_type="html", config=cfg)
+
+
+def test_html_body_mixing_font_sizes_is_refused(tmp_path: Path, monkeypatch) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    html = '<span style="font-size:10pt">One</span><span style="font-size:14pt">Two</span>'
+    with pytest.raises(ValueError, match="mixes font sizes"):
+        append_mail_signature(html, body_type="html", config=cfg)
+
+
+def test_html_body_in_a_different_font_than_the_signature_is_refused(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match="mixes font families"):
+        append_mail_signature(
+            '<div style="font-family:Arial">Hi</div>', body_type="html", config=cfg
+        )
+
+
+def test_html_body_with_br_br_paragraph_breaks_is_refused(tmp_path: Path, monkeypatch) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match="consecutive <br> tags.*own <p>"):
+        append_mail_signature("First<br><br>Second", body_type="html", config=cfg)
+
+
+def test_markdown_paragraphs_get_real_paragraph_spacing(tmp_path: Path, monkeypatch) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    body, label, _ = resolve_mail_body(body="First\n\nSecond", body_type="markdown", config=cfg)
+    assert body.count("<p>") == 2
+    assert (
+        "<br><br>"
+        not in append_mail_signature(body, body_type=label, config=cfg)
+        .split("Ada Example")[0]
+        .rsplit("</div>", 1)[0]
+    )
+
+
+def test_format_rule_can_be_switched_off(tmp_path: Path, monkeypatch) -> None:
+    cfg = _config(
+        tmp_path,
+        monkeypatch,
+        extra="[profiles.default.message_policy]\nrequire_consistent_mail_format = false\n",
+    )
+    assert append_mail_signature(
+        "First<br><br>Second", body_type="html", config=cfg, no_signature=True
+    )

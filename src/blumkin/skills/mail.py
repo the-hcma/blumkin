@@ -79,7 +79,12 @@ from blumkin.config import BlumkinConfig, MailSignatureConfig, load_config
 from blumkin.graph import create_graph_client, is_id_lookup_failure, request_config
 from blumkin.mail_signature_state import load_signature_state
 from blumkin.mail_sync import MailSyncResetError
-from blumkin.message_policy import should_suppress_signature, validate_outbound_text
+from blumkin.message_policy import (
+    should_suppress_signature,
+    validate_mail_html_format,
+    validate_no_double_signature,
+    validate_outbound_text,
+)
 from blumkin.output import sanitize_terminal
 from blumkin.prompt_injection import format_injection_warning_banner, scan_mail_message
 from blumkin.skills.docs import parse_body as _parse_doc_body
@@ -233,6 +238,8 @@ def append_mail_signature(
       pipeline touches it.
     """
     validate_outbound_text(content, config=config, field_name="mail body")
+    if body_type == "html":
+        validate_mail_html_format(content, config=config, field_name="mail body")
     signature = config.mail_signature
     if no_signature or not signature.enabled:
         return content
@@ -249,16 +256,25 @@ def append_mail_signature(
         config=config,
         field_name="configured mail signature ([mail.signature])",
     )
+    validate_no_double_signature(
+        content,
+        config=config,
+        body_type=body_type,
+        signature_text=render_mail_signature(signature, body_type="text"),
+    )
     if body_type == "html":
+        # The signature sits outside the body's font wrapper, so give it the same
+        # font; otherwise the sign-off renders in the client default.
+        rendered = _apply_font_preference(rendered, config)
+        validate_mail_html_format(
+            f"{content}{rendered}", config=config, field_name="mail body with signature"
+        )
         if not content.strip():
-            result = rendered
-        else:
-            result = f"{content.rstrip()}<br><br>{rendered}"
-    elif not content.strip():
-        result = rendered
-    else:
-        result = f"{content.rstrip()}\n\n{rendered}"
-    return result
+            return rendered
+        return f"{content.rstrip()}<br><br>{rendered}"
+    if not content.strip():
+        return rendered
+    return f"{content.rstrip()}\n\n{rendered}"
 
 
 def format_attachments_download_human(payload: dict[str, Any]) -> list[str]:
