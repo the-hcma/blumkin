@@ -262,3 +262,12 @@ def test_an_expired_session_in_the_people_lookup_stays_an_auth_error(
     monkeypatch.setattr("blumkin.skills.chat.people_resolve", AsyncMock(side_effect=expired))
     with pytest.raises(ODataError):
         asyncio.run(chat_draft(with_name="Sam", text="hi", config=_cfg(tmp_path)))
+
+
+def test_a_guest_account_cannot_start_a_chat(monkeypatch, tmp_path: Path) -> None:
+    _no_chat(monkeypatch)
+    guest = {**_PERSON, "user_principal_name": "sam_example.com#EXT#@tenant.onmicrosoft.com"}
+    _people(monkeypatch, [guest])
+    with pytest.raises(LookupError, match="guest account"):
+        asyncio.run(chat_draft(with_name="Sam", text="hi", config=_cfg(tmp_path)))
+    assert not (tmp_path / "compose_state.json").exists()

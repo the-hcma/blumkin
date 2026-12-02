@@ -975,6 +975,12 @@ async def _person_for_new_chat(
     user = person.get("user_principal_name")
     if not user:
         raise cause
+    if "#EXT#" in str(user).upper():
+        # A guest needs the `guest` member role and a `#`-safe bind key; neither is resolved here.
+        raise LookupError(
+            f"{cause} ({person.get('display_name') or name} is a guest account, so blumkin "
+            "cannot start the chat; start it once in Teams, then draft with --with again)"
+        )
     return {
         "display_name": person.get("display_name") or name,
         "email": person.get("email"),
