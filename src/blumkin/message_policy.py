@@ -126,6 +126,21 @@ def _family_key(value: str) -> str:
 
 
 _VOID_TAGS = frozenset({"area", "base", "br", "col", "hr", "img", "input", "link", "meta", "wbr"})
+_NON_RENDERED_TAGS = frozenset({"head", "script", "style", "template", "title"})
+_BLOCK_TAGS = frozenset(
+    {"address", "blockquote", "div", "dl", "fieldset", "form", "h1", "h2", "h3", "h4", "h5", "h6"}
+    | {"hr", "ol", "p", "pre", "table", "ul"}
+)
+# Start tags that implicitly close an open element, as an HTML parser in a browser does.
+_IMPLIED_END = {
+    **{tag: frozenset({"p"}) for tag in _BLOCK_TAGS},
+    "dd": frozenset({"p", "dd", "dt"}),
+    "dt": frozenset({"p", "dd", "dt"}),
+    "li": frozenset({"p", "li"}),
+    "td": frozenset({"p", "td", "th"}),
+    "th": frozenset({"p", "td", "th"}),
+    "tr": frozenset({"p", "td", "th", "tr"}),
+}
 _CSS_INHERIT = frozenset({"inherit", "unset"})
 _CSS_RESET = frozenset({"initial", "revert"})
 _FONT_SHORTHAND_RE = re.compile(
@@ -147,6 +162,7 @@ class _HtmlFormatScan(HTMLParser):
         self.consecutive_br = False
         self._after_br = False
         self._stack: list[tuple[str, str | None, str | None]] = []
+        self._hidden = 0  # depth inside head, script, style, title: never rendered as body text
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag == "br":
@@ -157,6 +173,14 @@ class _HtmlFormatScan(HTMLParser):
             self._after_br = False
         if tag in _VOID_TAGS:
             return
+        if tag == "body":  # <body> ends an unclosed <head>, whose text was never rendered
+            self._hidden = 0
+            self._stack = [entry for entry in self._stack if entry[0] != "head"]
+        closes = _IMPLIED_END.get(tag, frozenset())
+        while self._stack and self._stack[-1][0] in closes:
+            self._stack.pop()
+        if tag in _NON_RENDERED_TAGS:
+            self._hidden += 1
         _, family, size = self._stack[-1] if self._stack else ("", None, None)
         for name, value in attrs:
             if name.lower() == "style" and value:
@@ -170,13 +194,15 @@ class _HtmlFormatScan(HTMLParser):
 
     def handle_endtag(self, tag: str) -> None:
         self._after_br = False
+        if tag in _NON_RENDERED_TAGS and self._hidden:
+            self._hidden -= 1
         for index in range(len(self._stack) - 1, -1, -1):
             if self._stack[index][0] == tag:
                 del self._stack[index:]
                 return
 
     def handle_data(self, data: str) -> None:
-        if not data.strip():
+        if not data.strip() or self._hidden:
             return
         self._after_br = False
         _, family, size = self._stack[-1] if self._stack else ("", None, None)

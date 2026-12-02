@@ -402,3 +402,55 @@ def test_the_signature_falls_back_to_the_preference_font_without_one_explicit_bo
         config=loose,
     )
     assert wrapper in mixed
+
+
+def test_text_in_style_script_and_title_elements_is_not_rendered_text(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    html = (
+        "<html><head><title>Hello</title><style>p{margin:0}</style><script>var a = 1;</script>"
+        '</head><body style="font-family:Arial;font-size:11pt">Hi</body></html>'
+    )
+    assert append_mail_signature(html, body_type="html", config=cfg, no_signature=True) == html
+
+
+def test_a_missing_closing_p_tag_does_not_leak_its_font_to_the_next_paragraph(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    html = (
+        '<div style="font-family:Calibri;font-size:11pt"><p style="font-family:Arial">x<p>y</div>'
+    )
+    with pytest.raises(ValueError, match="mixes font families"):
+        append_mail_signature(html, body_type="html", config=cfg, no_signature=True)
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        '<div style="font-family:Calibri;font-size:11pt"><ul><li style="font-family:Arial">a'
+        "<li>b</ul></div>",
+        '<div style="font-family:Calibri;font-size:11pt"><table><tr><td style="font-family:Arial">a'
+        "<td>b</table></div>",
+        '<div style="font-family:Calibri;font-size:11pt"><p style="font-family:Arial">a'
+        "<div>b</div></div>",
+    ],
+)
+def test_implied_end_tags_for_li_td_and_block_elements_stop_inheritance(
+    tmp_path: Path, monkeypatch, html: str
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match="mixes font families"):
+        append_mail_signature(html, body_type="html", config=cfg, no_signature=True)
+
+
+def test_an_unclosed_head_does_not_hide_the_body_text(tmp_path: Path, monkeypatch) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    html = (
+        "<html><head><title>T</title>"
+        '<body><p style="font-family:Arial;font-size:11pt">A</p>'
+        '<p style="font-family:Georgia;font-size:11pt">B</p></body></html>'
+    )
+    with pytest.raises(ValueError, match="mixes font families"):
+        append_mail_signature(html, body_type="html", config=cfg, no_signature=True)
