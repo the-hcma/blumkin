@@ -121,6 +121,36 @@ def _normalize_font_size(value: str) -> str:
     return f"{points:.1f}pt"
 
 
+def _points(value: str) -> float | None:
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)(px|pt)", re.sub(r"\s+", "", value).casefold())
+    if match is None:
+        return None
+    return float(match.group(1)) * (0.75 if match.group(2) == "px" else 1.0)
+
+
+def _resolve_font_size(value: str, parent: str | None) -> str:
+    """Turn an ``em`` or ``%`` size into points against the inherited size, when it is known."""
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)(em|%)", re.sub(r"\s+", "", value).casefold())
+    parent_points = _points(parent) if parent else None
+    if match is None or parent_points is None:
+        return value
+    factor = float(match.group(1)) / (100.0 if match.group(2) == "%" else 1.0)
+    return f"{parent_points * factor:.1f}pt"
+
+
+_LEGACY_FONT_SIZES = {1: "8pt", 2: "10pt", 3: "12pt", 4: "14pt", 5: "18pt", 6: "24pt", 7: "36pt"}
+
+
+def _legacy_font_size(value: str, current: str | None) -> str | None:
+    """The size a ``<font size=...>`` attribute means: 1 to 7, or +n / -n around 3."""
+    text = value.strip()
+    try:
+        level = 3 + int(text) if text[:1] in "+-" else int(text)
+    except ValueError:
+        return current
+    return _LEGACY_FONT_SIZES[min(max(level, 1), 7)]
+
+
 def _family_key(value: str) -> str:
     return re.sub(r"[\s'\"]+", "", value.split(",")[0]).casefold()
 
@@ -185,6 +215,12 @@ class _HtmlFormatScan(HTMLParser):
         if tag in _NON_RENDERED_TAGS:
             self._hidden += 1
         _, family, size = self._stack[-1] if self._stack else ("", None, None)
+        if tag == "font":
+            for name, value in attrs:
+                if name.lower() == "face" and value:
+                    family = value
+                elif name.lower() == "size" and value:
+                    size = _legacy_font_size(value, size)
         for name, value in attrs:
             if name.lower() == "style" and value:
                 family, size = self._read_style(value, family, size)
@@ -232,6 +268,7 @@ class _HtmlFormatScan(HTMLParser):
     def _read_style(
         style: str, family: str | None, size: str | None
     ) -> tuple[str | None, str | None]:
+        parent_size = size
         for declaration in style.split(";"):
             prop, _, value = declaration.partition(":")
             prop = prop.strip().casefold()
@@ -248,21 +285,27 @@ class _HtmlFormatScan(HTMLParser):
             if prop == "font-family":
                 family = value
             elif prop == "font-size":
-                size = value
+                size = _resolve_font_size(value, parent_size)
             elif prop == "font":
                 match = _FONT_SHORTHAND_RE.search(value)
                 if match is not None:
-                    size, family = match.group(1), match.group("family")
+                    size = _resolve_font_size(match.group(1), parent_size)
+                    family = match.group("family")
         return family, size
 
 
 def validate_no_double_signature(
-    content: str, *, config: BlumkinConfig, body_type: str, signature_text: str
+    content: str,
+    *,
+    config: BlumkinConfig,
+    body_type: str,
+    signature_text: str,
+    signature_body_type: str = "html",
 ) -> None:
     """Refuse a body that already ends in a sign-off when blumkin is about to append one.
 
-    ``signature_text`` is the HTML (or plain text) rendering of the signature that would be
-    appended; it is reduced to text lines before comparing.
+    ``signature_text`` is the signature exactly as it would be appended, in
+    ``signature_body_type`` (``"html"`` or ``"text"``); it is reduced to text lines first.
     """
     if not config.message_policy.forbid_double_signature:
         return
@@ -270,7 +313,8 @@ def validate_no_double_signature(
     first_name = full_name.split()[0] if full_name else ""
     lines = _plain_lines(content, body_type=body_type)
     signature_lines = {
-        line.strip(" ,.;:-").casefold() for line in _plain_lines(signature_text, body_type="html")
+        line.strip(" ,.;:-").casefold()
+        for line in _plain_lines(signature_text, body_type=signature_body_type)
     }
     for index in range(max(0, len(lines) - 3), len(lines)):
         line = lines[index]

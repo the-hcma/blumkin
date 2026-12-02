@@ -478,3 +478,56 @@ def test_an_open_block_is_not_closed_by_a_paragraph_inside_it(tmp_path: Path, mo
     style = "font-family:Arial;font-size:11pt"
     html = f'<div style="{style}"><div><p>a<p>b</p></div></div>'
     assert append_mail_signature(html, body_type="html", config=cfg, no_signature=True) == html
+
+
+def test_legacy_font_tags_with_different_faces_are_mixed(tmp_path: Path, monkeypatch) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    html = '<font face="Arial" size="3">A</font><font face="Georgia" size="3">B</font>'
+    with pytest.raises(ValueError, match="mixes font families"):
+        append_mail_signature(html, body_type="html", config=cfg, no_signature=True)
+
+
+def test_legacy_font_tags_with_different_sizes_are_mixed_and_equal_ones_are_not(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    mixed = '<font face="Arial" size="3">A</font><font face="Arial" size="5">B</font>'
+    with pytest.raises(ValueError, match="mixes font sizes"):
+        append_mail_signature(mixed, body_type="html", config=cfg, no_signature=True)
+    same = '<font face="Arial" size="+1">A</font><font face="Arial" size="4">B</font>'
+    assert append_mail_signature(same, body_type="html", config=cfg, no_signature=True) == same
+
+
+def test_a_relative_size_that_resolves_to_the_inherited_size_is_not_mixed(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    html = (
+        '<div style="font-family:Arial;font-size:11pt">a'
+        '<span style="font-size:100%">b</span><span style="font-size:1em">c</span></div>'
+    )
+    assert append_mail_signature(html, body_type="html", config=cfg, no_signature=True) == html
+
+
+def test_nested_relative_sizes_compound_and_are_mixed(tmp_path: Path, monkeypatch) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    html = (
+        '<div style="font-family:Arial;font-size:11pt"><span style="font-size:2em">a'
+        '<span style="font-size:2em">b</span></span></div>'
+    )
+    with pytest.raises(ValueError, match="mixes font sizes"):
+        append_mail_signature(html, body_type="html", config=cfg, no_signature=True)
+
+
+def test_a_plain_text_body_is_checked_against_the_text_signature_not_the_html_template(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    object.__setattr__(cfg.mail_signature, "name", "")
+    object.__setattr__(cfg.mail_signature, "title", "Engineer")
+    object.__setattr__(cfg.mail_signature, "html_template", "<p>Custom Signer</p>")
+    with pytest.raises(ValueError, match="already ends with a signature"):
+        append_mail_signature("Thanks\n\nEngineer", body_type="text", config=cfg)
+    assert "Engineer" in append_mail_signature(
+        "Thanks\n\nCustom Signer", body_type="text", config=cfg
+    )
