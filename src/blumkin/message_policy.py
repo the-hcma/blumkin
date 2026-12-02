@@ -126,6 +126,10 @@ def _family_key(value: str) -> str:
 
 
 _VOID_TAGS = frozenset({"area", "base", "br", "col", "hr", "img", "input", "link", "meta", "wbr"})
+_INLINE_TAGS = frozenset(
+    {"a", "abbr", "b", "big", "cite", "code", "em", "font", "i", "label", "mark", "q", "s"}
+    | {"small", "span", "strike", "strong", "sub", "sup", "u"}
+)
 _NON_RENDERED_TAGS = frozenset({"head", "script", "style", "template", "title"})
 _BLOCK_TAGS = frozenset(
     {"address", "blockquote", "div", "dl", "fieldset", "form", "h1", "h2", "h3", "h4", "h5", "h6"}
@@ -177,8 +181,7 @@ class _HtmlFormatScan(HTMLParser):
             self._hidden = 0
             self._stack = [entry for entry in self._stack if entry[0] != "head"]
         closes = _IMPLIED_END.get(tag, frozenset())
-        while self._stack and self._stack[-1][0] in closes:
-            self._stack.pop()
+        self._close_implied(closes)
         if tag in _NON_RENDERED_TAGS:
             self._hidden += 1
         _, family, size = self._stack[-1] if self._stack else ("", None, None)
@@ -186,6 +189,22 @@ class _HtmlFormatScan(HTMLParser):
             if name.lower() == "style" and value:
                 family, size = self._read_style(value, family, size)
         self._stack.append((tag, family, size))
+
+    def _close_implied(self, closes: frozenset[str]) -> None:
+        """Close the nearest open element in ``closes`` and everything inside it.
+
+        Only inline elements may sit between: a block, list or table boundary stops the search.
+        """
+        while closes:
+            for index in range(len(self._stack) - 1, -1, -1):
+                name = self._stack[index][0]
+                if name in closes:
+                    del self._stack[index:]
+                    break
+                if name not in _INLINE_TAGS:
+                    return
+            else:
+                return
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self.handle_starttag(tag, attrs)

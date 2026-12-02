@@ -454,3 +454,27 @@ def test_an_unclosed_head_does_not_hide_the_body_text(tmp_path: Path, monkeypatc
     )
     with pytest.raises(ValueError, match="mixes font families"):
         append_mail_signature(html, body_type="html", config=cfg, no_signature=True)
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        '<div style="font-family:Calibri;font-size:11pt">'
+        '<p style="font-family:Arial"><b>x<p>y</div>',
+        '<div style="font-family:Calibri;font-size:11pt"><ul><li style="font-family:Arial">'
+        "<span>a<li>b</ul></div>",
+    ],
+)
+def test_an_implied_end_tag_closes_inline_elements_left_open_inside(
+    tmp_path: Path, monkeypatch, html: str
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match="mixes font families"):
+        append_mail_signature(html, body_type="html", config=cfg, no_signature=True)
+
+
+def test_an_open_block_is_not_closed_by_a_paragraph_inside_it(tmp_path: Path, monkeypatch) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    style = "font-family:Arial;font-size:11pt"
+    html = f'<div style="{style}"><div><p>a<p>b</p></div></div>'
+    assert append_mail_signature(html, body_type="html", config=cfg, no_signature=True) == html
