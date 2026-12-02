@@ -44,6 +44,7 @@ from msgraph.generated.users.item.events.item.tentatively_accept.tentatively_acc
 from blumkin.compose_state import record_composed
 from blumkin.config import BlumkinConfig, load_config
 from blumkin.graph import create_graph_client, is_id_lookup_failure, request_config
+from blumkin.message_policy import validate_invite_has_teams_link
 from blumkin.output import emit_warning, sanitize_terminal
 from blumkin.skills.calendar import (
     CalendarEventCancelledError,
@@ -338,7 +339,9 @@ async def calendar_update(
     events = await _graph_events_builder(client, calendar)
 
     changes_time = start_raw is not None or end_raw is not None or duration is not None
-    need_existing = changes_time or all_day is not None
+    # Inviting attendees to an event that has no Teams link needs the current event.
+    checks_teams_link = bool(with_emails) and teams is None
+    need_existing = changes_time or all_day is not None or checks_teams_link
     existing = None
     if need_existing:
         try:
@@ -353,6 +356,14 @@ async def calendar_update(
             raise CalendarEventNotFoundError(f"event not found: {eid}") from exc
         if existing is None or not existing.id:
             raise CalendarEventNotFoundError(f"event not found: {eid}")
+    if checks_teams_link and existing is not None:
+        validate_invite_has_teams_link(
+            config=cfg,
+            has_attendees=True,
+            has_join_url=bool(_event_join_url(existing)),
+            is_all_day=bool(existing.is_all_day) if all_day is None else all_day,
+            teams=teams,
+        )
 
     patch = Event()
     touched = False

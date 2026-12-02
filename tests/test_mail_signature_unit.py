@@ -113,7 +113,7 @@ def test_append_mail_signature_html_separator_and_empty_body() -> None:
         '<span style="color:#003366;font-weight:bold">Ada</span>'
     )
     assert append_mail_signature("<p>Hi</p>", body_type="html", config=cfg) == (
-        '<p>Hi</p><br><br><span style="color:#003366;font-weight:bold">Ada</span>'
+        '<p>Hi</p><div><br></div><span style="color:#003366;font-weight:bold">Ada</span>'
     )
 
 
@@ -364,5 +364,5 @@ def test_mail_draft_appends_signature_and_respects_opt_out(monkeypatch) -> None:
     posted = client.me.messages.post.await_args
     assert posted is not None
     html_body = posted.args[0].body.content
-    assert html_body.startswith("<p>Hi</p><br><br>")
+    assert html_body.startswith("<p>Hi</p><div><br></div>")
     assert "Ada" in html_body

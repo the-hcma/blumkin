@@ -18,7 +18,12 @@ from msgraph.generated.models.o_data_errors.main_error import MainError
 from msgraph.generated.models.o_data_errors.o_data_error import ODataError
 
 from blumkin.cli import main
-from blumkin.config import BlumkinConfig, MailSignatureConfig, PreferencesConfig
+from blumkin.config import (
+    BlumkinConfig,
+    MailSignatureConfig,
+    MessagePolicyConfig,
+    PreferencesConfig,
+)
 from blumkin.exit_codes import EXIT_NOT_FOUND, EXIT_USAGE
 from blumkin.providers.google import calendar as google_calendar
 from blumkin.providers.google_provider import GoogleWorkspaceProvider
@@ -67,7 +72,12 @@ def _graph_client(
     monkeypatch.setattr("blumkin.skills.calendar_writes.create_graph_client", lambda _cfg: client)
     monkeypatch.setattr(
         "blumkin.skills.calendar_writes.load_config",
-        lambda: SimpleNamespace(default_tz=_NY, client_id="x"),
+        lambda: SimpleNamespace(
+            default_tz=_NY,
+            client_id="x",
+            account_type="organizational",
+            message_policy=MessagePolicyConfig(),
+        ),
     )
     return client
 
@@ -78,8 +88,101 @@ def _posted(client: MagicMock):
     return pa.args[0]
 
 
-def test_graph_update_subject_location_body_and_with(monkeypatch) -> None:
+def _with_teams_link(**fields) -> SimpleNamespace:
+    meeting = SimpleNamespace(join_url="https://teams.microsoft.com/l/meetup-join/x")
+    return SimpleNamespace(id="evt-1", is_all_day=False, online_meeting=meeting, **fields)
+
+
+def test_graph_update_with_attendees_refuses_event_without_teams_link(monkeypatch) -> None:
+    client = _graph_client(
+        monkeypatch, existing=SimpleNamespace(id="evt-1", is_all_day=False, online_meeting=None)
+    )
+    with pytest.raises(ValueError, match="no Teams link.*--teams.*--no-teams"):
+        asyncio.run(calendar_update(event_id="evt-1", with_emails=["sam@example.com"], tz_name=_NY))
+    client.me.events.by_event_id.return_value.patch.assert_not_awaited()
+
+
+def test_graph_update_with_attendees_and_explicit_no_teams_is_allowed(monkeypatch) -> None:
     client = _graph_client(monkeypatch)
+    asyncio.run(
+        calendar_update(event_id="evt-1", with_emails=["sam@example.com"], teams=False, tz_name=_NY)
+    )
+    assert _posted(client).is_online_meeting is False
+    client.me.events.by_event_id.return_value.get.assert_not_awaited()
+
+
+def test_graph_update_with_attendees_on_all_day_event_needs_no_teams_link(monkeypatch) -> None:
+    client = _graph_client(
+        monkeypatch, existing=SimpleNamespace(id="evt-1", is_all_day=True, online_meeting=None)
+    )
+    asyncio.run(calendar_update(event_id="evt-1", with_emails=["sam@example.com"], tz_name=_NY))
+    assert [a.email_address.address for a in _posted(client).attendees] == ["sam@example.com"]
+
+
+def test_graph_update_converting_all_day_to_timed_with_attendees_needs_a_teams_link(
+    monkeypatch,
+) -> None:
+    client = _graph_client(
+        monkeypatch, existing=SimpleNamespace(id="evt-1", is_all_day=True, online_meeting=None)
+    )
+    with pytest.raises(ValueError, match="no Teams link"):
+        asyncio.run(
+            calendar_update(
+                event_id="evt-1",
+                all_day=False,
+                duration="30m",
+                with_emails=["sam@example.com"],
+                tz_name=_NY,
+            )
+        )
+    client.me.events.by_event_id.return_value.patch.assert_not_awaited()
+
+
+def test_graph_update_with_attendees_on_a_personal_account_needs_no_teams_link(
+    monkeypatch,
+) -> None:
+    client = _graph_client(
+        monkeypatch, existing=SimpleNamespace(id="evt-1", is_all_day=False, online_meeting=None)
+    )
+    monkeypatch.setattr(
+        "blumkin.skills.calendar_writes.load_config",
+        lambda: SimpleNamespace(
+            default_tz=_NY,
+            client_id="x",
+            account_type="personal",
+            message_policy=MessagePolicyConfig(),
+        ),
+    )
+    asyncio.run(calendar_update(event_id="evt-1", with_emails=["sam@example.com"], tz_name=_NY))
+    assert [a.email_address.address for a in _posted(client).attendees] == ["sam@example.com"]
+
+
+def test_graph_update_without_attendees_needs_no_teams_link(monkeypatch) -> None:
+    client = _graph_client(monkeypatch)
+    asyncio.run(calendar_update(event_id="evt-1", subject="Renamed", tz_name=_NY))
+    assert _posted(client).subject == "Renamed"
+    client.me.events.by_event_id.return_value.get.assert_not_awaited()
+
+
+def test_graph_update_teams_link_rule_can_be_switched_off(monkeypatch) -> None:
+    client = _graph_client(
+        monkeypatch, existing=SimpleNamespace(id="evt-1", is_all_day=False, online_meeting=None)
+    )
+    monkeypatch.setattr(
+        "blumkin.skills.calendar_writes.load_config",
+        lambda: SimpleNamespace(
+            default_tz=_NY,
+            client_id="x",
+            account_type="organizational",
+            message_policy=MessagePolicyConfig(require_teams_link=False),
+        ),
+    )
+    asyncio.run(calendar_update(event_id="evt-1", with_emails=["sam@example.com"], tz_name=_NY))
+    assert [a.email_address.address for a in _posted(client).attendees] == ["sam@example.com"]
+
+
+def test_graph_update_subject_location_body_and_with(monkeypatch) -> None:
+    client = _graph_client(monkeypatch, existing=_with_teams_link())
     asyncio.run(
         calendar_update(
             event_id="evt-1",
@@ -98,7 +201,6 @@ def test_graph_update_subject_location_body_and_with(monkeypatch) -> None:
     assert patched.body.content_type == BodyType.Html  # --body-type html locked
     assert [a.email_address.address for a in patched.attendees] == ["sam@example.com"]
     assert patched.attendees[0].type == AttendeeType.Required
-    client.me.events.by_event_id.return_value.get.assert_not_awaited()  # no time change
 
 
 def test_graph_update_start_keeps_existing_length(monkeypatch) -> None:

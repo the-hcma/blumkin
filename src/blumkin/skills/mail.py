@@ -79,7 +79,13 @@ from blumkin.config import BlumkinConfig, MailSignatureConfig, load_config
 from blumkin.graph import create_graph_client, is_id_lookup_failure, request_config
 from blumkin.mail_signature_state import load_signature_state
 from blumkin.mail_sync import MailSyncResetError
-from blumkin.message_policy import should_suppress_signature, validate_outbound_text
+from blumkin.message_policy import (
+    body_font_declarations,
+    should_suppress_signature,
+    validate_mail_html_format,
+    validate_no_double_signature,
+    validate_outbound_text,
+)
 from blumkin.output import sanitize_terminal
 from blumkin.prompt_injection import format_injection_warning_banner, scan_mail_message
 from blumkin.skills.docs import parse_body as _parse_doc_body
@@ -233,6 +239,8 @@ def append_mail_signature(
       pipeline touches it.
     """
     validate_outbound_text(content, config=config, field_name="mail body")
+    if body_type == "html":
+        validate_mail_html_format(content, config=config, field_name="mail body")
     signature = config.mail_signature
     if no_signature or not signature.enabled:
         return content
@@ -249,16 +257,29 @@ def append_mail_signature(
         config=config,
         field_name="configured mail signature ([mail.signature])",
     )
+    validate_no_double_signature(
+        content,
+        config=config,
+        body_type=body_type,
+        signature_text=rendered,
+        signature_body_type=body_type,
+    )
     if body_type == "html":
-        if not content.strip():
-            result = rendered
+        # The signature sits outside the body's font wrapper, so give it the same
+        # font; otherwise the sign-off renders in the client default.
+        body_font = body_font_declarations(content)
+        if body_font:
+            rendered = f'<div style="{body_font}">{rendered}</div>'
         else:
-            result = f"{content.rstrip()}<br><br>{rendered}"
-    elif not content.strip():
-        result = rendered
-    else:
-        result = f"{content.rstrip()}\n\n{rendered}"
-    return result
+            rendered = _apply_font_preference(rendered, config)
+        if not content.strip():
+            return rendered
+        # One blank line (Outlook's own idiom) between body and signature; the signature
+        # itself is the user's configured template and is not held to the body rules.
+        return f"{content.rstrip()}<div><br></div>{rendered}"
+    if not content.strip():
+        return rendered
+    return f"{content.rstrip()}\n\n{rendered}"
 
 
 def format_attachments_download_human(payload: dict[str, Any]) -> list[str]:
@@ -2577,14 +2598,23 @@ def _apply_font_preference(html_body: str, config: BlumkinConfig | None) -> str:
     prefs = getattr(config, "preferences", None)
     if prefs is None:
         return html_body
+    opening = _font_wrapper_open(config)
+    if not opening:
+        return html_body
+    return f"{opening}{html_body}</div>"
+
+
+def _font_wrapper_open(config: BlumkinConfig | None) -> str:
+    """The opening tag ``_apply_font_preference`` wraps a body in, or ``""`` with no preference."""
+    prefs = getattr(config, "preferences", None)
+    if prefs is None:
+        return ""
     declarations: list[str] = []
     if prefs.font_name:
         declarations.append(f"font-family:{html_lib.escape(prefs.font_name, quote=True)}")
     if prefs.font_size is not None:
         declarations.append(f"font-size:{prefs.font_size}pt")
-    if not declarations:
-        return html_body
-    return f'<div style="{";".join(declarations)}">{html_body}</div>'
+    return f'<div style="{";".join(declarations)}">' if declarations else ""
 
 
 def _compose_wire_label(raw: str | None, config: BlumkinConfig | None = None) -> MailBodyType:

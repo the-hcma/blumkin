@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import re
+from html.parser import HTMLParser
 
 from blumkin.config import BlumkinConfig
 
@@ -25,3 +26,365 @@ def validate_outbound_text(content: str, *, config: BlumkinConfig, field_name: s
 
 
 _DISALLOWED_DASH_RE = re.compile(r"[—–]")
+
+
+def validate_invite_has_teams_link(
+    *,
+    config: BlumkinConfig,
+    has_attendees: bool,
+    has_join_url: bool,
+    is_all_day: bool,
+    teams: bool | None,
+) -> None:
+    """Refuse to notify attendees about a Teams-capable event that has no Teams link.
+
+    ``teams=False`` is the explicit opt-out (``--no-teams``): the author chose an
+    offline meeting. All-day events cannot host a Teams meeting, and a personal
+    Microsoft account has no Teams, so neither is held to the rule.
+    """
+    if not config.message_policy.require_teams_link:
+        return
+    if not has_attendees or has_join_url or is_all_day or teams is not None:
+        return
+    if config.account_type == "personal":
+        return
+    raise ValueError(
+        "this event has no Teams link and adding attendees would invite them without one; "
+        "pass --teams to attach a Teams meeting, or --no-teams to confirm an offline meeting "
+        "(see docs/outbound-message-policy.md)"
+    )
+
+
+def validate_mail_html_format(content: str, *, config: BlumkinConfig, field_name: str) -> None:
+    """Reject HTML mail that mixes fonts or fakes paragraph spacing with ``<br><br>``.
+
+    Reads real ``style`` attributes and real ``<br>`` elements (escaped text such as
+    ``&lt;br&gt;`` is only text). Fonts are the ones text actually renders in: they are
+    inherited down the element tree, so unstyled text takes the preference wrapper's font.
+    A font list counts by its first family.
+    """
+    if not config.message_policy.require_consistent_mail_format:
+        return
+    scan = _scan_html(content)
+    if len(scan.families) > 1:
+        raise ValueError(
+            f"{field_name} mixes font families ({_labels(scan.families)}); "
+            "use one font family throughout (see docs/outbound-message-policy.md)"
+        )
+    if len(scan.sizes) > 1:
+        raise ValueError(
+            f"{field_name} mixes font sizes ({_labels(scan.sizes)}); "
+            "use one font size throughout (see docs/outbound-message-policy.md)"
+        )
+    if scan.consecutive_br:
+        raise ValueError(
+            f"{field_name} separates paragraphs with consecutive <br> tags; "
+            "put each paragraph in its own <p> (or use a blank line in markdown) "
+            "so the spacing renders the same in every client "
+            "(see docs/outbound-message-policy.md)"
+        )
+
+
+def _labels(values: dict[str, str | None]) -> str:
+    return ", ".join(sorted(key or "client default" for key in values))
+
+
+def body_font_declarations(content: str) -> str:
+    """``font-family:...;font-size:...`` when the body renders in one explicit font, else ``""``.
+
+    The signature is wrapped in this so it matches the body, whichever font the body set.
+    """
+    scan = _scan_html(content)
+    if len(scan.families) != 1 or len(scan.sizes) != 1:
+        return ""
+    family = next(iter(scan.families.values()))
+    size = next(iter(scan.sizes.values()))
+    if family is None or size is None:
+        return ""
+    return f"font-family:{html.escape(family, quote=True)};font-size:{html.escape(size)}"
+
+
+def _scan_html(content: str) -> _HtmlFormatScan:
+    scan = _HtmlFormatScan()
+    scan.feed(content)
+    scan.close()
+    return scan
+
+
+def _normalize_font_size(value: str) -> str:
+    """Express px and pt sizes in points, so ``11pt`` and ``14.6667px`` are one size."""
+    cleaned = re.sub(r"\s+", "", value).casefold()
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)(px|pt)", cleaned)
+    if match is None:
+        return cleaned
+    points = float(match.group(1)) * (0.75 if match.group(2) == "px" else 1.0)
+    return f"{points:.1f}pt"
+
+
+def _points(value: str) -> float | None:
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)(px|pt)", re.sub(r"\s+", "", value).casefold())
+    if match is None:
+        return None
+    return float(match.group(1)) * (0.75 if match.group(2) == "px" else 1.0)
+
+
+def _resolve_font_size(value: str, parent: str | None) -> str | None:
+    """Resolve an ``em`` or ``%`` size against the inherited size.
+
+    With a known size in points the result is in points. With none (the client default) it is
+    a multiple of the default, ``"2em"``, so nested ``2em`` becomes ``"4em"``, and a multiple of
+    one is the default itself (``None``). A keyword or unit it cannot resolve is kept as is.
+    """
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)(em|%)", re.sub(r"\s+", "", value).casefold())
+    if match is None:
+        return value
+    factor = float(match.group(1)) / (100.0 if match.group(2) == "%" else 1.0)
+    if parent is None:
+        return None if factor == 1.0 else f"{factor:g}em"
+    parent_points = _points(parent)
+    if parent_points is not None:
+        return f"{parent_points * factor:.1f}pt"
+    multiple = re.fullmatch(r"(\d+(?:\.\d+)?)em", parent)
+    if multiple is None:
+        return value
+    combined = float(multiple.group(1)) * factor
+    return None if combined == 1.0 else f"{combined:g}em"
+
+
+_LEGACY_FONT_SIZES = {1: "8pt", 2: "10pt", 3: "12pt", 4: "14pt", 5: "18pt", 6: "24pt", 7: "36pt"}
+
+
+def _legacy_font_size(value: str, current: str | None) -> str | None:
+    """The size a ``<font size=...>`` attribute means: 1 to 7, or +n / -n around 3."""
+    text = value.strip()
+    try:
+        level = 3 + int(text) if text[:1] in "+-" else int(text)
+    except ValueError:
+        return current
+    return _LEGACY_FONT_SIZES[min(max(level, 1), 7)]
+
+
+def _family_key(value: str) -> str:
+    return re.sub(r"[\s'\"]+", "", value.split(",")[0]).casefold()
+
+
+_VOID_TAGS = frozenset({"area", "base", "br", "col", "hr", "img", "input", "link", "meta", "wbr"})
+_INLINE_TAGS = frozenset(
+    {"a", "abbr", "b", "big", "cite", "code", "em", "font", "i", "label", "mark", "q", "s"}
+    | {"small", "span", "strike", "strong", "sub", "sup", "u"}
+)
+_NON_RENDERED_TAGS = frozenset({"head", "script", "style", "template", "title"})
+_BLOCK_TAGS = frozenset(
+    {"address", "blockquote", "div", "dl", "fieldset", "form", "h1", "h2", "h3", "h4", "h5", "h6"}
+    | {"hr", "ol", "p", "pre", "table", "ul"}
+)
+# Start tags that implicitly close an open element, as an HTML parser in a browser does.
+_IMPLIED_END = {
+    **{tag: frozenset({"p"}) for tag in _BLOCK_TAGS},
+    "dd": frozenset({"p", "dd", "dt"}),
+    "dt": frozenset({"p", "dd", "dt"}),
+    "li": frozenset({"p", "li"}),
+    "td": frozenset({"p", "td", "th"}),
+    "th": frozenset({"p", "td", "th"}),
+    "tr": frozenset({"p", "td", "th", "tr"}),
+}
+_CSS_INHERIT = frozenset({"inherit", "unset"})
+_CSS_RESET = frozenset({"initial", "revert"})
+_FONT_SHORTHAND_RE = re.compile(
+    r"(?:^|\s)(\d+(?:\.\d+)?(?:px|pt|em|rem|%))(?:\s*/\s*\S+)?\s+(?P<family>\S.*)$", re.IGNORECASE
+)
+
+
+class _HtmlFormatScan(HTMLParser):
+    """The fonts text renders in (inherited down the tree) and ``<br><br>`` paragraph breaks.
+
+    ``families`` and ``sizes`` map a normalized value to its declared text, and use ``""``
+    for text that sets neither (the client default).
+    """
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.families: dict[str, str | None] = {}
+        self.sizes: dict[str, str | None] = {}
+        self.consecutive_br = False
+        self._after_br = False
+        self._stack: list[tuple[str, str | None, str | None]] = []
+        self._hidden = 0  # depth inside head, script, style, title: never rendered as body text
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "br":
+            if self._after_br:
+                self.consecutive_br = True
+            self._after_br = True
+        else:
+            self._after_br = False
+        if tag in _VOID_TAGS:
+            return
+        if tag == "body":  # <body> ends an unclosed <head>, whose text was never rendered
+            self._hidden = 0
+            self._stack = [entry for entry in self._stack if entry[0] != "head"]
+        closes = _IMPLIED_END.get(tag, frozenset())
+        self._close_implied(closes)
+        if tag in _NON_RENDERED_TAGS:
+            self._hidden += 1
+        _, family, size = self._stack[-1] if self._stack else ("", None, None)
+        if tag == "font":
+            for name, value in attrs:
+                if name.lower() == "face" and value:
+                    family = value
+                elif name.lower() == "size" and value:
+                    size = _legacy_font_size(value, size)
+        for name, value in attrs:
+            if name.lower() == "style" and value:
+                family, size = self._read_style(value, family, size)
+        self._stack.append((tag, family, size))
+
+    def _close_implied(self, closes: frozenset[str]) -> None:
+        """Close the nearest open element in ``closes`` and everything inside it.
+
+        Only inline elements may sit between: a block, list or table boundary stops the search.
+        """
+        while closes:
+            for index in range(len(self._stack) - 1, -1, -1):
+                name = self._stack[index][0]
+                if name in closes:
+                    del self._stack[index:]
+                    break
+                if name not in _INLINE_TAGS:
+                    return
+            else:
+                return
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.handle_starttag(tag, attrs)
+        if tag not in _VOID_TAGS:
+            self.handle_endtag(tag)
+
+    def handle_endtag(self, tag: str) -> None:
+        self._after_br = False
+        if tag in _NON_RENDERED_TAGS and self._hidden:
+            self._hidden -= 1
+        for index in range(len(self._stack) - 1, -1, -1):
+            if self._stack[index][0] == tag:
+                del self._stack[index:]
+                return
+
+    def handle_data(self, data: str) -> None:
+        if not data.strip() or self._hidden:
+            return
+        self._after_br = False
+        _, family, size = self._stack[-1] if self._stack else ("", None, None)
+        self.families.setdefault(_family_key(family) if family else "", family)
+        self.sizes.setdefault(_normalize_font_size(size) if size else "", size)
+
+    @staticmethod
+    def _read_style(
+        style: str, family: str | None, size: str | None
+    ) -> tuple[str | None, str | None]:
+        parent_size = size
+        for declaration in style.split(";"):
+            prop, _, value = declaration.partition(":")
+            prop = prop.strip().casefold()
+            value = re.sub(r"\s*!important\s*$", "", value.strip(), flags=re.IGNORECASE)
+            keyword = value.casefold()
+            if not value or keyword in _CSS_INHERIT:
+                continue
+            if keyword in _CSS_RESET:  # back to the client default, not the parent's font
+                if prop in ("font-family", "font"):
+                    family = None
+                if prop in ("font-size", "font"):
+                    size = None
+                continue
+            if prop == "font-family":
+                family = value
+            elif prop == "font-size":
+                size = _resolve_font_size(value, parent_size)
+            elif prop == "font":
+                match = _FONT_SHORTHAND_RE.search(value)
+                if match is not None:
+                    size = _resolve_font_size(match.group(1), parent_size)
+                    family = match.group("family")
+        return family, size
+
+
+def validate_no_double_signature(
+    content: str,
+    *,
+    config: BlumkinConfig,
+    body_type: str,
+    signature_text: str,
+    signature_body_type: str = "html",
+) -> None:
+    """Refuse a body that already ends in a sign-off when blumkin is about to append one.
+
+    ``signature_text`` is the signature exactly as it would be appended, in
+    ``signature_body_type`` (``"html"`` or ``"text"``); it is reduced to text lines first.
+    """
+    if not config.message_policy.forbid_double_signature:
+        return
+    full_name = config.mail_signature.name.strip().casefold()
+    first_name = full_name.split()[0] if full_name else ""
+    lines = _plain_lines(content, body_type=body_type)
+    signature_lines = {
+        line.strip(" ,.;:-").casefold()
+        for line in _plain_lines(signature_text, body_type=signature_body_type)
+    }
+    for index in range(max(0, len(lines) - 3), len(lines)):
+        line = lines[index]
+        stripped = line.strip(" ,.;:-").casefold()
+        previous = lines[index - 1].strip(" ,.;:-").casefold() if index else ""
+        # The full name at the end of a short line is a signature. The first name counts only
+        # on a line of its own right after a closing word ("Best,"), so "Thanks, Ada" or
+        # "Let's ask Ada", addressed to someone who shares the first name, is not refused.
+        is_signature = (
+            bool(full_name)
+            and re.search(rf"(?<!\w){re.escape(full_name)}$", stripped) is not None
+            and len(stripped.split()) <= len(full_name.split()) + 2
+        ) or (
+            bool(first_name)
+            and stripped == first_name
+            and (previous in _CLOSING_WORDS or index == 0)
+        )
+        if is_signature or (stripped and stripped in signature_lines):
+            raise ValueError(
+                f"mail body already ends with a signature ({line.strip()!r}) and the configured "
+                "[mail.signature] would be appended as well; drop the sign-off from the body, "
+                "or pass --no-signature (see docs/outbound-message-policy.md)"
+            )
+
+
+_CLOSING_WORDS = frozenset(
+    {
+        "all the best",
+        "best",
+        "best regards",
+        "best wishes",
+        "cheers",
+        "kind regards",
+        "many thanks",
+        "regards",
+        "respectfully",
+        "sincerely",
+        "thank you",
+        "thanks",
+        "warm regards",
+        "yours",
+        "yours truly",
+    }
+)
+
+
+_BLOCK_TAG_RE = re.compile(
+    r"(?i)<\s*/?\s*(?:br|p|div|li|ul|ol|dl|dd|dt|table|thead|tbody|tfoot|tr|td|th|blockquote"
+    r"|pre|hr|h[1-6]|section|article|header|footer)\b[^>]*>"
+)
+
+
+def _plain_lines(content: str, *, body_type: str) -> list[str]:
+    """The lines a reader sees: HTML source newlines collapse to spaces, block tags break lines."""
+    text = content
+    if body_type == "html":
+        text = re.sub(r"\s+", " ", text)
+        text = _BLOCK_TAG_RE.sub("\n", text)
+        text = html.unescape(re.sub(r"<[^>]+>", "", text))
+    return [line.strip() for line in text.splitlines() if line.strip()]

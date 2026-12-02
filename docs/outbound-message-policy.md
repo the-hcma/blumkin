@@ -8,15 +8,24 @@ Rules are configured under `[profiles.<name>.message_policy]` in `config.toml`:
 
 ```toml
 [profiles.work.message_policy]
+forbid_double_signature = true
 forbid_unicode_dashes = true
 honor_client_signature_suppression = true
+require_consistent_mail_format = true
+require_teams_link = true
 ```
 
-Both options default to `true`; set either to `false` to disable that rule for the profile.
+Every rule defaults to `true`; set one to `false` to disable it for the profile. The full set is `forbid_double_signature`, `forbid_unicode_dashes`, `honor_client_signature_suppression`, `require_consistent_mail_format` and `require_teams_link`.
 
 `forbid_unicode_dashes` rejects `—`, `–`, `&mdash;`, `&ndash;`, and numeric HTML references for those characters; use the ASCII hyphen (`-`) instead.
 
 `honor_client_signature_suppression` prevents Blumkin from appending `[mail.signature]` when `mail.signature.client_appends_signature` is enabled or the Outlook signature probe detected a client-generated signature. A disallowed character in the configured signature is reported as a signature configuration error.
+
+`forbid_double_signature` refuses a mail body whose last lines are already a sign-off (the configured `[mail.signature]` name, its first name, or a line of the configured signature) while Blumkin is about to append that signature. Drop the sign-off from the body, or pass `--no-signature`. It does not apply when the signature is suppressed or disabled.
+
+`require_consistent_mail_format` applies to HTML mail. It refuses a body that mixes font families or font sizes, and a body that fakes paragraph spacing with consecutive `<br>` tags instead of separate `<p>` paragraphs. Markdown and the default body type already render paragraphs as `<p>`. Fonts are the ones the text renders in, inherited down the HTML: unstyled text takes the `preferences.font_name` / `font_size` wrapper's font, text with no font set at all counts as the client default, so with no preference wrapper a body that sets a family on some elements and a size on others is mixed, `inherit` and `unset` keep the parent's font while `initial` and `revert` go back to the client default, `!important` is ignored, and the `font` shorthand and font lists (first family) are read. The signature is joined to the body with one blank line, is not checked against these rules (it is your own template), and is wrapped in the body's own font when the body sets one family and one size explicitly throughout, else in the preference font. HTML mail is already the default (`preferences.html_email`); `--body-type text` stays an explicit opt-out.
+
+`require_teams_link` applies to `calendar update --with`: it refuses to invite attendees to an event that has no Teams link. Pass `--teams` to attach a Teams meeting in the same update, or `--no-teams` to confirm an offline meeting. All-day events and personal Microsoft accounts are exempt. It applies to Microsoft profiles only: a Google profile is not checked, because the Google provider has no equivalent check yet. `calendar create` attaches a Teams meeting by default and never notifies anyone, so the rule is enforced at the step that adds attendees.
 
 `mail send-draft` does not re-fetch and revalidate a draft that may have been edited outside Blumkin; validation applies to text authored or updated through Blumkin.
 

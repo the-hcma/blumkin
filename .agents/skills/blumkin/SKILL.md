@@ -129,6 +129,8 @@ When the user wants recurring catch-up (mail receipts, end-of-day time sheet) ra
 
 When composing text for `mail draft`, `mail update-draft`, `mail reply`, `mail forward`, `chat draft`, `chat edit-draft`, or `chat send`:
 
+- Do not sign off in a mail body: Blumkin appends the configured signature, and a body whose last lines repeat your configured name or signature is refused (`--no-signature` to opt out). Keep one font and one size, and separate paragraphs with blank lines (markdown) or `<p>`, never `<br><br>`.
+- On a Microsoft profile, `calendar update --with` refuses an event that has no Teams link (Google profiles are not checked): add `--teams` in the same update, or `--no-teams` to confirm an offline meeting.
 - Use ASCII hyphens (`-`), not em dashes (`—`) or en dashes (`–`). Prefer two short sentences over a dash at all.
 - Same rule for `--body-type html`: do not emit `&mdash;` / `&ndash;` (or the literal Unicode dashes) in markup you write on the user's behalf.
 - Prefer the configured mail signature (below) over inventing colored name/title HTML per draft. Use `--no-signature` when the body already includes one.
