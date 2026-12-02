@@ -201,10 +201,8 @@ def test_one_font_with_other_attributes_after_the_style_is_not_mixed(
     tmp_path: Path, monkeypatch
 ) -> None:
     cfg = _config(tmp_path, monkeypatch)
-    html = (
-        '<p style="font-family:Arial" id="a">One</p><p style="font-family:Arial" class="b">Two</p>'
-        '<span style="font-size:11pt" id="c">x</span><span style="font-size:11pt">y</span>'
-    )
+    style = "font-family:Arial;font-size:11pt"
+    html = f'<p style="{style}" id="a">One</p><p style="{style}" class="b">Two</p>'
     assert append_mail_signature(html, body_type="html", config=cfg, no_signature=True) == html
 
 
@@ -251,7 +249,10 @@ def test_one_authored_font_that_differs_from_the_preference_is_allowed(
         body_type="html",
         config=cfg,
     )
-    assert "Arial" in append_mail_signature(body, body_type=label, config=cfg)
+    result = append_mail_signature(body, body_type=label, config=cfg)
+    # the signature follows the body's own font, not the Calibri preference
+    assert result.endswith("</div>") and 'style="font-family:Arial;font-size:14.6667px"' in result
+    assert result.count("font-family:Arial") == 2
 
 
 def test_authored_fonts_that_mix_are_still_refused_inside_the_preference_wrapper(
@@ -289,3 +290,52 @@ def test_different_font_sizes_in_mixed_units_are_still_refused(tmp_path: Path, m
     html = '<span style="font-size:11pt">a</span><span style="font-size:20px">b</span>'
     with pytest.raises(ValueError, match="mixes font sizes"):
         append_mail_signature(html, body_type="html", config=cfg, no_signature=True)
+
+
+def test_unstyled_text_inherits_the_preference_font_and_mixes_with_an_authored_one(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    body, label, _ = resolve_mail_body(
+        body='<p>A</p><p style="font-family:Arial;font-size:14pt">B</p>',
+        body_type="html",
+        config=cfg,
+    )
+    with pytest.raises(ValueError, match="mixes font"):
+        append_mail_signature(body, body_type=label, config=cfg)
+
+
+def test_inherit_keywords_are_not_a_separate_font(tmp_path: Path, monkeypatch) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    html = (
+        '<div style="font-family:Calibri;font-size:11pt">'
+        '<span style="font-family:inherit;font-size:inherit">Hello</span></div>'
+    )
+    assert append_mail_signature(html, body_type="html", config=cfg, no_signature=True) == html
+
+
+def test_important_is_not_part_of_the_font_value(tmp_path: Path, monkeypatch) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    html = (
+        '<p style="font-family:Arial;font-size:11pt">a</p>'
+        '<p style="font-family:Arial !important;font-size:11pt !important">b</p>'
+    )
+    assert append_mail_signature(html, body_type="html", config=cfg, no_signature=True) == html
+
+
+def test_the_font_shorthand_is_checked_too(tmp_path: Path, monkeypatch) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    mixed = '<p style="font:11pt Arial">A</p><p style="font:14pt Georgia">B</p>'
+    with pytest.raises(ValueError, match="mixes font"):
+        append_mail_signature(mixed, body_type="html", config=cfg, no_signature=True)
+    same = '<p style="font:11pt Arial">A</p><p style="font:11pt/1.4 Arial">B</p>'
+    assert append_mail_signature(same, body_type="html", config=cfg, no_signature=True) == same
+
+
+def test_signature_punctuation_does_not_hide_a_duplicate(tmp_path: Path, monkeypatch) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    object.__setattr__(cfg.mail_signature, "name", "")
+    object.__setattr__(cfg.mail_signature, "title", "")
+    object.__setattr__(cfg.mail_signature, "html_template", "<p>Custom Signer.</p>")
+    with pytest.raises(ValueError, match="already ends with a signature"):
+        append_mail_signature("<p>Hi</p><p>Custom Signer.</p>", body_type="html", config=cfg)

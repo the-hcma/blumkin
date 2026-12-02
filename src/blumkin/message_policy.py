@@ -59,13 +59,13 @@ def validate_mail_html_format(content: str, *, config: BlumkinConfig, field_name
     """Reject HTML mail that mixes fonts or fakes paragraph spacing with ``<br><br>``.
 
     Reads real ``style`` attributes and real ``<br>`` elements (escaped text such as
-    ``&lt;br&gt;`` is only text). A font list counts by its first family.
+    ``&lt;br&gt;`` is only text). Fonts are the ones text actually renders in: they are
+    inherited down the element tree, so unstyled text takes the preference wrapper's font.
+    A font list counts by its first family.
     """
     if not config.message_policy.require_consistent_mail_format:
         return
-    scan = _HtmlFormatScan()
-    scan.feed(content)
-    scan.close()
+    scan = _scan_html(content)
     if len(scan.families) > 1:
         raise ValueError(
             f"{field_name} mixes font families ({', '.join(sorted(scan.families))}); "
@@ -85,6 +85,28 @@ def validate_mail_html_format(content: str, *, config: BlumkinConfig, field_name
         )
 
 
+def body_font_declarations(content: str) -> str:
+    """``font-family:...;font-size:...`` when the body renders in one explicit font, else ``""``.
+
+    The signature is wrapped in this so it matches the body, whichever font the body set.
+    """
+    scan = _scan_html(content)
+    if len(scan.families) != 1 or len(scan.sizes) != 1:
+        return ""
+    family = next(iter(scan.families.values()))
+    size = next(iter(scan.sizes.values()))
+    if family is None or size is None:
+        return ""
+    return f"font-family:{html.escape(family, quote=True)};font-size:{html.escape(size)}"
+
+
+def _scan_html(content: str) -> _HtmlFormatScan:
+    scan = _HtmlFormatScan()
+    scan.feed(content)
+    scan.close()
+    return scan
+
+
 def _normalize_font_size(value: str) -> str:
     """Express px and pt sizes in points, so ``11pt`` and ``14.6667px`` are one size."""
     cleaned = re.sub(r"\s+", "", value).casefold()
@@ -95,15 +117,31 @@ def _normalize_font_size(value: str) -> str:
     return f"{points:.1f}pt"
 
 
+def _family_key(value: str) -> str:
+    return re.sub(r"[\s'\"]+", "", value.split(",")[0]).casefold()
+
+
+_VOID_TAGS = frozenset({"area", "base", "br", "col", "hr", "img", "input", "link", "meta", "wbr"})
+_CSS_KEEP = frozenset({"inherit", "initial", "unset", "revert"})
+_FONT_SHORTHAND_RE = re.compile(
+    r"(?:^|\s)(\d+(?:\.\d+)?(?:px|pt|em|rem|%))(?:/\S+)?\s+(?P<family>\S.*)$", re.IGNORECASE
+)
+
+
 class _HtmlFormatScan(HTMLParser):
-    """Collects the font families and sizes set by ``style`` attributes, and ``<br><br>``."""
+    """The fonts text renders in (inherited down the tree) and ``<br><br>`` paragraph breaks.
+
+    ``families`` and ``sizes`` map a normalized value to its declared text, and use ``""``
+    for text that sets neither (the client default).
+    """
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
-        self.families: set[str] = set()
-        self.sizes: set[str] = set()
+        self.families: dict[str, str | None] = {}
+        self.sizes: dict[str, str | None] = {}
         self.consecutive_br = False
         self._after_br = False
+        self._stack: list[tuple[str, str | None, str | None]] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag == "br":
@@ -112,32 +150,53 @@ class _HtmlFormatScan(HTMLParser):
             self._after_br = True
         else:
             self._after_br = False
+        if tag in _VOID_TAGS:
+            return
+        _, family, size = self._stack[-1] if self._stack else ("", None, None)
         for name, value in attrs:
             if name.lower() == "style" and value:
-                self._read_style(value)
+                family, size = self._read_style(value, family, size)
+        self._stack.append((tag, family, size))
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self.handle_starttag(tag, attrs)
+        if tag not in _VOID_TAGS:
+            self.handle_endtag(tag)
 
     def handle_endtag(self, tag: str) -> None:
         self._after_br = False
+        for index in range(len(self._stack) - 1, -1, -1):
+            if self._stack[index][0] == tag:
+                del self._stack[index:]
+                return
 
     def handle_data(self, data: str) -> None:
-        if data.strip():
-            self._after_br = False
+        if not data.strip():
+            return
+        self._after_br = False
+        _, family, size = self._stack[-1] if self._stack else ("", None, None)
+        self.families.setdefault(_family_key(family) if family else "", family)
+        self.sizes.setdefault(_normalize_font_size(size) if size else "", size)
 
-    def _read_style(self, style: str) -> None:
+    @staticmethod
+    def _read_style(
+        style: str, family: str | None, size: str | None
+    ) -> tuple[str | None, str | None]:
         for declaration in style.split(";"):
             prop, _, value = declaration.partition(":")
             prop = prop.strip().casefold()
-            value = value.strip()
-            if not value:
+            value = re.sub(r"\s*!important\s*$", "", value.strip(), flags=re.IGNORECASE)
+            if not value or value.casefold() in _CSS_KEEP:
                 continue
             if prop == "font-family":
-                first = value.split(",")[0]
-                self.families.add(re.sub(r"[\s'\"]+", "", first).casefold())
+                family = value
             elif prop == "font-size":
-                self.sizes.add(_normalize_font_size(value))
+                size = value
+            elif prop == "font":
+                match = _FONT_SHORTHAND_RE.search(value)
+                if match is not None:
+                    size, family = match.group(1), match.group("family")
+        return family, size
 
 
 def validate_no_double_signature(
@@ -153,7 +212,9 @@ def validate_no_double_signature(
     full_name = config.mail_signature.name.strip().casefold()
     first_name = full_name.split()[0] if full_name else ""
     lines = _plain_lines(content, body_type=body_type)
-    signature_lines = {line.casefold() for line in _plain_lines(signature_text, body_type="html")}
+    signature_lines = {
+        line.strip(" ,.;:-").casefold() for line in _plain_lines(signature_text, body_type="html")
+    }
     for index in range(max(0, len(lines) - 3), len(lines)):
         line = lines[index]
         stripped = line.strip(" ,.;:-").casefold()

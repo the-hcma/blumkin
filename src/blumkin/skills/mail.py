@@ -80,6 +80,7 @@ from blumkin.graph import create_graph_client, is_id_lookup_failure, request_con
 from blumkin.mail_signature_state import load_signature_state
 from blumkin.mail_sync import MailSyncResetError
 from blumkin.message_policy import (
+    body_font_declarations,
     should_suppress_signature,
     validate_mail_html_format,
     validate_no_double_signature,
@@ -239,9 +240,7 @@ def append_mail_signature(
     """
     validate_outbound_text(content, config=config, field_name="mail body")
     if body_type == "html":
-        validate_mail_html_format(
-            _authored_html(content, config), config=config, field_name="mail body"
-        )
+        validate_mail_html_format(content, config=config, field_name="mail body")
     signature = config.mail_signature
     if no_signature or not signature.enabled:
         return content
@@ -267,7 +266,11 @@ def append_mail_signature(
     if body_type == "html":
         # The signature sits outside the body's font wrapper, so give it the same
         # font; otherwise the sign-off renders in the client default.
-        rendered = _apply_font_preference(rendered, config)
+        body_font = body_font_declarations(content)
+        if body_font:
+            rendered = f'<div style="{body_font}">{rendered}</div>'
+        else:
+            rendered = _apply_font_preference(rendered, config)
         if not content.strip():
             return rendered
         # One blank line (Outlook's own idiom) between body and signature; the signature
@@ -2611,14 +2614,6 @@ def _font_wrapper_open(config: BlumkinConfig | None) -> str:
     if prefs.font_size is not None:
         declarations.append(f"font-size:{prefs.font_size}pt")
     return f'<div style="{";".join(declarations)}">' if declarations else ""
-
-
-def _authored_html(content: str, config: BlumkinConfig) -> str:
-    """The body without the preference wrapper, so the font rule checks only what was written."""
-    opening = _font_wrapper_open(config)
-    if opening and content.startswith(opening) and content.endswith("</div>"):
-        return content[len(opening) : -len("</div>")]
-    return content
 
 
 def _compose_wire_label(raw: str | None, config: BlumkinConfig | None = None) -> MailBodyType:
