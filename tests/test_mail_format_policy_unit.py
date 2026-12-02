@@ -276,3 +276,16 @@ def test_addressing_someone_who_shares_the_first_name_is_not_a_signature(
         body=f"Call me later.\n\n{closing}", body_type="markdown", config=cfg
     )
     assert "Engineer" in append_mail_signature(body, body_type=label, config=cfg)
+
+
+def test_the_same_font_size_in_points_and_pixels_is_one_size(tmp_path: Path, monkeypatch) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    html = '<span style="font-size:11pt">a</span><span style="font-size:14.6667px">b</span>'
+    assert append_mail_signature(html, body_type="html", config=cfg, no_signature=True) == html
+
+
+def test_different_font_sizes_in_mixed_units_are_still_refused(tmp_path: Path, monkeypatch) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    html = '<span style="font-size:11pt">a</span><span style="font-size:20px">b</span>'
+    with pytest.raises(ValueError, match="mixes font sizes"):
+        append_mail_signature(html, body_type="html", config=cfg, no_signature=True)

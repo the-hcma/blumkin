@@ -85,6 +85,16 @@ def validate_mail_html_format(content: str, *, config: BlumkinConfig, field_name
         )
 
 
+def _normalize_font_size(value: str) -> str:
+    """Express px and pt sizes in points, so ``11pt`` and ``14.6667px`` are one size."""
+    cleaned = re.sub(r"\s+", "", value).casefold()
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)(px|pt)", cleaned)
+    if match is None:
+        return cleaned
+    points = float(match.group(1)) * (0.75 if match.group(2) == "px" else 1.0)
+    return f"{points:.1f}pt"
+
+
 class _HtmlFormatScan(HTMLParser):
     """Collects the font families and sizes set by ``style`` attributes, and ``<br><br>``."""
 
@@ -127,7 +137,7 @@ class _HtmlFormatScan(HTMLParser):
                 first = value.split(",")[0]
                 self.families.add(re.sub(r"[\s'\"]+", "", first).casefold())
             elif prop == "font-size":
-                self.sizes.add(re.sub(r"\s+", "", value).casefold())
+                self.sizes.add(_normalize_font_size(value))
 
 
 def validate_no_double_signature(
