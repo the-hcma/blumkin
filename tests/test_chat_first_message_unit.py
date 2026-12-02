@@ -119,7 +119,9 @@ def test_send_creates_the_chat_then_posts_the_message(monkeypatch, tmp_path: Pat
     ]
     assert all(m.roles == ["owner"] for m in created.members)
     client.me.chats.by_chat_id.assert_called_once_with("new-chat-id")
-    assert "created a new one-on-one chat" in "\n".join(format_send_human(payload))
+    assert "started the one-on-one chat (Teams reuses one that already exists)" in "\n".join(
+        format_send_human(payload)
+    )
 
 
 def test_an_ambiguous_person_fails_closed_and_lists_the_candidates(
@@ -170,3 +172,81 @@ def test_an_existing_chat_is_still_used_and_no_people_lookup_happens(
     assert payload["draft"]["chat_id"] == "chat-1"
     assert "creates_chat" not in payload["draft"]
     people.assert_not_awaited()
+
+
+def test_an_email_only_hit_cannot_start_a_chat(monkeypatch, tmp_path: Path) -> None:
+    _no_chat(monkeypatch)
+    _people(monkeypatch, [{"display_name": "Sam Rivera", "email": "sam@example.com"}])
+    with pytest.raises(LookupError, match="no chat matched"):
+        asyncio.run(chat_draft(with_name="Sam", text="hi", config=_cfg(tmp_path)))
+
+
+def test_a_refused_people_lookup_reports_the_original_error_and_cause(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from msgraph.generated.models.o_data_errors.main_error import MainError
+    from msgraph.generated.models.o_data_errors.o_data_error import ODataError
+
+    _no_chat(monkeypatch)
+    refused = ODataError(error=MainError(message="Insufficient privileges"))
+    monkeypatch.setattr("blumkin.skills.chat.people_resolve", AsyncMock(side_effect=refused))
+    with pytest.raises(LookupError, match=r"no chat matched.*Insufficient privileges"):
+        asyncio.run(chat_draft(with_name="Sam", text="hi", config=_cfg(tmp_path)))
+
+
+def test_an_apostrophe_in_the_address_is_doubled_in_the_bind(monkeypatch, tmp_path: Path) -> None:
+    _no_chat(monkeypatch)
+    person = {**_PERSON, "user_principal_name": "pat.o'brien@example.com"}
+    _people(monkeypatch, [person])
+    cfg = _cfg(tmp_path)
+    draft = asyncio.run(chat_draft(with_name="Pat", text="hello", config=cfg))
+    client = MagicMock()
+    client.me.get = AsyncMock(return_value=SimpleNamespace(id="me-id"))
+    client.chats.post = AsyncMock(return_value=SimpleNamespace(id="c1"))
+    client.me.chats.by_chat_id.return_value.messages.post = AsyncMock(
+        return_value=SimpleNamespace(
+            id="m",
+            body=SimpleNamespace(content="hello", content_type="text"),
+            created_date_time=None,
+            from_=None,
+        )
+    )
+    monkeypatch.setattr("blumkin.skills.chat.create_graph_client", lambda _cfg: client)
+    asyncio.run(chat_send(draft_id=draft["draft"]["id"], config=cfg))
+    created = cast(Any, client.chats.post.await_args).args[0]
+    assert (
+        created.members[1]
+        .additional_data["user@odata.bind"]
+        .endswith("users('pat.o''brien@example.com')")
+    )
+
+
+@pytest.mark.parametrize("posted", [None, SimpleNamespace(id=None)])
+def test_a_chat_create_with_no_id_stops_before_posting(
+    monkeypatch, tmp_path: Path, posted: Any
+) -> None:
+    _no_chat(monkeypatch)
+    _people(monkeypatch, [_PERSON])
+    cfg = _cfg(tmp_path)
+    draft = asyncio.run(chat_draft(with_name="Sam", text="hello", config=cfg))
+    client = MagicMock()
+    client.me.get = AsyncMock(return_value=SimpleNamespace(id="me-id"))
+    client.chats.post = AsyncMock(return_value=posted)
+    monkeypatch.setattr("blumkin.skills.chat.create_graph_client", lambda _cfg: client)
+    with pytest.raises(RuntimeError, match="no chat from create"):
+        asyncio.run(chat_send(draft_id=draft["draft"]["id"], config=cfg))
+    client.me.chats.by_chat_id.assert_not_called()
+
+
+def test_no_signed_in_user_stops_before_creating_a_chat(monkeypatch, tmp_path: Path) -> None:
+    _no_chat(monkeypatch)
+    _people(monkeypatch, [_PERSON])
+    cfg = _cfg(tmp_path)
+    draft = asyncio.run(chat_draft(with_name="Sam", text="hello", config=cfg))
+    client = MagicMock()
+    client.me.get = AsyncMock(return_value=None)
+    client.chats.post = AsyncMock()
+    monkeypatch.setattr("blumkin.skills.chat.create_graph_client", lambda _cfg: client)
+    with pytest.raises(RuntimeError, match="signed-in user"):
+        asyncio.run(chat_send(draft_id=draft["draft"]["id"], config=cfg))
+    client.chats.post.assert_not_awaited()

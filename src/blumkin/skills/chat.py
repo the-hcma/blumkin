@@ -683,7 +683,7 @@ def format_send_human(payload: dict[str, Any]) -> list[str]:
         f"  text: {text}",
     ]
     if payload.get("created_chat"):
-        lines.insert(1, "  created a new one-on-one chat")
+        lines.insert(1, "  started the one-on-one chat (Teams reuses one that already exists)")
     return lines
 
 
@@ -953,6 +953,12 @@ async def _person_for_new_chat(
         )
     except LookupError:
         raise cause from None
+    except ODataError as err:
+        # People.Read not consented or the lookup refused: say so, never a bare Graph error.
+        raise LookupError(
+            f"{cause} (the people lookup to start a new chat failed: "
+            f"{getattr(err.error, 'message', None) or 'Graph refused it'})"
+        ) from err
     if found["ambiguous"]:
         candidates = ", ".join(
             f"{p.get('display_name')} <{p.get('email')}>" for p in found["matches"]
@@ -962,7 +968,9 @@ async def _person_for_new_chat(
             f"pass the exact email of one of: {candidates}"
         )
     person = found["person"]
-    user = person.get("user_principal_name") or person.get("email")
+    # Only a directory account can be bound as a chat member: an email-only hit is a personal
+    # contact or an outside address, and its bind would fail at send time.
+    user = person.get("user_principal_name")
     if not user:
         raise cause
     return {
@@ -978,13 +986,14 @@ async def _create_one_on_one_chat(client: Any, person: dict[str, Any]) -> str:
     if me is None or not me.id:
         raise RuntimeError("could not read the signed-in user to start a chat")
     base = "https://graph.microsoft.com/v1.0/users('{}')"
+    other = str(person["user"]).replace("'", "''")  # OData doubles quotes inside a key literal
     members: list[ConversationMember] = [
         AadUserConversationMember(
             odata_type="#microsoft.graph.aadUserConversationMember",
             roles=["owner"],
             additional_data={"user@odata.bind": base.format(who)},
         )
-        for who in (me.id, person["user"])
+        for who in (me.id, other)
     ]
     created = await client.chats.post(Chat(chat_type=ChatType.OneOnOne, members=members))
     if created is None or not created.id:

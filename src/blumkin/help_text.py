@@ -2170,8 +2170,10 @@ Examples:
 
 Composes the message only; send it with `chat send --draft-id ... --yes`. No
 one is notified by this step. Needs `wo1162425_scopes = true`. If `--with` is
-ambiguous, use `--chat-id` from `chat find`. Use ASCII hyphens in `--text`, not
-em dashes.
+ambiguous, use `--chat-id` from `chat find`. If `--with` matches no existing
+chat, the person is looked up in the directory (one match only; several fail
+closed and list their emails) and the draft says a chat will be created; `chat
+send` then creates it. Use ASCII hyphens in `--text`, not em dashes.
 """
 
 CHAT_EDIT_DRAFT_EPILOG = """
@@ -2273,7 +2275,8 @@ step that actually messages a real person. Needs `wo1162425_scopes = true`.
 Also enforced: a minimum wait since the draft was composed
 (`preferences.confirm_cooldown_seconds`, default 20s) - calling this too soon
 fails with `too_soon` rather than sending, so you have a real chance to review
-the draft first.
+the draft first. A draft to someone with no chat yet creates the one-on-one
+chat here, then posts the message.
 Stored drafts are checked again before send/edit. See
 `docs/outbound-message-policy.md` for profile rules and signature behavior.
 """

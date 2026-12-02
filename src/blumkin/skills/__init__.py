@@ -825,11 +825,12 @@ SKILLS: list[SkillSpec] = [
         cli=["blumkin", "chat", "draft"],
         summary=(
             "Compose a new chat message locally without sending it "
-            "(requires wo1162425_scopes; exactly one of --with or --chat-id)"
+            "(requires wo1162425_scopes; exactly one of --with or --chat-id; with no chat "
+            "matching --with, looks the person up and chat.send creates the chat)"
         ),
         mutates=True,
         notifies_others=False,
-        scopes=["Chat.Read"],
+        scopes=["Chat.Read", "People.Read"],
         args=[
             {
                 "name": "--chat-id",
