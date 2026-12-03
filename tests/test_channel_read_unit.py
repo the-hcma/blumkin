@@ -289,3 +289,100 @@ def test_google_refuses_channels() -> None:
         asyncio.run(provider.channel_list(team="x"))
     with pytest.raises(ValueError, match="Microsoft Teams only"):
         asyncio.run(provider.channel_last(team="x", channel="y"))
+
+
+# --- paging
+
+
+def _paged(first: list[Any], *rest: list[Any]) -> Any:
+    """A Graph-style collection whose pages are linked by odata_next_link."""
+    pages = [first, *rest]
+
+    def page(index: int) -> SimpleNamespace:
+        last = index + 1 >= len(pages)
+        return SimpleNamespace(
+            value=pages[index], odata_next_link=None if last else f"link-{index + 1}"
+        )
+
+    return page
+
+
+def test_channels_on_a_later_page_are_listed_and_found_by_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _client(monkeypatch)
+    page = _paged([_channel("c1", "General")], [_channel("c2", "Later")])
+    channels = client.teams.by_team_id.return_value.channels
+    channels.get = AsyncMock(return_value=page(0))
+    channels.with_url.return_value.get = AsyncMock(return_value=page(1))
+    listed = asyncio.run(channel_list(team="Platform", config=_cfg()))
+    assert [c["id"] for c in listed["items"]] == ["c1", "c2"]
+    last = asyncio.run(channel_last(team="Platform", channel="c2", config=_cfg()))
+    assert last["channel"]["id"] == "c2"
+
+
+def test_a_later_page_name_is_part_of_the_ambiguity_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _client(monkeypatch)
+    page = _paged([_channel("c1", "Dev Team")], [_channel("c2", "Dev Ops")])
+    channels = client.teams.by_team_id.return_value.channels
+    channels.get = AsyncMock(return_value=page(0))
+    channels.with_url.return_value.get = AsyncMock(return_value=page(1))
+    with pytest.raises(ValueError, match="ambiguous channel"):
+        asyncio.run(channel_last(team="Platform", channel="Dev", config=_cfg()))
+
+
+def test_the_newest_root_post_is_found_behind_busy_old_threads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _client(monkeypatch)
+    old = [_post(f"o{i}", "old", f"2026-11-{i + 1:02d}T10:00:00Z") for i in range(3)]
+    page = _paged(old, [_post("new", "newest", "2026-12-02T10:00:00Z")])
+    messages = client.teams.by_team_id.return_value.channels.by_channel_id.return_value.messages
+    messages.get = AsyncMock(return_value=page(0))
+    messages.with_url.return_value.get = AsyncMock(return_value=page(1))
+    payload = asyncio.run(channel_last(team="Platform", channel="General", n=1, config=_cfg()))
+    assert [i["id"] for i in payload["items"]] == ["new"]
+    assert payload["complete"] is True
+
+
+def test_replies_are_fetched_only_for_the_selected_posts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _client(
+        monkeypatch,
+        posts=[_post(f"m{i}", "x", f"2026-12-{i + 1:02d}T10:00:00Z") for i in range(6)],
+    )
+    asyncio.run(channel_last(team="Platform", channel="General", n=2, replies=True, config=_cfg()))
+    messages = client.teams.by_team_id.return_value.channels.by_channel_id.return_value.messages
+    assert messages.by_chat_message_id.call_count == 2
+
+
+def test_a_long_thread_returns_every_reply_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _client(monkeypatch, posts=[_post("m1", "q", "2026-12-01T10:00:00Z")])
+    page = _paged(
+        [_post("r1", "a", "2026-12-01T11:00:00Z")], [_post("r2", "b", "2026-12-01T12:00:00Z")]
+    )
+    messages = client.teams.by_team_id.return_value.channels.by_channel_id.return_value.messages
+    thread = messages.by_chat_message_id.return_value.replies
+    thread.get = AsyncMock(return_value=page(0))
+    thread.with_url.return_value.get = AsyncMock(return_value=page(1))
+    payload = asyncio.run(
+        channel_last(team="Platform", channel="General", replies=True, config=_cfg())
+    )
+    assert [r["id"] for r in payload["items"][0]["replies"]] == ["r1", "r2"]
+
+
+def test_a_very_long_channel_says_the_scan_was_not_complete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _client(monkeypatch)
+    endless = SimpleNamespace(
+        value=[_post("m", "x", "2026-12-01T10:00:00Z")], odata_next_link="more"
+    )
+    messages = client.teams.by_team_id.return_value.channels.by_channel_id.return_value.messages
+    messages.get = AsyncMock(return_value=endless)
+    messages.with_url.return_value.get = AsyncMock(return_value=endless)
+    payload = asyncio.run(channel_last(team="Platform", channel="General", config=_cfg()))
+    assert payload["complete"] is False

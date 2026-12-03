@@ -27,6 +27,31 @@ _CHANNEL_SCOPES_HINT = (
     "token cache and auth record and run `blumkin auth login`."
 )
 _PAGE_SIZE = 50
+# Graph orders channel posts by the last activity of the whole thread, not by when the root
+# was posted, so the newest root can sit behind older busy threads: scan this many pages
+# (_PAGE_SIZE posts each) before choosing the newest `n`.
+_MAX_POST_PAGES = 10
+_MAX_LIST_PAGES = 20
+
+
+async def _collect(first: Any, next_page: Any, *, max_pages: int) -> tuple[list[Any], bool]:
+    """All ``value`` rows of a Graph collection, following ``@odata.nextLink``.
+
+    Returns ``(rows, complete)``; ``complete`` is false when ``max_pages`` stopped the walk.
+    """
+    rows: list[Any] = []
+    page = first
+    pages = 0
+    while page is not None:
+        rows.extend(page.value or [])
+        pages += 1
+        link = getattr(page, "odata_next_link", None)
+        if not link:
+            return rows, True
+        if pages >= max_pages:
+            return rows, False
+        page = await next_page(link)
+    return rows, True
 
 
 async def channel_list(
@@ -38,11 +63,8 @@ async def channel_list(
     cfg = config or load_config()
     client = create_graph_client(cfg)
     resolved = await _resolve_team(client, team)
-    try:
-        page = await client.teams.by_team_id(resolved["id"]).channels.get()
-    except ODataError as err:
-        raise _translate(err, what=f"the channels of team {resolved['name']!r}") from err
-    items = [_channel_to_dict(channel) for channel in (page.value if page else None) or []]
+    channels = await _team_channels(client, resolved)
+    items = [_channel_to_dict(channel) for channel in channels]
     items.sort(key=lambda item: str(item["name"]).casefold())
     return {"items": items, "team": resolved}
 
@@ -67,32 +89,38 @@ async def channel_last(
     )
     query = MessagesRequestBuilder.MessagesRequestBuilderGetQueryParameters(top=_PAGE_SIZE)
     try:
-        page = await builder.messages.get(request_config(query))
-        items: list[dict[str, Any]] = []
-        while page is not None:
-            for msg in page.value or []:
-                if not _is_ordinary_message(msg):
-                    continue
-                item = _message_to_dict(msg)
-                item["replies"] = (
-                    await _replies(builder, str(msg.id)) if replies and msg.id else None
-                )
-                items.append(item)
-            link = getattr(page, "odata_next_link", None)
-            if len(items) >= n or not link:
-                break
-            page = await builder.messages.with_url(link).get()
+        rows, complete = await _collect(
+            await builder.messages.get(request_config(query)),
+            lambda link: builder.messages.with_url(link).get(),
+            max_pages=_MAX_POST_PAGES,
+        )
+        roots = [msg for msg in rows if _is_ordinary_message(msg)]
+        roots.sort(key=lambda msg: str(msg.created_date_time or ""), reverse=True)
+        items = []
+        for msg in roots[:n]:
+            item = _message_to_dict(msg)
+            item["replies"] = await _replies(builder, str(msg.id)) if replies and msg.id else None
+            items.append(item)
     except ODataError as err:
         raise _translate(
             err, what=f"channel {resolved_channel['name']!r}", channel=resolved_channel
         ) from err
-    items.sort(key=lambda item: str(item["created"] or ""), reverse=True)
-    return {"channel": resolved_channel, "items": items[:n], "team": resolved_team}
+    return {
+        "channel": resolved_channel,
+        "complete": complete,  # false: only the newest scanned pages were considered
+        "items": items,
+        "team": resolved_team,
+    }
 
 
 async def _replies(builder: Any, message_id: str) -> list[dict[str, Any]]:
-    page = await builder.messages.by_chat_message_id(message_id).replies.get()
-    found = [_message_to_dict(msg) for msg in (page.value if page else None) or []]
+    replies = builder.messages.by_chat_message_id(message_id).replies
+    rows, _ = await _collect(
+        await replies.get(),
+        lambda link: replies.with_url(link).get(),
+        max_pages=_MAX_LIST_PAGES,
+    )
+    found = [_message_to_dict(msg) for msg in rows]
     return sorted(found, key=lambda item: str(item["created"] or ""))
 
 
@@ -100,12 +128,12 @@ async def _resolve_team(client: Any, team: str) -> dict[str, str]:
     needle = team.strip()
     if not needle:
         raise ValueError("--team is required")
-    page = await client.me.joined_teams.get()
-    teams = [
-        {"id": str(t.id), "name": str(t.display_name or "")}
-        for t in (page.value if page else None) or []
-        if t.id
-    ]
+    rows, _ = await _collect(
+        await client.me.joined_teams.get(),
+        lambda link: client.me.joined_teams.with_url(link).get(),
+        max_pages=_MAX_LIST_PAGES,
+    )
+    teams = [{"id": str(t.id), "name": str(t.display_name or "")} for t in rows if t.id]
     return _pick(teams, needle, kind="team")
 
 
@@ -113,12 +141,22 @@ async def _resolve_channel(client: Any, team: dict[str, str], channel: str) -> d
     needle = channel.strip()
     if not needle:
         raise ValueError("--channel is required")
+    channels = [_channel_to_dict(c) for c in await _team_channels(client, team) if c.id]
+    return _pick(channels, needle, kind="channel")
+
+
+async def _team_channels(client: Any, team: dict[str, str]) -> list[Any]:
+    """Every channel of the team (all pages), with Graph refusals translated."""
+    builder = client.teams.by_team_id(team["id"]).channels
     try:
-        page = await client.teams.by_team_id(team["id"]).channels.get()
+        rows, _ = await _collect(
+            await builder.get(),
+            lambda link: builder.with_url(link).get(),
+            max_pages=_MAX_LIST_PAGES,
+        )
     except ODataError as err:
         raise _translate(err, what=f"the channels of team {team['name']!r}") from err
-    channels = [_channel_to_dict(c) for c in (page.value if page else None) or [] if c.id]
-    return _pick(channels, needle, kind="channel")
+    return rows
 
 
 def _pick(rows: list[Any], needle: str, *, kind: str) -> Any:
