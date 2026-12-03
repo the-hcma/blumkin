@@ -76,6 +76,10 @@ class BlumkinConfig:
     # (Team.ReadBasic.All, Channel.ReadBasic.All, ChannelMessage.Read.All). The last one needs
     # tenant admin consent, so it stays off until the tenant has granted it.
     channel_scopes: bool = False
+    # Opt-in Microsoft add-on for posting to channels: ChannelMessage.Send, which a user can
+    # consent to alone, unlike the read scopes. A write toggle implies the read toggle, so a
+    # profile that turns this on also gets the channel read scopes.
+    channel_write_scopes: bool = False
     # Optional toml overrides for the Google Desktop OAuth client's non-secret
     # endpoints (issue #368: centralize non-secret profile configuration in
     # config.toml instead of only the Desktop client JSON referenced by
@@ -511,7 +515,8 @@ def load_config(*, profile: str | None = None) -> BlumkinConfig:
         account_type=_account_type(table),
         address=string_values.get("address", "").strip(),
         browser=_browser_config(file_data),
-        channel_scopes=_channel_scopes_enabled(table),
+        channel_scopes=_channel_scopes_enabled(table) or _channel_write_scopes_enabled(table),
+        channel_write_scopes=_channel_write_scopes_enabled(table),
         client_id=client_id,
         config_dir=directory,
         default_tz=string_values.get("default_tz", "").strip(),
@@ -1165,16 +1170,22 @@ def _docs_scopes_enabled(file_data: dict[str, Any]) -> bool:
     return False
 
 
-def _channel_scopes_enabled(file_data: dict[str, Any]) -> bool:
-    if "channel_scopes" not in file_data:
+def _strict_bool_key(file_data: dict[str, Any], key: str) -> bool:
+    if key not in file_data:
         return False
-    coerced = _coerce_bool(file_data["channel_scopes"])
+    coerced = _coerce_bool(file_data[key])
     if coerced is None:
         # A typo must not silently leave the feature off and send the operator chasing consent.
-        raise ProviderConfigError(
-            f"channel_scopes must be a boolean in config.toml, got {file_data['channel_scopes']!r}"
-        )
+        raise ProviderConfigError(f"{key} must be a boolean in config.toml, got {file_data[key]!r}")
     return coerced
+
+
+def _channel_scopes_enabled(file_data: dict[str, Any]) -> bool:
+    return _strict_bool_key(file_data, "channel_scopes")
+
+
+def _channel_write_scopes_enabled(file_data: dict[str, Any]) -> bool:
+    return _strict_bool_key(file_data, "channel_write_scopes")
 
 
 def _files_scopes_enabled(file_data: dict[str, Any]) -> bool:

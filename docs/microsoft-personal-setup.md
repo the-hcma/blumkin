@@ -108,7 +108,7 @@ BLUMKIN_NONINTERACTIVE=1 blumkin --profile microsoft-personal mail inbox --top 5
 
 Base effective scopes for a `"personal"` profile: `User.Read`, `Mail.ReadWrite`, `Mail.Send`, `Calendars.ReadWrite`. Optional add-ons still apply if you turn them on and re-consent: `Files.ReadWrite` (`docs_scopes`), `Files.Read` (`files_scopes`), `MailboxSettings.ReadWrite` (`wo1162425_scopes`, which also brings the Teams/people scopes on an organizational profile - on a personal profile blumkin still drops the Teams/people portion of that flag, since personal accounts can never be granted them).
 
-Never available on a personal account, regardless of config: `Chat.Read`, `Chat.ReadWrite`, `OnlineMeetings.ReadWrite`, `People.Read`, and the channel scopes (`Team.ReadBasic.All`, `Channel.ReadBasic.All`, `ChannelMessage.Read.All`, from `channel_scopes`). `chat.*`, `channel.*`, `meeting.*`, and `people.resolve` fail closed with a usage error explaining why - this is by design, not a bug to work around.
+Never available on a personal account, regardless of config: `Chat.Read`, `Chat.ReadWrite`, `OnlineMeetings.ReadWrite`, `People.Read`, and the channel scopes (`Team.ReadBasic.All`, `Channel.ReadBasic.All`, `ChannelMessage.Read.All`, from `channel_scopes`, and `ChannelMessage.Send`, from `channel_write_scopes`). `chat.*`, `channel.*`, `meeting.*`, and `people.resolve` fail closed with a usage error explaining why - this is by design, not a bug to work around.
 
 ---
 
