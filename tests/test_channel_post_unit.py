@@ -571,3 +571,53 @@ def test_the_post_is_a_single_attempt_without_graph_retries(
     options = post.await_args.kwargs["request_configuration"].options
     assert len(options) == 1 and isinstance(options[0], RetryHandlerOption)
     assert options[0].should_retry is False and options[0].max_retry == 0
+
+
+def test_a_write_only_profile_requests_the_read_scopes_too(
+    cfg: BlumkinConfig,
+) -> None:
+    from blumkin.auth import CHANNEL_SCOPES, CHANNEL_WRITE_SCOPES, effective_scopes
+
+    assert cfg.channel_write_scopes is True and cfg.channel_scopes is True
+    scopes = effective_scopes(cfg)
+    assert set(CHANNEL_SCOPES) <= set(scopes) and set(CHANNEL_WRITE_SCOPES) <= set(scopes)
+
+
+def _claim_in_child(config_dir: str, draft_id: str, start_at: float, out: Any) -> None:
+    import os
+    import time
+
+    os.environ["BLUMKIN_CONFIG_DIR"] = config_dir
+    from blumkin.compose_state import claim_draft
+    from blumkin.config import load_config as load
+
+    cfg_child = load()
+    while time.time() < start_at:
+        time.sleep(0.001)
+    out.put(claim_draft(cfg_child, draft_id))
+
+
+def test_separate_processes_racing_on_one_draft_claim_it_exactly_once(
+    cfg: BlumkinConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import multiprocessing
+    import time
+
+    from blumkin.compose_state import record_composed
+
+    record_composed(cfg, "channel-send-race", content={"kind": "channel-send"})
+    ctx = multiprocessing.get_context("spawn")
+    out = ctx.Queue()
+    start_at = time.time() + 3.0
+    procs = [
+        ctx.Process(
+            target=_claim_in_child, args=(str(tmp_path), "channel-send-race", start_at, out)
+        )
+        for _ in range(6)
+    ]
+    for proc in procs:
+        proc.start()
+    results = [out.get(timeout=60) for _ in procs]
+    for proc in procs:
+        proc.join(timeout=30)
+    assert sorted(results) == [False] * 5 + [True]
