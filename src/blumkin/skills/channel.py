@@ -179,12 +179,32 @@ async def _resolve_channel(client: Any, team: dict[str, Any], channel: str) -> d
     needle = channel.strip()
     if not needle:
         raise ValueError("--channel is required")
-    channels = [_channel_to_dict(c) for c in await _team_channels(client, team) if c.id]
-    return _pick(channels, needle, kind="channel")
+    channels = [_channel_to_dict(c) for c in await _own_channels(client, team) if c.id]
+    try:
+        return _pick(channels, needle, kind="channel")
+    except LookupError:
+        # Only on a miss: a shared channel is hosted by another team (possibly another
+        # tenant), so it cannot be read through this team's id. Say that, not "no match".
+        shared = [
+            _channel_to_dict(c)
+            for c in await _shared_channels(client, team, {c["id"] for c in channels})
+        ]
+        if any(needle == c["id"] or needle.casefold() == c["name"].casefold() for c in shared):
+            raise ChannelSelectorError(
+                f"{needle!r} is a channel shared into team {team['name']!r} from another team; "
+                "reading shared channels is not supported yet"
+            ) from None
+        raise
 
 
 async def _team_channels(client: Any, team: dict[str, Any]) -> list[Any]:
-    """Every channel of the team (all pages), with Graph refusals translated."""
+    """Every channel of the team plus those shared into it (for listing, not reading)."""
+    own = await _own_channels(client, team)
+    return [*own, *await _shared_channels(client, team, {str(c.id) for c in own})]
+
+
+async def _own_channels(client: Any, team: dict[str, Any]) -> list[Any]:
+    """The team's own channels (all pages), with Graph refusals translated."""
     builder = client.teams.by_team_id(team["id"]).channels
     try:
         rows, _ = await _collect(
@@ -194,14 +214,15 @@ async def _team_channels(client: Any, team: dict[str, Any]) -> list[Any]:
         )
     except ODataError as err:
         raise _translate(err, what=f"the channels of team {team['name']!r}") from err
-    return [*rows, *await _shared_channels(client, team, {str(c.id) for c in rows})]
+    return rows
 
 
 async def _shared_channels(client: Any, team: dict[str, Any], seen: set[str]) -> list[Any]:
     """Channels shared into the team (``incomingChannels``), typed ``shared``.
 
-    A refusal here (404/403) means the team has none the caller may see, so it adds nothing
-    rather than failing the whole listing; a 401 still propagates as an auth failure.
+    A 404, or a 403 that is not about a missing scope, means the team has none the caller may
+    see, so it adds nothing rather than failing the whole listing. A 403 that names a missing
+    scope (consent) and a 401 still surface, so a consent problem is never hidden.
     """
     builder = client.teams.by_team_id(team["id"]).incoming_channels
     try:
@@ -211,9 +232,12 @@ async def _shared_channels(client: Any, team: dict[str, Any], seen: set[str]) ->
             max_pages=_MAX_LIST_PAGES,
         )
     except ODataError as err:
-        if getattr(err, "response_status_code", None) in (403, 404):
+        translated = _translate(err, what=f"the shared channels of team {team['name']!r}")
+        if getattr(err, "response_status_code", None) in (403, 404) and not isinstance(
+            translated, ScopeAddonDisabledError
+        ):
             return []
-        raise _translate(err, what=f"the shared channels of team {team['name']!r}") from err
+        raise translated from err
     return [c for c in rows if c.id and str(c.id) not in seen]
 
 

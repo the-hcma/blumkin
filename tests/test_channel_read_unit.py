@@ -644,10 +644,6 @@ def test_the_report_compares_scope_names_case_insensitively(
 # --- discovery: teams, shared channels, notes (issue #858)
 
 
-def _odata(status: int, message: str = "") -> ODataError:
-    return ODataError(response_status_code=status, error=MainError(message=message))
-
-
 def test_team_list_returns_joined_teams_sorted_with_archived_state(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -700,7 +696,7 @@ def test_a_shared_channel_already_in_the_team_listing_is_not_duplicated(
 def test_a_refused_shared_channel_read_leaves_the_rest_of_the_listing(
     status: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _client(monkeypatch, shared_error=_odata(status))
+    _client(monkeypatch, shared_error=_odata(status, "Forbidden"))
     payload = asyncio.run(channel_list(team="Platform", config=_cfg()))
     assert [c["name"] for c in payload["items"]] == ["General"]
 
@@ -708,7 +704,7 @@ def test_a_refused_shared_channel_read_leaves_the_rest_of_the_listing(
 def test_an_expired_session_on_the_shared_read_stays_an_auth_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _client(monkeypatch, shared_error=_odata(401))
+    _client(monkeypatch, shared_error=_odata(401, "token expired"))
     with pytest.raises(ODataError):
         asyncio.run(channel_list(team="Platform", config=_cfg()))
 
@@ -744,4 +740,52 @@ def test_team_list_with_the_toggle_off_refuses_before_any_graph_call(
         docs_scopes=False,
     )
     with pytest.raises(ScopeAddonDisabledError):
+        asyncio.run(run_skill("team.list", {}, config=cast(Any, config)))
+
+
+def test_a_consent_403_on_the_shared_read_is_not_hidden(monkeypatch: pytest.MonkeyPatch) -> None:
+    _client(monkeypatch, shared_error=_odata(403, "Missing scope permissions on the request"))
+    with pytest.raises(ScopeAddonDisabledError):
+        asyncio.run(channel_list(team="Platform", config=_cfg()))
+
+
+def test_channel_last_makes_no_shared_read_when_the_channel_is_found(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _client(monkeypatch, shared_error=_odata(500, "must not be called"))
+    asyncio.run(channel_last(team="Platform", channel="General", config=_cfg()))
+    client.teams.by_team_id.return_value.incoming_channels.get.assert_not_called()
+
+
+def test_channel_last_on_a_shared_channel_says_it_is_not_readable_yet(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from blumkin.skills.errors import ChannelSelectorError
+
+    _client(monkeypatch, shared=[_channel("c3", "Partners", "shared")])
+    with pytest.raises(ChannelSelectorError, match="shared into team .* not supported yet"):
+        asyncio.run(channel_last(team="Platform", channel="Partners", config=_cfg()))
+
+
+def test_team_list_is_refused_on_a_google_profile() -> None:
+    from blumkin.providers.google_provider import GoogleWorkspaceProvider
+
+    provider = GoogleWorkspaceProvider.__new__(GoogleWorkspaceProvider)
+    with pytest.raises(ValueError, match="Microsoft Teams only"):
+        asyncio.run(provider.team_list())
+
+
+def test_team_list_is_refused_on_a_personal_microsoft_account(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    forbidden = MagicMock(side_effect=AssertionError("no Graph call on a personal account"))
+    monkeypatch.setattr("blumkin.skills.channel.create_graph_client", forbidden)
+    config = SimpleNamespace(
+        provider=ProviderKind.MICROSOFT,
+        account_type="personal",
+        channel_scopes=True,
+        wo1162425_scopes=False,
+        docs_scopes=False,
+    )
+    with pytest.raises(Exception, match="personal"):
         asyncio.run(run_skill("team.list", {}, config=cast(Any, config)))
