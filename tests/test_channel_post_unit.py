@@ -246,7 +246,7 @@ def test_a_403_on_a_private_channel_post_says_you_are_not_a_member(
         post_error=_odata(403, "Forbidden"),
     )
     draft_id = _draft(cfg)["draft"]["id"]
-    with pytest.raises(ChannelAccessError, match="not a member"):
+    with pytest.raises(ChannelAccessError, match="not a member.*post to"):
         asyncio.run(channel_send(draft_id=draft_id, config=cfg))
 
 
@@ -255,8 +255,10 @@ def test_a_missing_scope_on_post_names_the_toggle(
 ) -> None:
     _client(monkeypatch, post_error=_odata(403, "Missing scope permissions on the request"))
     draft_id = _draft(cfg)["draft"]["id"]
-    with pytest.raises(ScopeAddonDisabledError):
+    with pytest.raises(ScopeAddonDisabledError) as err:
         asyncio.run(channel_send(draft_id=draft_id, config=cfg))
+    assert "channel_write_scopes = true" in str(err.value.hint)
+    assert "post scopes" in str(err.value)
 
 
 def _toggle_off_config(*, read: bool) -> Any:
@@ -313,3 +315,48 @@ def test_the_post_skills_are_refused_on_a_google_profile() -> None:
         asyncio.run(provider.channel_draft(team="t", channel="c", text="x"))
     with pytest.raises(ValueError, match="Microsoft Teams only"):
         asyncio.run(provider.channel_send(draft_id="d"))
+
+
+def _cooldown_cfg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> BlumkinConfig:
+    monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "config.toml").write_text(
+        '[profiles.default]\nclient_id = "abc"\nchannel_write_scopes = true\n'
+        "[profiles.default.preferences]\nconfirm_cooldown_seconds = 60\n"
+    )
+    return load_config()
+
+
+def test_a_send_inside_the_cooldown_is_refused_and_posts_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.compose_state import record_composed
+    from blumkin.skills.errors import EmitCooldownError
+
+    cfg = _cooldown_cfg(tmp_path, monkeypatch)
+    record_composed(cfg, "channel-send-1")
+    provider = SimpleNamespace(channel_send=AsyncMock(return_value={"ok": True}))
+    args = {"draft_id": "channel-send-1", "yes": True}
+    with pytest.raises(EmitCooldownError) as exc:
+        asyncio.run(run_skill("channel.send", args, config=cfg, provider=provider))
+    assert exc.value.retry_after_seconds is not None and 0 < exc.value.retry_after_seconds <= 60
+    provider.channel_send.assert_not_awaited()
+
+
+def test_a_successful_send_retires_the_draft_so_it_cannot_post_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+    from datetime import UTC, datetime, timedelta
+
+    from blumkin.compose_state import seconds_since_composed
+
+    cfg = _cooldown_cfg(tmp_path, monkeypatch)
+    cfg.compose_state_path.parent.mkdir(parents=True, exist_ok=True)
+    stale = (datetime.now(UTC) - timedelta(seconds=120)).isoformat()
+    cfg.compose_state_path.write_text(json.dumps({"channel-send-1": stale}))
+    provider = SimpleNamespace(channel_send=AsyncMock(return_value={"ok": True}))
+    args = {"draft_id": "channel-send-1", "yes": True}
+    asyncio.run(run_skill("channel.send", args, config=cfg, provider=provider))
+    provider.channel_send.assert_awaited_once()
+    assert seconds_since_composed(cfg, "channel-send-1") is None
+    assert composed_content(cfg, "channel-send-1") is None

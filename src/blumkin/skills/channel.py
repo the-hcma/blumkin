@@ -46,6 +46,11 @@ _CHANNELS_NOTE = (
     "A private channel appears only if you are a member, so one that is missing may exist; "
     "shared channels are listed with type 'shared' (shared_in marks ones hosted elsewhere)."
 )
+_CHANNEL_WRITE_SCOPES_HINT = (
+    "Set channel_write_scopes = true in config.toml (ChannelMessage.Send needs no admin "
+    "consent, but the read scopes do), then delete the token cache and auth record and run "
+    "`blumkin auth login`."
+)
 _PAGE_SIZE = 50
 # Graph orders channel posts by the last activity of the whole thread, not by when the root
 # was posted, so the newest root can sit behind older busy threads: scan this many pages
@@ -251,7 +256,7 @@ async def channel_send(
             created = await builder.messages.post(ChatMessage(body=body))
     except ODataError as err:
         raise _translate(
-            err, what=f"posting to channel {channel['name']!r}", channel=channel
+            err, what=f"posting to channel {channel['name']!r}", channel=channel, write=True
         ) from err
     if created is None:
         raise RuntimeError("channel message create returned empty response")
@@ -455,21 +460,32 @@ def _channel_to_dict(channel: Any, *, shared_in: bool = False) -> dict[str, Any]
     }
 
 
-def _translate(err: ODataError, *, what: str, channel: dict[str, Any] | None = None) -> Exception:
-    """Turn a Graph refusal into one that says what to do, never a bare 403."""
+def _translate(
+    err: ODataError,
+    *,
+    what: str,
+    channel: dict[str, Any] | None = None,
+    write: bool = False,
+) -> Exception:
+    """Turn a Graph refusal into one that says what to do, never a bare 403.
+
+    ``write`` is true when posting, so a missing scope names ``channel_write_scopes`` (the
+    post scope needs no admin consent) rather than the read toggle.
+    """
     status = getattr(err, "response_status_code", None)
     if status == 401:
         return err  # an expired session stays an auth failure (exit 4), not a channel problem
     message = str(getattr(getattr(err, "error", None), "message", "") or "")
     if status == 403 and "scope" in message.lower():
         return ScopeAddonDisabledError(
-            f"Graph refused {what}: the sign-in does not hold the channel scopes ({message}).",
-            hint=_CHANNEL_SCOPES_HINT,
+            f"Graph refused {what}: the sign-in does not hold the channel "
+            f"{'post' if write else ''} scopes ({message}).".replace("  ", " "),
+            hint=_CHANNEL_WRITE_SCOPES_HINT if write else _CHANNEL_SCOPES_HINT,
         )
     if status in (403, 404) and channel is not None and channel.get("type") == "private":
         return ChannelAccessError(
             f"you are not a member of the private channel {channel['name']!r}, so Teams does "
-            "not let you read it"
+            f"not let you {'post to' if write else 'read'} it"
         )
     if status == 403:
         return ChannelAccessError(
