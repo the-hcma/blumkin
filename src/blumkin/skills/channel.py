@@ -51,6 +51,7 @@ _CHANNEL_WRITE_SCOPES_HINT = (
     "consent, but the read scopes do), then delete the token cache and auth record and run "
     "`blumkin auth login`."
 )
+_MIN_CLAIM_SECONDS = 120
 _PAGE_SIZE = 50
 # Graph orders channel posts by the last activity of the whole thread, not by when the root
 # was posted, so the newest root can sit behind older busy threads: scan this many pages
@@ -232,30 +233,24 @@ async def channel_send(
     draft_id: str,
     config: BlumkinConfig | None = None,
 ) -> dict[str, Any]:
-    """Post a draft made by ``channel draft``: a new post, or a reply in its thread."""
+    """Post a draft made by ``channel draft``: a new post, or a reply in its thread.
+
+    The draft is claimed before the post, so a second send of it (concurrent, or retried after
+    an outcome nobody saw) is refused until the claim lapses. The claim is released only when
+    Graph answered with a clear refusal (a 4xx), because then nothing was posted and a retry is
+    safe. A timeout, a cancellation, a 5xx or any failure after the request left keeps the
+    claim: the message may exist, and posting it again would repeat it in the channel.
+    """
     cfg = config or load_config()
     draft = _require_channel_draft(cfg, draft_id)
-    if not claim_draft(cfg, draft_id):
+    body = _draft_body(cfg, draft)  # local checks first, so a refusal here claims nothing
+    # The claim must outlive one Graph call, whose own timeout is graph_timeout_seconds.
+    ttl = max(_MIN_CLAIM_SECONDS, 2 * int(cfg.graph_timeout_seconds))
+    if not claim_draft(cfg, draft_id, ttl_seconds=ttl):
         raise ValueError(
-            f"draft {draft_id!r} is already being sent; if that send failed, wait a couple of "
-            "minutes or run `channel draft` again"
+            f"draft {draft_id!r} is already being sent, or a send ended with an unknown "
+            f"result; check `channel last` before trying again, or wait {ttl} seconds"
         )
-    try:
-        return await _post_draft(cfg, draft)
-    except BaseException:
-        release_claim(cfg, draft_id)  # a failed post leaves the draft retryable
-        raise
-
-
-async def _post_draft(cfg: BlumkinConfig, draft: dict[str, Any]) -> dict[str, Any]:
-    kind = str(draft.get("body_type") or "text")
-    content = str(draft["text"])
-    if kind != "text":
-        content = sanitize_chat_html(content)
-    validate_outbound_text(content, config=cfg, field_name="chat text")
-    body = ItemBody(
-        content=content, content_type=BodyType.Html if kind != "text" else BodyType.Text
-    )
     team, channel = draft["team"], draft["channel"]
     client = create_graph_client(cfg)
     builder = client.teams.by_team_id(team["id"]).channels.by_channel_id(channel["id"])
@@ -268,6 +263,9 @@ async def _post_draft(cfg: BlumkinConfig, draft: dict[str, Any]) -> dict[str, An
         else:
             created = await builder.messages.post(ChatMessage(body=body))
     except ODataError as err:
+        status = getattr(err, "response_status_code", None)
+        if isinstance(status, int) and status < 500:
+            release_claim(cfg, draft_id)  # a clear refusal: nothing was posted
         raise _translate(
             err, what=f"posting to channel {channel['name']!r}", channel=channel, write=True
         ) from err
@@ -279,6 +277,18 @@ async def _post_draft(cfg: BlumkinConfig, draft: dict[str, Any]) -> dict[str, An
         "reply_to": reply_to,
         "team": team,
     }
+
+
+def _draft_body(cfg: BlumkinConfig, draft: dict[str, Any]) -> ItemBody:
+    """The Graph body for a stored draft, revalidated against the outbound policy."""
+    kind = str(draft.get("body_type") or "text")
+    content = str(draft["text"])
+    if kind != "text":
+        content = sanitize_chat_html(content)
+    validate_outbound_text(content, config=cfg, field_name="chat text")
+    return ItemBody(
+        content=content, content_type=BodyType.Html if kind != "text" else BodyType.Text
+    )
 
 
 def _require_channel_draft(config: BlumkinConfig, draft_id: str) -> dict[str, Any]:

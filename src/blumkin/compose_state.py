@@ -71,11 +71,13 @@ def clear_composed(config: BlumkinConfig, artifact_id: str) -> None:
 _CLAIM_TTL_SECONDS = 120
 
 
-def claim_draft(config: BlumkinConfig, artifact_id: str) -> bool:
+def claim_draft(
+    config: BlumkinConfig, artifact_id: str, *, ttl_seconds: int = _CLAIM_TTL_SECONDS
+) -> bool:
     """Take an exclusive claim on a composed draft before emitting it.
 
     Returns ``True`` when this caller now owns the draft and may post it, ``False`` when the
-    draft is unknown or another sender claimed it within ``_CLAIM_TTL_SECONDS``. The check and
+    draft is unknown or another sender claimed it within ``ttl_seconds``. The check and
     the claim happen in one locked transaction, so two concurrent sends of the same draft
     cannot both win. A re-compose (``record_composed``) replaces the entry and so drops the
     claim; ``clear_composed`` after a successful emit removes it with the draft.
@@ -90,9 +92,7 @@ def claim_draft(config: BlumkinConfig, artifact_id: str) -> bool:
         held = entry.get("claimed_at")
         if isinstance(held, str):
             try:
-                if (datetime.now(UTC) - datetime.fromisoformat(held)).total_seconds() < (
-                    _CLAIM_TTL_SECONDS
-                ):
+                if (datetime.now(UTC) - datetime.fromisoformat(held)).total_seconds() < ttl_seconds:
                     return
             except ValueError, TypeError:
                 pass  # an unreadable claim is treated as lapsed

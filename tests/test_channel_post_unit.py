@@ -390,10 +390,10 @@ def test_a_second_send_of_a_claimed_draft_is_refused(
     chan.messages.post.assert_not_called()
 
 
-def test_a_failed_post_releases_the_claim_so_the_draft_can_be_retried(
+def test_a_clear_refusal_releases_the_claim_so_the_draft_can_be_retried(
     cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    client = _client(monkeypatch, post_error=_odata(500, "boom"))
+    client = _client(monkeypatch, post_error=_odata(400, "bad request"))
     draft_id = _draft(cfg)["draft"]["id"]
     with pytest.raises(ODataError):
         asyncio.run(channel_send(draft_id=draft_id, config=cfg))
@@ -465,3 +465,44 @@ def test_an_unknown_draft_cannot_be_claimed(cfg: BlumkinConfig) -> None:
     from blumkin.compose_state import claim_draft
 
     assert claim_draft(cfg, "channel-send-missing") is False
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [_odata(500, "boom"), _odata(503, "unavailable"), TimeoutError("read timed out")],
+)
+def test_an_unknown_outcome_keeps_the_claim_so_the_post_is_not_repeated(
+    failure: Exception, cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _client(monkeypatch, post_error=failure)
+    draft_id = _draft(cfg)["draft"]["id"]
+    with pytest.raises((ODataError, TimeoutError)):
+        asyncio.run(channel_send(draft_id=draft_id, config=cfg))
+    chan = client.teams.by_team_id.return_value.channels.by_channel_id.return_value
+    chan.messages.post = AsyncMock(return_value=_created())
+    with pytest.raises(ValueError, match="unknown result"):
+        asyncio.run(channel_send(draft_id=draft_id, config=cfg))
+    chan.messages.post.assert_not_called()
+
+
+def test_a_policy_refusal_at_send_time_claims_nothing(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.compose_state import claim_draft, record_composed
+
+    _client(monkeypatch)
+    record_composed(
+        cfg,
+        "channel-send-bad",
+        content={
+            "kind": "channel-send",
+            "team": {"id": "t1", "name": "Platform"},
+            "channel": {"id": "c1", "name": "General", "type": "standard"},
+            "text": "done \u2014 shipped",
+            "body_type": "text",
+            "reply_to": None,
+        },
+    )
+    with pytest.raises(ValueError, match="dash"):
+        asyncio.run(channel_send(draft_id="channel-send-bad", config=cfg))
+    assert claim_draft(cfg, "channel-send-bad") is True  # still free to fix and retry
