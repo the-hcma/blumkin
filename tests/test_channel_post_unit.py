@@ -422,3 +422,46 @@ def test_two_sends_racing_on_one_draft_post_once(
     chan = client.teams.by_team_id.return_value.channels.by_channel_id.return_value
     assert chan.messages.post.await_count == 1
     assert sum(isinstance(r, ValueError) for r in results) == 1
+
+
+def _age_claim(cfg: BlumkinConfig, draft_id: str, value: Any) -> None:
+    import json
+
+    state = json.loads(cfg.compose_state_path.read_text())
+    entry = state[draft_id]
+    entry["claimed_at"] = value
+    cfg.compose_state_path.write_text(json.dumps(state))
+
+
+def test_a_lapsed_claim_can_be_taken_again(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from blumkin.compose_state import claim_draft
+
+    _client(monkeypatch)
+    draft_id = _draft(cfg)["draft"]["id"]
+    assert claim_draft(cfg, draft_id) is True
+    assert claim_draft(cfg, draft_id) is False  # still held
+    _age_claim(cfg, draft_id, (datetime.now(UTC) - timedelta(seconds=600)).isoformat())
+    assert claim_draft(cfg, draft_id) is True  # the sender died; the claim lapsed
+
+
+@pytest.mark.parametrize("junk", ["not-a-date", 12345, None])
+def test_an_unreadable_claim_counts_as_lapsed(
+    junk: Any, cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.compose_state import claim_draft
+
+    _client(monkeypatch)
+    draft_id = _draft(cfg)["draft"]["id"]
+    assert claim_draft(cfg, draft_id) is True
+    _age_claim(cfg, draft_id, junk)
+    assert claim_draft(cfg, draft_id) is True
+
+
+def test_an_unknown_draft_cannot_be_claimed(cfg: BlumkinConfig) -> None:
+    from blumkin.compose_state import claim_draft
+
+    assert claim_draft(cfg, "channel-send-missing") is False
