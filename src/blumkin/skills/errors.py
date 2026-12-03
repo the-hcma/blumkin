@@ -196,6 +196,22 @@ class FreshnessRequiredError(ValueError):
         )
 
 
+class ChannelAccessError(Exception):
+    """A channel the signed-in user cannot read (not a member, or Graph refused with a 403).
+
+    Classified as ``not_found``: from the caller's side the channel is not visible.
+    """
+
+
+class ChannelSelectorError(ValueError):
+    """A ``channel`` team or channel name that matches more than one team or channel.
+
+    A name that matches nothing is a plain ``LookupError`` (``not_found``). Typed so it is
+    classified before the ``ValueError`` message heuristics: a team named "Missing Persons"
+    must not read as ``auth_required``.
+    """
+
+
 class ScopeAddonDisabledError(ValueError):
     """A skill needs the WO1162425 add-on scopes but ``wo1162425_scopes`` is off."""
 
@@ -280,6 +296,11 @@ def classify_exception(exc: BaseException) -> ErrorInfo:  # noqa: PLR0911 - a fl
         exc, TaskAmbiguousError | TaskConflictError | TaskExistsError | TaskValidationError
     ):
         return ErrorInfo("usage_error", EXIT_USAGE, str(exc))
+
+    if isinstance(exc, ChannelSelectorError):
+        return ErrorInfo("usage_error", EXIT_USAGE, str(exc))
+    if isinstance(exc, ChannelAccessError):
+        return ErrorInfo("not_found", EXIT_NOT_FOUND, str(exc))
 
     # Drive input errors quote file and folder names the same way, so they too are classified by
     # type: a name like "Missing_Q3.docx" must not read as `auth_required`.

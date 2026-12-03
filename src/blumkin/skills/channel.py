@@ -1,0 +1,255 @@
+"""Read Teams channels: ``channel list`` and ``channel last`` (issue #850).
+
+Read side only. Both skills sit behind the ``channel_scopes`` toggle, which the dispatch layer
+checks before this module runs, so a profile without the grant makes no Graph call. Output uses
+the same field names as ``chat last`` (``body_text``, ``body_html``, ``from_name``, ``created``,
+``id``).
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from msgraph.generated.models.o_data_errors.o_data_error import ODataError
+from msgraph.generated.teams.item.channels.item.messages.messages_request_builder import (
+    MessagesRequestBuilder,
+)
+
+from blumkin.config import BlumkinConfig, load_config
+from blumkin.graph import create_graph_client, request_config
+from blumkin.output import sanitize_terminal
+from blumkin.skills.chat import _is_ordinary_message, _message_to_dict
+from blumkin.skills.errors import (
+    ChannelAccessError,
+    ChannelSelectorError,
+    ScopeAddonDisabledError,
+)
+
+_CHANNEL_SCOPES_HINT = (
+    "Set channel_scopes = true in config.toml once the tenant admin has consented to "
+    "ChannelMessage.Read.All, Channel.ReadBasic.All and Team.ReadBasic.All, then delete the "
+    "token cache and auth record and run `blumkin auth login`."
+)
+_PAGE_SIZE = 50
+# Graph orders channel posts by the last activity of the whole thread, not by when the root
+# was posted, so the newest root can sit behind older busy threads: scan this many pages
+# (_PAGE_SIZE posts each) before choosing the newest `n`.
+_MAX_POST_PAGES = 10
+_MAX_LIST_PAGES = 20
+
+
+async def _collect(first: Any, next_page: Any, *, max_pages: int) -> tuple[list[Any], bool]:
+    """All ``value`` rows of a Graph collection, following ``@odata.nextLink``.
+
+    Returns ``(rows, complete)``; ``complete`` is false when ``max_pages`` stopped the walk.
+    """
+    rows: list[Any] = []
+    page = first
+    pages = 0
+    while page is not None:
+        rows.extend(page.value or [])
+        pages += 1
+        link = getattr(page, "odata_next_link", None)
+        if not link:
+            return rows, True
+        if pages >= max_pages:
+            return rows, False
+        page = await next_page(link)
+    return rows, True
+
+
+async def channel_list(
+    *,
+    team: str,
+    config: BlumkinConfig | None = None,
+) -> dict[str, Any]:
+    """The channels of one team the user belongs to, with each channel's type."""
+    cfg = config or load_config()
+    client = create_graph_client(cfg)
+    resolved = await _resolve_team(client, team)
+    channels = await _team_channels(client, resolved)
+    items = [_channel_to_dict(channel) for channel in channels]
+    items.sort(key=lambda item: str(item["name"]).casefold())
+    return {"items": items, "team": resolved}
+
+
+async def channel_last(
+    *,
+    team: str,
+    channel: str,
+    n: int = 5,
+    replies: bool = False,
+    config: BlumkinConfig | None = None,
+) -> dict[str, Any]:
+    """The latest ``n`` posts of one channel, newest first, optionally with thread replies."""
+    if n < 1:
+        raise ValueError("--n must be >= 1")
+    cfg = config or load_config()
+    client = create_graph_client(cfg)
+    resolved_team = await _resolve_team(client, team)
+    resolved_channel = await _resolve_channel(client, resolved_team, channel)
+    builder = client.teams.by_team_id(resolved_team["id"]).channels.by_channel_id(
+        resolved_channel["id"]
+    )
+    query = MessagesRequestBuilder.MessagesRequestBuilderGetQueryParameters(top=_PAGE_SIZE)
+    try:
+        rows, complete = await _collect(
+            await builder.messages.get(request_config(query)),
+            lambda link: builder.messages.with_url(link).get(),
+            max_pages=_MAX_POST_PAGES,
+        )
+        roots = [msg for msg in rows if _is_ordinary_message(msg)]
+        roots.sort(key=lambda msg: str(msg.created_date_time or ""), reverse=True)
+        items = []
+        for msg in roots[:n]:
+            item = _message_to_dict(msg)
+            thread = await _replies(builder, str(msg.id)) if replies and msg.id else None
+            item["replies"] = thread[0] if thread else None
+            item["replies_complete"] = thread[1] if thread else None
+            items.append(item)
+    except ODataError as err:
+        raise _translate(
+            err, what=f"channel {resolved_channel['name']!r}", channel=resolved_channel
+        ) from err
+    return {
+        "channel": resolved_channel,
+        "complete": complete,  # false: only the newest scanned pages were considered
+        "items": items,
+        "team": resolved_team,
+    }
+
+
+async def _replies(builder: Any, message_id: str) -> tuple[list[dict[str, Any]], bool]:
+    replies = builder.messages.by_chat_message_id(message_id).replies
+    rows, complete = await _collect(
+        await replies.get(),
+        lambda link: replies.with_url(link).get(),
+        max_pages=_MAX_LIST_PAGES,
+    )
+    found = [_message_to_dict(msg) for msg in rows if _is_ordinary_message(msg)]
+    return sorted(found, key=lambda item: str(item["created"] or "")), complete
+
+
+async def _resolve_team(client: Any, team: str) -> dict[str, str]:
+    needle = team.strip()
+    if not needle:
+        raise ValueError("--team is required")
+    try:
+        rows, _ = await _collect(
+            await client.me.joined_teams.get(),
+            lambda link: client.me.joined_teams.with_url(link).get(),
+            max_pages=_MAX_LIST_PAGES,
+        )
+    except ODataError as err:
+        raise _translate(err, what="your teams") from err
+    teams = [{"id": str(t.id), "name": str(t.display_name or "")} for t in rows if t.id]
+    return _pick(teams, needle, kind="team")
+
+
+async def _resolve_channel(client: Any, team: dict[str, str], channel: str) -> dict[str, Any]:
+    needle = channel.strip()
+    if not needle:
+        raise ValueError("--channel is required")
+    channels = [_channel_to_dict(c) for c in await _team_channels(client, team) if c.id]
+    return _pick(channels, needle, kind="channel")
+
+
+async def _team_channels(client: Any, team: dict[str, str]) -> list[Any]:
+    """Every channel of the team (all pages), with Graph refusals translated."""
+    builder = client.teams.by_team_id(team["id"]).channels
+    try:
+        rows, _ = await _collect(
+            await builder.get(),
+            lambda link: builder.with_url(link).get(),
+            max_pages=_MAX_LIST_PAGES,
+        )
+    except ODataError as err:
+        raise _translate(err, what=f"the channels of team {team['name']!r}") from err
+    return rows
+
+
+def _pick(rows: list[Any], needle: str, *, kind: str) -> Any:
+    """One row by exact id or by name; an ambiguous name is refused, listing the ids."""
+    by_id = [row for row in rows if row["id"] == needle]
+    if by_id:
+        return by_id[0]
+    folded = needle.casefold()
+    exact = [row for row in rows if str(row["name"]).casefold() == folded]
+    matches = exact or [row for row in rows if folded in str(row["name"]).casefold()]
+    if not matches:
+        raise LookupError(f"no {kind} matched {needle!r} (only {kind}s you can see are searched)")
+    if len(matches) > 1:
+        listed = ", ".join(f"{sanitize_terminal(str(m['name']))} ({m['id']})" for m in matches)
+        raise ChannelSelectorError(
+            f"ambiguous {kind} {needle!r} ({len(matches)} match); pass the id of one of: {listed}"
+        )
+    return matches[0]
+
+
+def _channel_to_dict(channel: Any) -> dict[str, Any]:
+    kind = getattr(channel, "membership_type", None)
+    return {
+        "description": getattr(channel, "description", None),
+        "id": str(channel.id),
+        "name": str(channel.display_name or ""),
+        "type": str(getattr(kind, "value", kind) or "standard"),
+    }
+
+
+def _translate(err: ODataError, *, what: str, channel: dict[str, Any] | None = None) -> Exception:
+    """Turn a Graph refusal into one that says what to do, never a bare 403."""
+    status = getattr(err, "response_status_code", None)
+    if status == 401:
+        return err  # an expired session stays an auth failure (exit 4), not a channel problem
+    message = str(getattr(getattr(err, "error", None), "message", "") or "")
+    if status == 403 and "scope" in message.lower():
+        return ScopeAddonDisabledError(
+            f"Graph refused {what}: the sign-in does not hold the channel scopes ({message}).",
+            hint=_CHANNEL_SCOPES_HINT,
+        )
+    if status in (403, 404) and channel is not None and channel.get("type") == "private":
+        return ChannelAccessError(
+            f"you are not a member of the private channel {channel['name']!r}, so Teams does "
+            "not let you read it"
+        )
+    if status == 403:
+        return ChannelAccessError(
+            f"Graph refused {what} (403): you may not be a member, or the tenant has not "
+            "consented to the channel scopes"
+        )
+    return err
+
+
+def format_channel_list_human(payload: dict[str, Any]) -> list[str]:
+    team = payload.get("team") or {}
+    lines = [f"Channels in {sanitize_terminal(str(team.get('name') or ''))}:"]
+    for item in payload.get("items") or []:
+        name = sanitize_terminal(str(item.get("name") or ""))
+        lines.append(f"  {name} [{item.get('type')}] id={item.get('id')}")
+    if len(lines) == 1:
+        lines.append("  (no channels visible)")
+    return lines
+
+
+def format_channel_last_human(payload: dict[str, Any]) -> list[str]:
+    team = sanitize_terminal(str((payload.get("team") or {}).get("name") or ""))
+    channel = sanitize_terminal(str((payload.get("channel") or {}).get("name") or ""))
+    lines = [f"Last posts in {team} / {channel}:"]
+    if payload.get("complete") is False:
+        lines.append(
+            "  (warning: only the most recently active threads were scanned; a newer post "
+            "may be missing)"
+        )
+    for item in payload.get("items") or []:
+        who = sanitize_terminal(str(item.get("from_name") or "?"))
+        text = sanitize_terminal(str(item.get("body_text") or "")).replace("\n", " ")
+        lines.append(f"  [{item.get('created')}] {who}: {text}")
+        if item.get("replies_complete") is False:
+            lines.append("      (warning: this thread has more replies than were read)")
+        for reply in item.get("replies") or []:
+            r_who = sanitize_terminal(str(reply.get("from_name") or "?"))
+            r_text = sanitize_terminal(str(reply.get("body_text") or "")).replace("\n", " ")
+            lines.append(f"      > {r_who}: {r_text}")
+    if len(lines) == 1:
+        lines.append("  (no posts)")
+    return lines

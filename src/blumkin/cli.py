@@ -299,6 +299,7 @@ from blumkin.skills.calendar_writes import (
     format_rsvp_human,
     format_update_human,
 )
+from blumkin.skills.channel import format_channel_last_human, format_channel_list_human
 from blumkin.skills.chat import (
     format_attachments_download_human as format_chat_attachments_download_human,
 )
@@ -8526,6 +8527,55 @@ def calendar_update_cmd(
             "yes": yes,
         },
         human=format_update_human,
+        as_json_flag=as_json_flag,
+    )
+
+
+@main.group(epilog=help_text.CHANNEL_EPILOG)
+def channel() -> None:
+    """Read Teams channel posts (read-only; Microsoft only).
+
+    Needs `channel_scopes = true` (the Teams channel read scopes; ChannelMessage.Read.All
+    needs tenant admin consent). With it off, both commands refuse before any Graph call.
+    """
+
+
+@channel.command("list", epilog=help_text.CHANNEL_LIST_EPILOG)
+@click.option("--team", required=True, help="Name or id of a team you belong to.")
+@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
+@click.pass_context
+def channel_list_cmd(ctx: click.Context, team: str, as_json_flag: bool) -> None:
+    """List the channels of a team, with each channel's type."""
+    _dispatch(
+        ctx,
+        "channel.list",
+        {"team": team},
+        human=format_channel_list_human,
+        as_json_flag=as_json_flag,
+    )
+
+
+@channel.command("last", epilog=help_text.CHANNEL_LAST_EPILOG)
+@click.option("--team", required=True, help="Name or id of a team you belong to.")
+@click.option("--channel", "channel_name", required=True, help="Channel name or id.")
+@click.option("--n", "n", default=5, show_default=True, type=int, help="How many posts to show.")
+@click.option("--replies", is_flag=True, help="Include each post's thread replies.")
+@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
+@click.pass_context
+def channel_last_cmd(
+    ctx: click.Context,
+    team: str,
+    channel_name: str,
+    n: int,
+    replies: bool,
+    as_json_flag: bool,
+) -> None:
+    """Show the latest posts of one channel, newest first."""
+    _dispatch(
+        ctx,
+        "channel.last",
+        {"team": team, "channel": channel_name, "n": n, "replies": replies},
+        human=format_channel_last_human,
         as_json_flag=as_json_flag,
     )
 

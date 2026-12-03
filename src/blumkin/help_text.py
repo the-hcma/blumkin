@@ -2205,6 +2205,46 @@ Prepare the replacement text first with `chat edit-draft`. Needs
 `wo1162425_scopes = true` (Chat.ReadWrite).
 """
 
+CHANNEL_EPILOG = """
+Common workflows:
+
+\b
+  # Find a channel, then read its latest posts (read-only)
+  blumkin channel list --team "Platform" --json
+  blumkin channel last --team "Platform" --channel "General" --n 5 --json
+  blumkin channel last --team "Platform" --channel "General" --replies --json
+
+Needs `channel_scopes = true` in config.toml (Team.ReadBasic.All, Channel.ReadBasic.All and
+ChannelMessage.Read.All; the last needs tenant admin consent), then delete the token cache
+and auth record and run `blumkin auth login`. With the toggle off both commands refuse and
+make no Graph call. Microsoft Teams only. Posting to a channel is not part of this group yet.
+"""
+
+CHANNEL_LAST_EPILOG = """
+Examples:
+
+\b
+  blumkin channel last --team "Platform" --channel "General" --json
+  blumkin channel last --team "Platform" --channel "General" --n 10 --replies --json
+
+Shows the latest posts (default 5), newest first, with the same fields as `chat last`
+(`body_text`, `body_html`, `from_name`, `created`, `id`). `--replies` adds each post's
+thread replies, oldest first. `--team` and `--channel` take a name or an id; a name that
+matches several is refused with the ids to choose from. A private channel you are not a
+member of reads as "not a member".
+"""
+
+CHANNEL_LIST_EPILOG = """
+Example:
+
+\b
+  blumkin channel list --team "Platform" --json
+
+Lists the channels of one team you belong to, each with its type (`standard`, `private` or
+`shared`) and id. A team name that matches several teams is refused with the ids to choose
+from.
+"""
+
 CHAT_EPILOG = """
 Common workflows:
 

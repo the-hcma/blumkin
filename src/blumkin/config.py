@@ -72,6 +72,10 @@ class BlumkinConfig:
     # *reads* - see docs/DECISIONS.md D10. Defaulted so existing construction
     # sites (and configs) do not have to name it.
     docs_scopes: bool = False
+    # Opt-in Microsoft add-on (issue #850): the Graph scopes the `channel` read skills need
+    # (Team.ReadBasic.All, Channel.ReadBasic.All, ChannelMessage.Read.All). The last one needs
+    # tenant admin consent, so it stays off until the tenant has granted it.
+    channel_scopes: bool = False
     # Optional toml overrides for the Google Desktop OAuth client's non-secret
     # endpoints (issue #368: centralize non-secret profile configuration in
     # config.toml instead of only the Desktop client JSON referenced by
@@ -507,6 +511,7 @@ def load_config(*, profile: str | None = None) -> BlumkinConfig:
         account_type=_account_type(table),
         address=string_values.get("address", "").strip(),
         browser=_browser_config(file_data),
+        channel_scopes=_channel_scopes_enabled(table),
         client_id=client_id,
         config_dir=directory,
         default_tz=string_values.get("default_tz", "").strip(),
@@ -1158,6 +1163,18 @@ def _docs_scopes_enabled(file_data: dict[str, Any]) -> bool:
         if coerced is not None:
             return coerced
     return False
+
+
+def _channel_scopes_enabled(file_data: dict[str, Any]) -> bool:
+    if "channel_scopes" not in file_data:
+        return False
+    coerced = _coerce_bool(file_data["channel_scopes"])
+    if coerced is None:
+        # A typo must not silently leave the feature off and send the operator chasing consent.
+        raise ProviderConfigError(
+            f"channel_scopes must be a boolean in config.toml, got {file_data['channel_scopes']!r}"
+        )
+    return coerced
 
 
 def _files_scopes_enabled(file_data: dict[str, Any]) -> bool:
