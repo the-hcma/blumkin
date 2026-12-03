@@ -753,7 +753,7 @@ def test_channel_last_makes_no_shared_read_when_the_channel_is_found(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client = _client(monkeypatch, shared_error=_odata(500, "must not be called"))
-    asyncio.run(channel_last(team="Platform", channel="General", config=_cfg()))
+    asyncio.run(channel_last(team="Platform", channel="c1", config=_cfg()))
     client.teams.by_team_id.return_value.incoming_channels.get.assert_not_called()
 
 
@@ -854,3 +854,39 @@ def test_an_auth_failure_on_the_extra_lookup_is_not_turned_into_a_typo(
     _client(monkeypatch, shared_error=_odata(401, "token expired"))
     with pytest.raises(ODataError):
         asyncio.run(channel_last(team="Platform", channel="Typo", config=_cfg()))
+
+
+def test_an_exact_shared_in_name_beats_a_substring_of_an_owned_channel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from blumkin.skills.errors import ChannelSelectorError
+
+    _client(
+        monkeypatch,
+        channels=[_channel("c1", "Partners West")],
+        shared=[_channel("c3", "Partners", "shared")],
+    )
+    with pytest.raises(ChannelSelectorError, match="'Partners' is a channel shared into team"):
+        asyncio.run(channel_last(team="Platform", channel="Partners", config=_cfg()))
+
+
+def test_the_same_name_owned_and_shared_in_is_ambiguous(monkeypatch: pytest.MonkeyPatch) -> None:
+    from blumkin.skills.errors import ChannelSelectorError
+
+    _client(
+        monkeypatch,
+        channels=[_channel("c1", "Partners")],
+        shared=[_channel("c3", "Partners", "shared")],
+    )
+    with pytest.raises(ChannelSelectorError, match="ambiguous channel"):
+        asyncio.run(channel_last(team="Platform", channel="Partners", config=_cfg()))
+
+
+@pytest.mark.parametrize("status", [429, 500])
+def test_a_throttled_shared_read_still_lists_the_own_channels_with_a_note(
+    status: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _client(monkeypatch, shared_error=_odata(status, "slow down"))
+    payload = asyncio.run(channel_list(team="Platform", config=_cfg()))
+    assert [c["name"] for c in payload["items"]] == ["General"]
+    assert any(f"HTTP {status}" in note and "may be missing" in note for note in payload["notes"])

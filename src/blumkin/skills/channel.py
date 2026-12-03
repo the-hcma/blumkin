@@ -86,10 +86,15 @@ async def channel_list(
     cfg = config or load_config()
     client = create_graph_client(cfg)
     resolved = await _resolve_team(client, team)
-    channels = await _team_channels(client, resolved)
-    items = channels
+    items, degraded = await _team_channels(client, resolved)
     items.sort(key=lambda item: str(item["name"]).casefold())
-    return {"items": items, "notes": [_CHANNELS_NOTE], "team": resolved}
+    notes = [_CHANNELS_NOTE]
+    if degraded is not None:
+        notes.append(
+            f"Shared channels could not be read (HTTP {degraded}); channels hosted by another "
+            "team may be missing from this list. Try again."
+        )
+    return {"items": items, "notes": notes, "team": resolved}
 
 
 async def channel_last(
@@ -180,45 +185,42 @@ async def _resolve_channel(client: Any, team: dict[str, Any], channel: str) -> d
     needle = channel.strip()
     if not needle:
         raise ValueError("--channel is required")
-    channels = [_channel_to_dict(c) for c in await _own_channels(client, team) if c.id]
-    try:
-        return _pick(channels, needle, kind="channel")
-    except LookupError:
-        # Only on a miss: a shared channel is hosted by another team (possibly another
-        # tenant), so it cannot be read through this team's id. Say that, not "no match".
-        try:
-            shared = [
-                _channel_to_dict(c, shared_in=True)
-                for c in await _shared_channels(client, team, {c["id"] for c in channels})
-            ]
-            found = _pick(shared, needle, kind="channel")
-        except LookupError:
-            found = None  # no shared match either: the original "no channel matched" stands
-        except ODataError as err:
-            if getattr(err, "response_status_code", None) in (401, 403):
-                raise  # auth and consent problems are real; do not turn them into a typo
-            found = None  # throttling or a server error on this extra lookup: the miss stands
-        if found is not None:
-            raise ChannelSelectorError(
-                f"{found['name']!r} is a channel shared into team {team['name']!r} from "
-                "another team; reading channels hosted elsewhere is not supported yet"
-            ) from None
-        raise
+    own = [_channel_to_dict(c) for c in await _own_channels(client, team) if c.id]
+    by_id = [c for c in own if c["id"] == needle]
+    if by_id:
+        return by_id[0]  # an exact id of the team's own channel needs no shared lookup
+    # A name is matched across the team's own and the shared-in channels together, so an exact
+    # shared-in name beats a substring of an owned one and a name in both is ambiguous.
+    shared, _ = await _shared_channels(client, team, {c["id"] for c in own})
+    picked = _pick(
+        [*own, *(_channel_to_dict(c, shared_in=True) for c in shared)], needle, kind="channel"
+    )
+    if picked["shared_in"]:
+        raise ChannelSelectorError(
+            f"{picked['name']!r} is a channel shared into team {team['name']!r} from another "
+            "team; reading channels hosted elsewhere is not supported yet"
+        )
+    return picked
 
 
-async def _team_channels(client: Any, team: dict[str, Any]) -> list[dict[str, Any]]:
+async def _team_channels(
+    client: Any, team: dict[str, Any]
+) -> tuple[list[dict[str, Any]], int | None]:
     """Every channel of the team as dicts, plus those shared into it from elsewhere.
 
     The team's own ``/channels`` call already returns the shared channels the team hosts
     itself (type ``shared``, readable). Channels hosted by another team or tenant come from
     ``incomingChannels`` and carry ``shared_in: true``; they are listed but not readable yet.
+    The second value is the HTTP status when that optional lookup was throttled or failed (the
+    list may then lack shared-in channels), else ``None``.
     """
     own = await _own_channels(client, team)
-    shared = await _shared_channels(client, team, {str(c.id) for c in own})
-    return [
+    shared, degraded = await _shared_channels(client, team, {str(c.id) for c in own})
+    items = [
         *(_channel_to_dict(c) for c in own),
         *(_channel_to_dict(c, shared_in=True) for c in shared),
     ]
+    return items, degraded
 
 
 async def _own_channels(client: Any, team: dict[str, Any]) -> list[Any]:
@@ -235,12 +237,16 @@ async def _own_channels(client: Any, team: dict[str, Any]) -> list[Any]:
     return rows
 
 
-async def _shared_channels(client: Any, team: dict[str, Any], seen: set[str]) -> list[Any]:
-    """Channels shared into the team (``incomingChannels``), typed ``shared``.
+async def _shared_channels(
+    client: Any, team: dict[str, Any], seen: set[str]
+) -> tuple[list[Any], int | None]:
+    """Channels shared into the team (``incomingChannels``) and a degraded-status marker.
 
     A 404, or a 403 that is not about a missing scope, means the team has none the caller may
-    see, so it adds nothing rather than failing the whole listing. A 403 that names a missing
-    scope (consent) and a 401 still surface, so a consent problem is never hidden.
+    see: no channels, no marker. A 429 or 5xx is a transient failure of this optional lookup:
+    no channels, with the status as the marker so a listing can say it may be incomplete. A 403
+    that names a missing scope (consent) and a 401 still raise, so a consent or sign-in problem
+    is never hidden.
     """
     builder = client.teams.by_team_id(team["id"]).incoming_channels
     try:
@@ -250,13 +256,14 @@ async def _shared_channels(client: Any, team: dict[str, Any], seen: set[str]) ->
             max_pages=_MAX_LIST_PAGES,
         )
     except ODataError as err:
+        status = getattr(err, "response_status_code", None)
         translated = _translate(err, what=f"the shared channels of team {team['name']!r}")
-        if getattr(err, "response_status_code", None) in (403, 404) and not isinstance(
-            translated, ScopeAddonDisabledError
-        ):
-            return []
+        if status in (403, 404) and not isinstance(translated, ScopeAddonDisabledError):
+            return [], None
+        if status == 429 or (isinstance(status, int) and status >= 500):
+            return [], status
         raise translated from err
-    return [c for c in rows if c.id and str(c.id) not in seen]
+    return [c for c in rows if c.id and str(c.id) not in seen], None
 
 
 def _pick(rows: list[Any], needle: str, *, kind: str) -> Any:
