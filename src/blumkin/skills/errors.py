@@ -196,6 +196,14 @@ class FreshnessRequiredError(ValueError):
         )
 
 
+class ChannelSelectorError(ValueError):
+    """A ``channel`` team or channel name that is ambiguous or matches nothing.
+
+    Typed so it is classified before the ``ValueError`` message heuristics: a team named
+    "Missing Persons" must not read as ``auth_required``.
+    """
+
+
 class ScopeAddonDisabledError(ValueError):
     """A skill needs the WO1162425 add-on scopes but ``wo1162425_scopes`` is off."""
 
@@ -279,6 +287,9 @@ def classify_exception(exc: BaseException) -> ErrorInfo:  # noqa: PLR0911 - a fl
     if isinstance(
         exc, TaskAmbiguousError | TaskConflictError | TaskExistsError | TaskValidationError
     ):
+        return ErrorInfo("usage_error", EXIT_USAGE, str(exc))
+
+    if isinstance(exc, ChannelSelectorError):
         return ErrorInfo("usage_error", EXIT_USAGE, str(exc))
 
     # Drive input errors quote file and folder names the same way, so they too are classified by

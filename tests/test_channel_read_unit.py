@@ -386,3 +386,54 @@ def test_a_very_long_channel_says_the_scan_was_not_complete(
     messages.with_url.return_value.get = AsyncMock(return_value=endless)
     payload = asyncio.run(channel_last(team="Platform", channel="General", config=_cfg()))
     assert payload["complete"] is False
+
+
+def test_an_invalid_channel_scopes_value_is_a_config_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.providers.kind import ProviderConfigError
+
+    monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "config.toml").write_text(
+        '[profiles.default]\nclient_id = "abc"\nchannel_scopes = "treu"\n'
+    )
+    with pytest.raises(ProviderConfigError, match="channel_scopes"):
+        load_config()
+
+
+def test_a_team_named_missing_is_a_usage_error_not_an_auth_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from blumkin.skills.errors import classify_exception
+
+    _client(
+        monkeypatch,
+        teams=[
+            SimpleNamespace(id="t1", display_name="Missing Persons"),
+            SimpleNamespace(id="t2", display_name="Missing Link"),
+        ],
+    )
+    with pytest.raises(ValueError, match="ambiguous team") as err:
+        asyncio.run(channel_list(team="Missing", config=_cfg()))
+    info = classify_exception(err.value)
+    assert info.slug == "usage_error" and info.exit_code == 2
+
+
+def test_the_human_output_warns_when_the_scan_or_a_thread_is_incomplete() -> None:
+    payload = {
+        "team": {"name": "P"},
+        "channel": {"name": "G"},
+        "complete": False,
+        "items": [
+            {
+                "created": "t",
+                "from_name": "Sam",
+                "body_text": "q",
+                "replies": [],
+                "replies_complete": False,
+            }
+        ],
+    }
+    text = "\n".join(format_channel_last_human(payload))
+    assert "a newer post may be missing" in text
+    assert "more replies than were read" in text

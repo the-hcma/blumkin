@@ -19,7 +19,7 @@ from blumkin.config import BlumkinConfig, load_config
 from blumkin.graph import create_graph_client, request_config
 from blumkin.output import sanitize_terminal
 from blumkin.skills.chat import _is_ordinary_message, _message_to_dict
-from blumkin.skills.errors import ScopeAddonDisabledError
+from blumkin.skills.errors import ChannelSelectorError, ScopeAddonDisabledError
 
 _CHANNEL_SCOPES_HINT = (
     "Set channel_scopes = true in config.toml once the tenant admin has consented to "
@@ -99,7 +99,9 @@ async def channel_last(
         items = []
         for msg in roots[:n]:
             item = _message_to_dict(msg)
-            item["replies"] = await _replies(builder, str(msg.id)) if replies and msg.id else None
+            thread = await _replies(builder, str(msg.id)) if replies and msg.id else None
+            item["replies"] = thread[0] if thread else None
+            item["replies_complete"] = thread[1] if thread else None
             items.append(item)
     except ODataError as err:
         raise _translate(
@@ -113,15 +115,15 @@ async def channel_last(
     }
 
 
-async def _replies(builder: Any, message_id: str) -> list[dict[str, Any]]:
+async def _replies(builder: Any, message_id: str) -> tuple[list[dict[str, Any]], bool]:
     replies = builder.messages.by_chat_message_id(message_id).replies
-    rows, _ = await _collect(
+    rows, complete = await _collect(
         await replies.get(),
         lambda link: replies.with_url(link).get(),
         max_pages=_MAX_LIST_PAGES,
     )
     found = [_message_to_dict(msg) for msg in rows]
-    return sorted(found, key=lambda item: str(item["created"] or ""))
+    return sorted(found, key=lambda item: str(item["created"] or "")), complete
 
 
 async def _resolve_team(client: Any, team: str) -> dict[str, str]:
@@ -171,7 +173,7 @@ def _pick(rows: list[Any], needle: str, *, kind: str) -> Any:
         raise LookupError(f"no {kind} matched {needle!r} (only {kind}s you can see are searched)")
     if len(matches) > 1:
         listed = ", ".join(f"{sanitize_terminal(str(m['name']))} ({m['id']})" for m in matches)
-        raise ValueError(
+        raise ChannelSelectorError(
             f"ambiguous {kind} {needle!r} ({len(matches)} match); pass the id of one of: {listed}"
         )
     return matches[0]
@@ -226,10 +228,17 @@ def format_channel_last_human(payload: dict[str, Any]) -> list[str]:
     team = sanitize_terminal(str((payload.get("team") or {}).get("name") or ""))
     channel = sanitize_terminal(str((payload.get("channel") or {}).get("name") or ""))
     lines = [f"Last posts in {team} / {channel}:"]
+    if payload.get("complete") is False:
+        lines.append(
+            "  (warning: only the most recently active threads were scanned; a newer post "
+            "may be missing)"
+        )
     for item in payload.get("items") or []:
         who = sanitize_terminal(str(item.get("from_name") or "?"))
         text = sanitize_terminal(str(item.get("body_text") or "")).replace("\n", " ")
         lines.append(f"  [{item.get('created')}] {who}: {text}")
+        if item.get("replies_complete") is False:
+            lines.append("      (warning: this thread has more replies than were read)")
         for reply in item.get("replies") or []:
             r_who = sanitize_terminal(str(reply.get("from_name") or "?"))
             r_text = sanitize_terminal(str(reply.get("body_text") or "")).replace("\n", " ")

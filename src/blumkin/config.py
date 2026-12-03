@@ -1166,11 +1166,15 @@ def _docs_scopes_enabled(file_data: dict[str, Any]) -> bool:
 
 
 def _channel_scopes_enabled(file_data: dict[str, Any]) -> bool:
-    if "channel_scopes" in file_data:
-        coerced = _coerce_bool(file_data["channel_scopes"])
-        if coerced is not None:
-            return coerced
-    return False
+    if "channel_scopes" not in file_data:
+        return False
+    coerced = _coerce_bool(file_data["channel_scopes"])
+    if coerced is None:
+        # A typo must not silently leave the feature off and send the operator chasing consent.
+        raise ProviderConfigError(
+            f"channel_scopes must be a boolean in config.toml, got {file_data['channel_scopes']!r}"
+        )
+    return coerced
 
 
 def _files_scopes_enabled(file_data: dict[str, Any]) -> bool:
