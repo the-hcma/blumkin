@@ -399,7 +399,7 @@ _CHAT_ALLOWED_TAGS = frozenset(
     }
 )  # fmt: skip
 _CHAT_VOID_TAGS = frozenset({"br"})
-_CHAT_DROP_WITH_CONTENT = frozenset({"script", "style", "head", "title", "iframe", "object"})
+_CHAT_DROP_WITH_CONTENT = frozenset({"script", "style", "title", "iframe", "object"})
 _CHAT_SAFE_HREF_RE = re.compile(r"^(https?://|mailto:)", re.IGNORECASE)
 _CHAT_LIST_MARKER_RE = re.compile(r"^\s*(?:[-*\u2022]|\d+[.)])\s+\S")
 _CHAT_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+\S")
@@ -417,8 +417,6 @@ class _ChatHtmlSanitizer(HTMLParser):
         self._skip_tag = ""
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if self._skip_depth and self._skip_tag == "head" and tag == "body":
-            self._skip_depth = 0  # HTML lets `</head>` be omitted: the body ends the head
         if self._skip_depth:
             if tag == self._skip_tag:
                 self._skip_depth += 1
