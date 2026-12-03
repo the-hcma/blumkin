@@ -66,8 +66,10 @@ def clear_composed(config: BlumkinConfig, artifact_id: str) -> None:
     _locked_update(config, _pop)
 
 
-# How long a send's claim on a draft holds. It outlives any one Graph call, and a process that
-# died mid-send stops blocking a retry once it lapses.
+# Default for how long a send's claim on a draft holds; a process that died mid-send stops
+# blocking a retry once it lapses. This default is NOT sized to any Graph call: a caller whose
+# emit can run long must pass its own ``ttl_seconds`` that exceeds its own time bound (the
+# channel post bounds its call to 300 s and claims for 600 s).
 _CLAIM_TTL_SECONDS = 120
 
 
