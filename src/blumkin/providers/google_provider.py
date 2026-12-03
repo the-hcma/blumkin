@@ -350,6 +350,9 @@ class GoogleWorkspaceProvider:
     async def channel_list(self, *, team: str) -> dict[str, Any]:
         return self._channels_unsupported("channel list")
 
+    async def team_list(self) -> dict[str, Any]:
+        return self._channels_unsupported("team list")
+
     async def chat_draft(
         self,
         *,

@@ -194,6 +194,8 @@ class WorkspaceProvider(Protocol):
 
     async def channel_list(self, *, team: str) -> dict[str, Any]: ...
 
+    async def team_list(self) -> dict[str, Any]: ...
+
     async def chat_draft(
         self,
         *,

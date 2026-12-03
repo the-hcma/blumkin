@@ -30,6 +30,11 @@ _CHANNEL_SCOPES_HINT = (
     "ChannelMessage.Read.All, Channel.ReadBasic.All and Team.ReadBasic.All, then delete the "
     "token cache and auth record and run `blumkin auth login`."
 )
+_TEAMS_NOTE = "Only teams you have joined are listed; Graph cannot show teams you are not in."
+_CHANNELS_NOTE = (
+    "A private channel appears only if you are a member, so one that is missing may exist; "
+    "shared channels are listed with type 'shared' (shared_in marks ones hosted elsewhere)."
+)
 _PAGE_SIZE = 50
 # Graph orders channel posts by the last activity of the whole thread, not by when the root
 # was posted, so the newest root can sit behind older busy threads: scan this many pages
@@ -58,19 +63,38 @@ async def _collect(first: Any, next_page: Any, *, max_pages: int) -> tuple[list[
     return rows, True
 
 
+async def team_list(*, config: BlumkinConfig | None = None) -> dict[str, Any]:
+    """The teams the signed-in user has joined (Graph lists no others), with archived state."""
+    cfg = config or load_config()
+    client = create_graph_client(cfg)
+    items = sorted(await _joined_teams(client), key=lambda item: item["name"].casefold())
+    return {"items": items, "notes": [_TEAMS_NOTE]}
+
+
 async def channel_list(
     *,
     team: str,
     config: BlumkinConfig | None = None,
 ) -> dict[str, Any]:
-    """The channels of one team the user belongs to, with each channel's type."""
+    """The channels of one team the user belongs to, with each channel's type.
+
+    Standard, private and hosted shared channels come from the team itself (a private channel
+    only if the caller is a member); shared channels hosted by another team or tenant come
+    from the team's ``incomingChannels`` and carry ``shared_in: true``. ``notes`` says what
+    Graph cannot show.
+    """
     cfg = config or load_config()
     client = create_graph_client(cfg)
     resolved = await _resolve_team(client, team)
-    channels = await _team_channels(client, resolved)
-    items = [_channel_to_dict(channel) for channel in channels]
+    items, degraded = await _team_channels(client, resolved)
     items.sort(key=lambda item: str(item["name"]).casefold())
-    return {"items": items, "team": resolved}
+    notes = [_CHANNELS_NOTE]
+    if degraded is not None:
+        notes.append(
+            f"Shared channels could not be read (HTTP {degraded}); channels hosted by another "
+            "team may be missing from this list. Try again."
+        )
+    return {"items": items, "notes": notes, "team": resolved}
 
 
 async def channel_last(
@@ -130,10 +154,14 @@ async def _replies(builder: Any, message_id: str) -> tuple[list[dict[str, Any]],
     return sorted(found, key=lambda item: str(item["created"] or "")), complete
 
 
-async def _resolve_team(client: Any, team: str) -> dict[str, str]:
+async def _resolve_team(client: Any, team: str) -> dict[str, Any]:
     needle = team.strip()
     if not needle:
         raise ValueError("--team is required")
+    return _pick(await _joined_teams(client), needle, kind="team")
+
+
+async def _joined_teams(client: Any) -> list[dict[str, Any]]:
     try:
         rows, _ = await _collect(
             await client.me.joined_teams.get(),
@@ -142,20 +170,68 @@ async def _resolve_team(client: Any, team: str) -> dict[str, str]:
         )
     except ODataError as err:
         raise _translate(err, what="your teams") from err
-    teams = [{"id": str(t.id), "name": str(t.display_name or "")} for t in rows if t.id]
-    return _pick(teams, needle, kind="team")
+    return [
+        {
+            "archived": bool(getattr(t, "is_archived", False)),
+            "id": str(t.id),
+            "name": str(t.display_name or ""),
+        }
+        for t in rows
+        if t.id
+    ]
 
 
-async def _resolve_channel(client: Any, team: dict[str, str], channel: str) -> dict[str, Any]:
+async def _resolve_channel(client: Any, team: dict[str, Any], channel: str) -> dict[str, Any]:
     needle = channel.strip()
     if not needle:
         raise ValueError("--channel is required")
-    channels = [_channel_to_dict(c) for c in await _team_channels(client, team) if c.id]
-    return _pick(channels, needle, kind="channel")
+    own = [_channel_to_dict(c) for c in await _own_channels(client, team) if c.id]
+    by_id = [c for c in own if c["id"] == needle]
+    if by_id:
+        return by_id[0]  # an exact id of the team's own channel needs no shared lookup
+    # A name is matched across the team's own and the shared-in channels together, so an exact
+    # shared-in name beats a substring of an owned one and a name in both is ambiguous.
+    shared, degraded = await _shared_channels(client, team, {c["id"] for c in own})
+    picked = _pick(
+        [*own, *(_channel_to_dict(c, shared_in=True) for c in shared)], needle, kind="channel"
+    )
+    if degraded is not None and str(picked["name"]).casefold() != needle.casefold():
+        # The shared-in lookup failed, so a partial name that picked an owned channel might
+        # really mean a shared-in one: refuse to guess instead of reading the wrong channel.
+        raise ChannelSelectorError(
+            f"could not check the channels shared into team {team['name']!r} (HTTP {degraded}), "
+            f"so {needle!r} may not mean {picked['name']!r}; pass the exact name or id, or retry"
+        )
+    if picked["shared_in"]:
+        raise ChannelSelectorError(
+            f"{picked['name']!r} is a channel shared into team {team['name']!r} from another "
+            "team; reading channels hosted elsewhere is not supported yet"
+        )
+    return picked
 
 
-async def _team_channels(client: Any, team: dict[str, str]) -> list[Any]:
-    """Every channel of the team (all pages), with Graph refusals translated."""
+async def _team_channels(
+    client: Any, team: dict[str, Any]
+) -> tuple[list[dict[str, Any]], int | None]:
+    """Every channel of the team as dicts, plus those shared into it from elsewhere.
+
+    The team's own ``/channels`` call already returns the shared channels the team hosts
+    itself (type ``shared``, readable). Channels hosted by another team or tenant come from
+    ``incomingChannels`` and carry ``shared_in: true``; they are listed but not readable yet.
+    The second value is the HTTP status when that optional lookup was throttled or failed (the
+    list may then lack shared-in channels), else ``None``.
+    """
+    own = await _own_channels(client, team)
+    shared, degraded = await _shared_channels(client, team, {str(c.id) for c in own})
+    items = [
+        *(_channel_to_dict(c) for c in own),
+        *(_channel_to_dict(c, shared_in=True) for c in shared),
+    ]
+    return items, degraded
+
+
+async def _own_channels(client: Any, team: dict[str, Any]) -> list[Any]:
+    """The team's own channels (all pages), with Graph refusals translated."""
     builder = client.teams.by_team_id(team["id"]).channels
     try:
         rows, _ = await _collect(
@@ -166,6 +242,35 @@ async def _team_channels(client: Any, team: dict[str, str]) -> list[Any]:
     except ODataError as err:
         raise _translate(err, what=f"the channels of team {team['name']!r}") from err
     return rows
+
+
+async def _shared_channels(
+    client: Any, team: dict[str, Any], seen: set[str]
+) -> tuple[list[Any], int | None]:
+    """Channels shared into the team (``incomingChannels``) and a degraded-status marker.
+
+    A 404, or a 403 that is not about a missing scope, means the team has none the caller may
+    see: no channels, no marker. Any other failure of this optional lookup (429, 5xx, ...) adds
+    no channels and returns the status as the marker, so a listing can say it may be incomplete
+    and a name lookup can refuse to guess. A 403 that names a missing scope (consent) and a 401
+    still raise, so a consent or sign-in problem is never hidden.
+    """
+    builder = client.teams.by_team_id(team["id"]).incoming_channels
+    try:
+        rows, _ = await _collect(
+            await builder.get(),
+            lambda link: builder.with_url(link).get(),
+            max_pages=_MAX_LIST_PAGES,
+        )
+    except ODataError as err:
+        status = getattr(err, "response_status_code", None)
+        translated = _translate(err, what=f"the shared channels of team {team['name']!r}")
+        if status in (403, 404) and not isinstance(translated, ScopeAddonDisabledError):
+            return [], None
+        if status == 401 or isinstance(translated, ScopeAddonDisabledError):
+            raise translated from err  # sign-in and consent problems are never hidden
+        return [], status
+    return [c for c in rows if c.id and str(c.id) not in seen], None
 
 
 def _pick(rows: list[Any], needle: str, *, kind: str) -> Any:
@@ -186,12 +291,13 @@ def _pick(rows: list[Any], needle: str, *, kind: str) -> Any:
     return matches[0]
 
 
-def _channel_to_dict(channel: Any) -> dict[str, Any]:
+def _channel_to_dict(channel: Any, *, shared_in: bool = False) -> dict[str, Any]:
     kind = getattr(channel, "membership_type", None)
     return {
         "description": getattr(channel, "description", None),
         "id": str(channel.id),
         "name": str(channel.display_name or ""),
+        "shared_in": shared_in,
         "type": str(getattr(kind, "value", kind) or "standard"),
     }
 
@@ -220,14 +326,28 @@ def _translate(err: ODataError, *, what: str, channel: dict[str, Any] | None = N
     return err
 
 
+def format_team_list_human(payload: dict[str, Any]) -> list[str]:
+    lines = ["Teams you have joined:"]
+    for item in payload.get("items") or []:
+        name = sanitize_terminal(str(item.get("name") or ""))
+        flag = " [archived]" if item.get("archived") else ""
+        lines.append(f"  {name}{flag} id={item.get('id')}")
+    if len(lines) == 1:
+        lines.append("  (no teams)")
+    lines.extend(f"  note: {note}" for note in payload.get("notes") or [])
+    return lines
+
+
 def format_channel_list_human(payload: dict[str, Any]) -> list[str]:
     team = payload.get("team") or {}
     lines = [f"Channels in {sanitize_terminal(str(team.get('name') or ''))}:"]
     for item in payload.get("items") or []:
         name = sanitize_terminal(str(item.get("name") or ""))
-        lines.append(f"  {name} [{item.get('type')}] id={item.get('id')}")
+        where = ", hosted elsewhere" if item.get("shared_in") else ""
+        lines.append(f"  {name} [{item.get('type')}{where}] id={item.get('id')}")
     if len(lines) == 1:
         lines.append("  (no channels visible)")
+    lines.extend(f"  note: {note}" for note in payload.get("notes") or [])
     return lines
 
 

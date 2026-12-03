@@ -34,7 +34,7 @@ DOCS_SKILLS: frozenset[str] = frozenset({"docs.create", "docs.update"})
 
 # Skills that need the Microsoft `channel_scopes` opt-in (issue #850): the Teams channel
 # read scopes. Google has no Teams channels, so the provider refuses them there.
-CHANNEL_SKILLS: frozenset[str] = frozenset({"channel.last", "channel.list"})
+CHANNEL_SKILLS: frozenset[str] = frozenset({"channel.last", "channel.list", "team.list"})
 
 # Skills gated on `wo1162425_scopes` (Microsoft add-on grant). `mail.auto-reply` is
 # gated only when it is actually changing a setting - handled in the dispatch layer.
@@ -71,6 +71,7 @@ PERSONAL_ACCOUNT_UNSUPPORTED_SKILLS: frozenset[str] = frozenset(
         "meeting.get",
         "meeting.transcription",
         "people.resolve",
+        "team.list",
     }
 )
 
@@ -2246,6 +2247,18 @@ SKILLS: list[SkillSpec] = [
                 "note": "replace the Trigger: field",
             },
         ],
+    ),
+    SkillSpec(
+        id="team.list",
+        cli=["blumkin", "team", "list"],
+        summary=(
+            "List the Teams teams you have joined, with archived state "
+            "(requires channel_scopes; Microsoft only; read-only)"
+        ),
+        mutates=False,
+        notifies_others=False,
+        scopes=["Team.ReadBasic.All"],
+        args=[],
     ),
 ]
 

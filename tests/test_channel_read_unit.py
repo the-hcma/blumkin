@@ -20,6 +20,8 @@ from blumkin.skills.channel import (
     channel_list,
     format_channel_last_human,
     format_channel_list_human,
+    format_team_list_human,
+    team_list,
 )
 from blumkin.skills.dispatch import run_skill
 from blumkin.skills.errors import (
@@ -60,6 +62,8 @@ def _client(
     posts: list[Any] | None = None,
     replies: list[Any] | None = None,
     messages_error: Exception | None = None,
+    shared: list[Any] | None = None,
+    shared_error: Exception | None = None,
 ) -> MagicMock:
     client = MagicMock()
     client.me.joined_teams.get = AsyncMock(
@@ -71,6 +75,10 @@ def _client(
             value=channels if channels is not None else [_channel("c1", "General")]
         )
     )
+    if shared_error is not None:
+        team.incoming_channels.get = AsyncMock(side_effect=shared_error)
+    else:
+        team.incoming_channels.get = AsyncMock(return_value=SimpleNamespace(value=shared or []))
     chan = team.channels.by_channel_id.return_value
     if messages_error is not None:
         chan.messages.get = AsyncMock(side_effect=messages_error)
@@ -156,7 +164,7 @@ def test_list_shows_each_channel_with_its_type(monkeypatch: pytest.MonkeyPatch) 
         ("General", "standard"),
         ("Secret", "private"),
     ]
-    assert payload["team"] == {"id": "t1", "name": "Platform"}
+    assert payload["team"] == {"archived": False, "id": "t1", "name": "Platform"}
     assert "Secret [private] id=c2" in "\n".join(format_channel_list_human(payload))
 
 
@@ -631,3 +639,283 @@ def test_the_report_compares_scope_names_case_insensitively(
     report = channel_scope_report(cfg, ["channelmessage.read.all", "TEAM.READBASIC.ALL"])
     assert report["missing"] == ["Channel.ReadBasic.All"]
     assert report["granted"] == ["ChannelMessage.Read.All", "Team.ReadBasic.All"]
+
+
+# --- discovery: teams, shared channels, notes (issue #858)
+
+
+def test_team_list_returns_joined_teams_sorted_with_archived_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    old = SimpleNamespace(id="t9", display_name="Zeta", is_archived=True)
+    _client(monkeypatch, teams=[old, _TEAM])
+    payload = asyncio.run(team_list(config=_cfg()))
+    assert [(t["name"], t["archived"]) for t in payload["items"]] == [
+        ("Platform", False),
+        ("Zeta", True),
+    ]
+    assert "Only teams you have joined" in payload["notes"][0]
+
+
+def test_team_list_human_output_marks_archived_teams(monkeypatch: pytest.MonkeyPatch) -> None:
+    old = SimpleNamespace(id="t9", display_name="Zeta", is_archived=True)
+    _client(monkeypatch, teams=[old])
+    lines = format_team_list_human(asyncio.run(team_list(config=_cfg())))
+    assert "  Zeta [archived] id=t9" in lines
+
+
+def test_channel_list_includes_shared_channels_typed_shared(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _client(
+        monkeypatch,
+        channels=[_channel("c1", "General"), _channel("c2", "Board", "private")],
+        shared=[_channel("c3", "Partners", "shared")],
+    )
+    payload = asyncio.run(channel_list(team="Platform", config=_cfg()))
+    assert {(c["name"], c["type"]) for c in payload["items"]} == {
+        ("General", "standard"),
+        ("Board", "private"),
+        ("Partners", "shared"),
+    }
+
+
+def test_a_shared_channel_already_in_the_team_listing_is_not_duplicated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _client(
+        monkeypatch,
+        channels=[_channel("c1", "General")],
+        shared=[_channel("c1", "General", "shared")],
+    )
+    payload = asyncio.run(channel_list(team="Platform", config=_cfg()))
+    assert [c["id"] for c in payload["items"]] == ["c1"]
+
+
+@pytest.mark.parametrize("status", [403, 404])
+def test_a_refused_shared_channel_read_leaves_the_rest_of_the_listing(
+    status: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _client(monkeypatch, shared_error=_odata(status, "Forbidden"))
+    payload = asyncio.run(channel_list(team="Platform", config=_cfg()))
+    assert [c["name"] for c in payload["items"]] == ["General"]
+
+
+def test_an_expired_session_on_the_shared_read_stays_an_auth_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _client(monkeypatch, shared_error=_odata(401, "token expired"))
+    with pytest.raises(ODataError):
+        asyncio.run(channel_list(team="Platform", config=_cfg()))
+
+
+def test_channel_list_says_a_private_channel_may_be_invisible(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _client(monkeypatch)
+    lines = format_channel_list_human(asyncio.run(channel_list(team="Platform", config=_cfg())))
+    assert any("private channel appears only if you are a member" in line for line in lines)
+
+
+def test_an_ambiguous_team_name_lists_the_candidates_instead_of_guessing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from blumkin.skills.errors import ChannelSelectorError
+
+    _client(monkeypatch, teams=[_TEAM, _OTHER])
+    with pytest.raises(ChannelSelectorError, match=r"t1.*t2|t2.*t1"):
+        asyncio.run(channel_list(team="platf", config=_cfg()))
+
+
+def test_team_list_with_the_toggle_off_refuses_before_any_graph_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    forbidden = MagicMock(side_effect=AssertionError("no Graph call with the toggle off"))
+    monkeypatch.setattr("blumkin.skills.channel.create_graph_client", forbidden)
+    config = SimpleNamespace(
+        provider=ProviderKind.MICROSOFT,
+        account_type="organizational",
+        channel_scopes=False,
+        wo1162425_scopes=False,
+        docs_scopes=False,
+    )
+    with pytest.raises(ScopeAddonDisabledError):
+        asyncio.run(run_skill("team.list", {}, config=cast(Any, config)))
+
+
+def test_a_consent_403_on_the_shared_read_is_not_hidden(monkeypatch: pytest.MonkeyPatch) -> None:
+    _client(monkeypatch, shared_error=_odata(403, "Missing scope permissions on the request"))
+    with pytest.raises(ScopeAddonDisabledError):
+        asyncio.run(channel_list(team="Platform", config=_cfg()))
+
+
+def test_channel_last_makes_no_shared_read_when_the_channel_is_found(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _client(monkeypatch, shared_error=_odata(500, "must not be called"))
+    asyncio.run(channel_last(team="Platform", channel="c1", config=_cfg()))
+    client.teams.by_team_id.return_value.incoming_channels.get.assert_not_called()
+
+
+def test_channel_last_on_a_shared_channel_says_it_is_not_readable_yet(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from blumkin.skills.errors import ChannelSelectorError
+
+    _client(monkeypatch, shared=[_channel("c3", "Partners", "shared")])
+    with pytest.raises(ChannelSelectorError, match="shared into team .* not supported yet"):
+        asyncio.run(channel_last(team="Platform", channel="Partners", config=_cfg()))
+
+
+def test_team_list_is_refused_on_a_google_profile() -> None:
+    from blumkin.providers.google_provider import GoogleWorkspaceProvider
+
+    provider = GoogleWorkspaceProvider.__new__(GoogleWorkspaceProvider)
+    with pytest.raises(ValueError, match="Microsoft Teams only"):
+        asyncio.run(provider.team_list())
+
+
+def test_team_list_is_refused_on_a_personal_microsoft_account(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    forbidden = MagicMock(side_effect=AssertionError("no Graph call on a personal account"))
+    monkeypatch.setattr("blumkin.skills.channel.create_graph_client", forbidden)
+    config = SimpleNamespace(
+        provider=ProviderKind.MICROSOFT,
+        account_type="personal",
+        channel_scopes=True,
+        wo1162425_scopes=False,
+        docs_scopes=False,
+    )
+    with pytest.raises(Exception, match="personal"):
+        asyncio.run(run_skill("team.list", {}, config=cast(Any, config)))
+
+
+def test_a_partial_name_of_a_shared_in_channel_gets_the_shared_explanation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from blumkin.skills.errors import ChannelSelectorError
+
+    _client(monkeypatch, shared=[_channel("c3", "Partners", "shared")])
+    with pytest.raises(ChannelSelectorError, match="'Partners' is a channel shared into team"):
+        asyncio.run(channel_last(team="Platform", channel="Partn", config=_cfg()))
+
+
+def test_channel_list_marks_only_channels_hosted_elsewhere_as_shared_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _client(
+        monkeypatch,
+        channels=[_channel("c1", "Own shared", "shared")],
+        shared=[_channel("c3", "Partners", "shared")],
+    )
+    payload = asyncio.run(channel_list(team="Platform", config=_cfg()))
+    assert {c["name"]: c["shared_in"] for c in payload["items"]} == {
+        "Own shared": False,
+        "Partners": True,
+    }
+
+
+def test_channel_last_reads_a_shared_channel_the_team_hosts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _client(monkeypatch, channels=[_channel("c1", "Own shared", "shared")])
+    payload = asyncio.run(channel_last(team="Platform", channel="Own shared", config=_cfg()))
+    assert payload["channel"]["name"] == "Own shared"
+
+
+def test_human_listing_tells_a_hosted_elsewhere_channel_from_one_the_team_hosts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _client(
+        monkeypatch,
+        channels=[_channel("c1", "Own shared", "shared")],
+        shared=[_channel("c3", "Partners", "shared")],
+    )
+    text = "\n".join(
+        format_channel_list_human(asyncio.run(channel_list(team="Platform", config=_cfg())))
+    )
+    assert "Own shared [shared] id=c1" in text
+    assert "Partners [shared, hosted elsewhere] id=c3" in text
+
+
+@pytest.mark.parametrize("status", [429, 500])
+def test_a_throttled_extra_lookup_keeps_the_no_match_answer_for_a_typo(
+    status: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _client(monkeypatch, shared_error=_odata(status, "slow down"))
+    with pytest.raises(LookupError, match="no channel matched"):
+        asyncio.run(channel_last(team="Platform", channel="Typo", config=_cfg()))
+
+
+def test_an_auth_failure_on_the_extra_lookup_is_not_turned_into_a_typo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _client(monkeypatch, shared_error=_odata(401, "token expired"))
+    with pytest.raises(ODataError):
+        asyncio.run(channel_last(team="Platform", channel="Typo", config=_cfg()))
+
+
+def test_an_exact_shared_in_name_beats_a_substring_of_an_owned_channel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from blumkin.skills.errors import ChannelSelectorError
+
+    _client(
+        monkeypatch,
+        channels=[_channel("c1", "Partners West")],
+        shared=[_channel("c3", "Partners", "shared")],
+    )
+    with pytest.raises(ChannelSelectorError, match="'Partners' is a channel shared into team"):
+        asyncio.run(channel_last(team="Platform", channel="Partners", config=_cfg()))
+
+
+def test_the_same_name_owned_and_shared_in_is_ambiguous(monkeypatch: pytest.MonkeyPatch) -> None:
+    from blumkin.skills.errors import ChannelSelectorError
+
+    _client(
+        monkeypatch,
+        channels=[_channel("c1", "Partners")],
+        shared=[_channel("c3", "Partners", "shared")],
+    )
+    with pytest.raises(ChannelSelectorError, match="ambiguous channel"):
+        asyncio.run(channel_last(team="Platform", channel="Partners", config=_cfg()))
+
+
+@pytest.mark.parametrize("status", [429, 500])
+def test_a_throttled_shared_read_still_lists_the_own_channels_with_a_note(
+    status: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _client(monkeypatch, shared_error=_odata(status, "slow down"))
+    payload = asyncio.run(channel_list(team="Platform", config=_cfg()))
+    assert [c["name"] for c in payload["items"]] == ["General"]
+    assert any(f"HTTP {status}" in note and "may be missing" in note for note in payload["notes"])
+
+
+@pytest.mark.parametrize("status", [400, 429, 500])
+def test_an_owned_channel_name_still_resolves_when_the_shared_read_fails(
+    status: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _client(monkeypatch, shared_error=_odata(status, "optional lookup failed"))
+    payload = asyncio.run(channel_last(team="Platform", channel="General", config=_cfg()))
+    assert payload["channel"]["name"] == "General"
+
+
+def test_a_partial_name_is_not_guessed_when_the_shared_read_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from blumkin.skills.errors import ChannelSelectorError
+
+    _client(
+        monkeypatch,
+        channels=[_channel("c1", "Partners West")],
+        shared_error=_odata(500, "boom"),
+    )
+    with pytest.raises(ChannelSelectorError, match="could not check the channels shared into"):
+        asyncio.run(channel_last(team="Platform", channel="Partners", config=_cfg()))
+
+
+def test_team_list_maps_to_the_provider_method_the_dispatcher_calls() -> None:
+    from blumkin.skills.dispatch import skill_method_name
+
+    assert skill_method_name("team.list") == "team_list"
