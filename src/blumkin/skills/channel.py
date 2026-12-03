@@ -191,10 +191,17 @@ async def _resolve_channel(client: Any, team: dict[str, Any], channel: str) -> d
         return by_id[0]  # an exact id of the team's own channel needs no shared lookup
     # A name is matched across the team's own and the shared-in channels together, so an exact
     # shared-in name beats a substring of an owned one and a name in both is ambiguous.
-    shared, _ = await _shared_channels(client, team, {c["id"] for c in own})
+    shared, degraded = await _shared_channels(client, team, {c["id"] for c in own})
     picked = _pick(
         [*own, *(_channel_to_dict(c, shared_in=True) for c in shared)], needle, kind="channel"
     )
+    if degraded is not None and str(picked["name"]).casefold() != needle.casefold():
+        # The shared-in lookup failed, so a partial name that picked an owned channel might
+        # really mean a shared-in one: refuse to guess instead of reading the wrong channel.
+        raise ChannelSelectorError(
+            f"could not check the channels shared into team {team['name']!r} (HTTP {degraded}), "
+            f"so {needle!r} may not mean {picked['name']!r}; pass the exact name or id, or retry"
+        )
     if picked["shared_in"]:
         raise ChannelSelectorError(
             f"{picked['name']!r} is a channel shared into team {team['name']!r} from another "
@@ -243,10 +250,10 @@ async def _shared_channels(
     """Channels shared into the team (``incomingChannels``) and a degraded-status marker.
 
     A 404, or a 403 that is not about a missing scope, means the team has none the caller may
-    see: no channels, no marker. A 429 or 5xx is a transient failure of this optional lookup:
-    no channels, with the status as the marker so a listing can say it may be incomplete. A 403
-    that names a missing scope (consent) and a 401 still raise, so a consent or sign-in problem
-    is never hidden.
+    see: no channels, no marker. Any other failure of this optional lookup (429, 5xx, ...) adds
+    no channels and returns the status as the marker, so a listing can say it may be incomplete
+    and a name lookup can refuse to guess. A 403 that names a missing scope (consent) and a 401
+    still raise, so a consent or sign-in problem is never hidden.
     """
     builder = client.teams.by_team_id(team["id"]).incoming_channels
     try:
@@ -260,9 +267,9 @@ async def _shared_channels(
         translated = _translate(err, what=f"the shared channels of team {team['name']!r}")
         if status in (403, 404) and not isinstance(translated, ScopeAddonDisabledError):
             return [], None
-        if status == 429 or (isinstance(status, int) and status >= 500):
-            return [], status
-        raise translated from err
+        if status == 401 or isinstance(translated, ScopeAddonDisabledError):
+            raise translated from err  # sign-in and consent problems are never hidden
+        return [], status
     return [c for c in rows if c.id and str(c.id) not in seen], None
 
 

@@ -890,3 +890,32 @@ def test_a_throttled_shared_read_still_lists_the_own_channels_with_a_note(
     payload = asyncio.run(channel_list(team="Platform", config=_cfg()))
     assert [c["name"] for c in payload["items"]] == ["General"]
     assert any(f"HTTP {status}" in note and "may be missing" in note for note in payload["notes"])
+
+
+@pytest.mark.parametrize("status", [400, 429, 500])
+def test_an_owned_channel_name_still_resolves_when_the_shared_read_fails(
+    status: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _client(monkeypatch, shared_error=_odata(status, "optional lookup failed"))
+    payload = asyncio.run(channel_last(team="Platform", channel="General", config=_cfg()))
+    assert payload["channel"]["name"] == "General"
+
+
+def test_a_partial_name_is_not_guessed_when_the_shared_read_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from blumkin.skills.errors import ChannelSelectorError
+
+    _client(
+        monkeypatch,
+        channels=[_channel("c1", "Partners West")],
+        shared_error=_odata(500, "boom"),
+    )
+    with pytest.raises(ChannelSelectorError, match="could not check the channels shared into"):
+        asyncio.run(channel_last(team="Platform", channel="Partners", config=_cfg()))
+
+
+def test_team_list_maps_to_the_provider_method_the_dispatcher_calls() -> None:
+    from blumkin.skills.dispatch import skill_method_name
+
+    assert skill_method_name("team.list") == "team_list"
