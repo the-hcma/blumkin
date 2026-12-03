@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 from msgraph.generated.models.body_type import BodyType
 from msgraph.generated.models.o_data_errors.main_error import MainError
@@ -527,7 +528,7 @@ def test_a_post_that_outlives_its_budget_is_cut_off_and_keeps_the_claim(
 ) -> None:
     monkeypatch.setattr("blumkin.skills.channel._POST_BUDGET_SECONDS", 0.05)
 
-    async def slow(_message: Any) -> Any:
+    async def slow(_message: Any, **_kwargs: Any) -> Any:
         await asyncio.sleep(5)
 
     client = _client(monkeypatch)
@@ -537,3 +538,36 @@ def test_a_post_that_outlives_its_budget_is_cut_off_and_keeps_the_claim(
         asyncio.run(channel_send(draft_id=draft_id, config=cfg))
     with pytest.raises(ValueError, match="unknown result"):
         asyncio.run(channel_send(draft_id=draft_id, config=cfg))
+
+
+@pytest.mark.parametrize(
+    "failure", [httpx.ConnectError("refused"), httpx.ConnectTimeout("connect timed out")]
+)
+def test_a_connect_failure_means_nothing_was_sent_and_releases_the_claim(
+    failure: Exception, cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _client(monkeypatch, post_error=failure)
+    draft_id = _draft(cfg)["draft"]["id"]
+    with pytest.raises(type(failure)):
+        asyncio.run(channel_send(draft_id=draft_id, config=cfg))
+    chan = client.teams.by_team_id.return_value.channels.by_channel_id.return_value
+    chan.messages.post = AsyncMock(return_value=_created())
+    assert asyncio.run(channel_send(draft_id=draft_id, config=cfg))["message"]["id"] == "m9"
+
+
+@pytest.mark.parametrize("reply", [False, True])
+def test_the_post_is_a_single_attempt_without_graph_retries(
+    reply: bool, cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiota_http.middleware.options import RetryHandlerOption
+
+    client = _client(monkeypatch)
+    draft_id = _draft(cfg, reply_to="r1" if reply else None)["draft"]["id"]
+    asyncio.run(channel_send(draft_id=draft_id, config=cfg))
+    chan = client.teams.by_team_id.return_value.channels.by_channel_id.return_value
+    post = (
+        chan.messages.by_chat_message_id.return_value.replies.post if reply else chan.messages.post
+    )
+    options = post.await_args.kwargs["request_configuration"].options
+    assert len(options) == 1 and isinstance(options[0], RetryHandlerOption)
+    assert options[0].should_retry is False and options[0].max_retry == 0

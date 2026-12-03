@@ -14,6 +14,7 @@ from typing import Any
 
 import httpx
 from azure.core.exceptions import ClientAuthenticationError
+from kiota_http.middleware.options import RetryHandlerOption
 from msgraph.generated.models.body_type import BodyType
 from msgraph.generated.models.chat_message import ChatMessage
 from msgraph.generated.models.item_body import ItemBody
@@ -240,10 +241,12 @@ async def channel_send(
     """Post a draft made by ``channel draft``: a new post, or a reply in its thread.
 
     The draft is claimed before the post, so a second send of it (concurrent, or retried after
-    an outcome nobody saw) is refused until the claim lapses. The claim is released only when
-    Graph answered with a clear refusal (a 4xx), because then nothing was posted and a retry is
-    safe. A timeout, a cancellation, a 5xx or any failure after the request left keeps the
-    claim: the message may exist, and posting it again would repeat it in the channel.
+    an outcome nobody saw) is refused until the claim lapses. The post is made without the
+    Graph client's automatic retry, so it is exactly one attempt and its result is unambiguous.
+    The claim is released when that attempt provably posted nothing: Graph refused it with a 4xx,
+    or it failed before leaving (a sign-in error, a failed connect). A timeout, a cancellation,
+    a 5xx or any other failure keeps the claim: the message may exist, and posting it again
+    would repeat it in the channel.
     """
     cfg = config or load_config()
     draft = _require_channel_draft(cfg, draft_id)
@@ -265,7 +268,8 @@ async def channel_send(
         # middleware can wait on Retry-After) well inside the claim, so the claim cannot lapse
         # while this post is still in flight; an overrun is an unknown outcome (claim kept).
         created = await asyncio.wait_for(
-            target.post(ChatMessage(body=body)), timeout=_POST_BUDGET_SECONDS
+            target.post(ChatMessage(body=body), request_configuration=_single_attempt()),
+            timeout=_POST_BUDGET_SECONDS,
         )
     except ODataError as err:
         status = getattr(err, "response_status_code", None)
@@ -286,6 +290,18 @@ async def channel_send(
         "reply_to": reply_to,
         "team": team,
     }
+
+
+def _single_attempt() -> Any:
+    """Request options that turn off the Graph client's automatic retry for one POST.
+
+    The retry middleware re-sends a POST on 429, 503 and 504, and after a 504 the first attempt
+    may already have created the message; with one attempt, a refusal or a connect failure
+    really means nothing was posted.
+    """
+    config = request_config()
+    config.options = [RetryHandlerOption(max_retries=0, should_retry=False)]
+    return config
 
 
 def _failed_before_send(err: BaseException) -> bool:
