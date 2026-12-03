@@ -479,51 +479,76 @@ def sanitize_chat_html(markup: str) -> str:
     return parser.result()
 
 
+_CHAT_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+
+
 def fence_indented_code(markdown: str) -> str:
     """Turn indented code blocks into fenced ones, which the Markdown renderer keeps as code.
 
     The renderer strips every paragraph line, so an indented block would lose its indentation.
-    Only a block that follows a blank line (or starts the text) counts, as in Markdown. Lines
-    inside an existing fence are left alone, and an indented line that continues a list item
-    stays prose.
+    As in Markdown, a block starts after a blank line (or at the start), may contain blank
+    lines, and ends at the first non-indented line. Existing fences (``` or ~~~, indented by
+    at most three spaces) are copied through untouched, and an indented line that continues a
+    list item stays prose.
     """
     out: list[str] = []
     block: list[str] = []
+    blanks: list[str] = []
     prev_blank = True
-    in_fence = False
+    fence = ""
     in_list = False
 
-    def flush(next_blank: bool) -> None:
+    def flush() -> None:
         nonlocal block
         if block:
-            out.extend(["```", *block, "```"])
-            if next_blank:
-                out.append("")
+            if any(row.strip().startswith("```") for row in block):
+                # The renderer only knows plain ``` fences, so a block holding one cannot be
+                # wrapped; keep it as the author wrote it rather than close the fence early.
+                out.extend(f"    {row}" for row in block)
+            else:
+                out.extend(["```", *block, "```"])
             block = []
 
     for line in markdown.splitlines():
-        if line.strip().startswith("```"):
-            flush(False)
-            in_fence = not in_fence
+        marker = _CHAT_FENCE_RE.match(line)
+        if fence:
+            out.append(line)
+            if marker and marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence):
+                fence = ""
+            continue
+        if marker:
+            flush()
+            out.extend(blanks)
+            blanks = []
+            fence = marker.group(1)
             out.append(line)
             prev_blank = False
             continue
-        if in_fence:
-            out.append(line)
+        if not line.strip():
+            if block:
+                blanks.append("")
+            else:
+                out.append(line)
+            prev_blank = True
             continue
         indented = bool(_CHAT_INDENTED_RE.match(line)) and not in_list
         if indented and (prev_blank or block):
+            block.extend(blanks)  # a blank line inside the block belongs to it
+            blanks = []
             block.append(line[4:] if line.startswith("    ") else line[1:])
             prev_blank = False
             continue
-        flush(bool(line.strip()))
+        flush()
+        out.extend(blanks)
+        blanks = []
         out.append(line)
-        prev_blank = not line.strip()
+        prev_blank = False
         if _CHAT_LIST_MARKER_RE.match(line):
             in_list = True
-        elif line.strip() and not line.startswith((" ", "\t")):
+        elif not line.startswith((" ", "\t")):
             in_list = False
-    flush(False)
+    flush()
+    out.extend(blanks)
     return "\n".join(out)
 
 

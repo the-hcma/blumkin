@@ -353,3 +353,17 @@ def test_an_indented_list_continuation_stays_prose() -> None:
 
 def test_an_indented_block_after_a_paragraph_is_fenced() -> None:
     assert fence_indented_code("Run:\n\n    make\n\ndone") == "Run:\n\n```\nmake\n```\n\ndone"
+
+
+def test_blank_lines_inside_an_indented_block_keep_it_one_block() -> None:
+    assert fence_indented_code("    a\n\n    b") == "```\na\n\nb\n```"
+
+
+def test_a_tilde_fence_is_left_alone() -> None:
+    text = "~~~\nx\n\n    y\n~~~"
+    assert fence_indented_code(text) == text
+
+
+def test_an_indented_block_holding_a_fence_line_is_left_as_written() -> None:
+    text = "Run:\n\n    ```bash\n    ls\n\nafter"
+    assert fence_indented_code(text) == "Run:\n\n    ```bash\n    ls\n\nafter"
