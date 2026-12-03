@@ -298,3 +298,40 @@ def test_google_chat_refuses_a_formatted_body(tmp_path: Path) -> None:
                 with_name="Sam", text="hi", body_type="markdown", config=_cfg(tmp_path)
             )
         )
+
+
+def test_markdown_keeps_an_indented_block_as_code(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _one_chat(monkeypatch)
+    payload = asyncio.run(
+        chat_draft(
+            with_name="Sam",
+            text="Run this:\n\n    if True:\n        print(1)\n\ndone",
+            body_type="markdown",
+            config=_cfg(tmp_path),
+        )
+    )
+    assert "<pre><code>if True:\n    print(1)</code></pre>" in payload["draft"]["text"]
+
+
+def test_markdown_tables_keep_their_cells() -> None:
+    from blumkin.skills.chat import _compose_chat_body
+
+    cfg = cast(Any, SimpleNamespace(message_policy=MessagePolicyConfig()))
+    body, _ = _compose_chat_body(
+        "| Name | Count |\n| --- | --- |\n| Sam | 2 |", "markdown", config=cfg
+    )
+    assert "<td>Sam</td><td>2</td>" in body and "<th>Name</th>" in body
+
+
+@pytest.mark.parametrize(
+    "markup", ["<p></p>", "<p><script>x</script></p>", "<p>&nbsp;</p>", "<b> </b>"]
+)
+def test_html_with_no_visible_text_is_refused(markup: str, tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="no content once formatted"):
+        asyncio.run(
+            chat_edit_draft(
+                chat_id="c", message_id="m", text=markup, body_type="html", config=_cfg(tmp_path)
+            )
+        )

@@ -8682,7 +8682,8 @@ def chat_delete_cmd(
     default="text",
     show_default=True,
     help=(
-        "How --text is authored: text is sent as typed; markdown is rendered to HTML; "
+        "Microsoft (Teams) only; Google Chat accepts text only. How --text is authored: "
+        "text is sent as typed; markdown is rendered to HTML; "
         "html is reduced to what Teams supports. A structured text body is refused."
     ),
 )
@@ -8748,7 +8749,8 @@ def chat_edit_cmd(
     default="text",
     show_default=True,
     help=(
-        "How --text is authored: text is sent as typed; markdown is rendered to HTML; "
+        "Microsoft (Teams) only; Google Chat accepts text only. How --text is authored: "
+        "text is sent as typed; markdown is rendered to HTML; "
         "html is reduced to what Teams supports. A structured text body is refused."
     ),
 )

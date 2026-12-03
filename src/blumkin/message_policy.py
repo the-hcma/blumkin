@@ -395,7 +395,8 @@ CHAT_BODY_TYPES = ("text", "markdown", "html")
 _CHAT_ALLOWED_TAGS = frozenset(
     {
         "a", "b", "blockquote", "br", "code", "em", "h1", "h2", "h3", "h4", "h5", "h6", "i",
-        "li", "ol", "p", "pre", "s", "strong", "u", "ul",
+        "li", "ol", "p", "pre", "s", "strong", "table", "tbody", "td", "th", "thead", "tr",
+        "u", "ul",
     }
 )  # fmt: skip
 _CHAT_VOID_TAGS = frozenset({"br"})
@@ -476,6 +477,37 @@ def sanitize_chat_html(markup: str) -> str:
     parser.feed(markup)
     parser.close()
     return parser.result()
+
+
+def fence_indented_code(markdown: str) -> str:
+    """Turn indented code blocks into fenced ones, which the Markdown renderer keeps as code.
+
+    The renderer strips every paragraph line, so an indented block would lose its indentation.
+    Only a block that follows a blank line (or starts the text) counts, as in Markdown.
+    """
+    out: list[str] = []
+    block: list[str] = []
+    prev_blank = True
+    for line in markdown.splitlines():
+        indented = bool(_CHAT_INDENTED_RE.match(line)) and (prev_blank or block)
+        if indented:
+            block.append(line[4:] if line.startswith("    ") else line[1:])
+            prev_blank = False
+            continue
+        if block:
+            out += ["```", *block, "```", ""] if line.strip() else ["```", *block, "```"]
+            block = []
+        out.append(line)
+        prev_blank = not line.strip()
+    if block:
+        out += ["```", *block, "```"]
+    return "\n".join(out)
+
+
+def chat_html_has_visible_text(markup: str) -> bool:
+    """True when sanitized chat HTML still shows something (not only empty tags or spaces)."""
+    text = html.unescape(re.sub(r"<[^>]+>", "", markup)).replace("\xa0", " ")
+    return bool(text.strip())
 
 
 def validate_structured_chat_has_formatting(

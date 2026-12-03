@@ -838,7 +838,8 @@ SKILLS: list[SkillSpec] = [
                 "type": "enum",
                 "values": ["text", "markdown", "html"],
                 "note": (
-                    "how --text is authored; default text (sent as typed); markdown is "
+                    "Microsoft (Teams) only; Google Chat accepts text only. How --text is "
+                    "authored; default text (sent as typed); markdown is "
                     "rendered to HTML and html is reduced to what Teams supports; a "
                     "structured text body is refused (require_formatting_for_structured_chat)"
                 ),
@@ -887,7 +888,8 @@ SKILLS: list[SkillSpec] = [
                 "type": "enum",
                 "values": ["text", "markdown", "html"],
                 "note": (
-                    "how --text is authored; default text (sent as typed); markdown is "
+                    "Microsoft (Teams) only; Google Chat accepts text only. How --text is "
+                    "authored; default text (sent as typed); markdown is "
                     "rendered to HTML and html is reduced to what Teams supports; a "
                     "structured text body is refused (require_formatting_for_structured_chat)"
                 ),

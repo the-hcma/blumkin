@@ -42,6 +42,8 @@ from blumkin.config import BlumkinConfig, load_config
 from blumkin.graph import create_graph_client, request_config
 from blumkin.message_policy import (
     CHAT_BODY_TYPES,
+    chat_html_has_visible_text,
+    fence_indented_code,
     sanitize_chat_html,
     validate_outbound_text,
     validate_structured_chat_has_formatting,
@@ -258,11 +260,15 @@ def _compose_chat_body(
     content = authored
     if kind == "markdown":
         content = sanitize_chat_html(
-            _render_html(_parse_doc_body(authored, body_format="markdown", hard_breaks=True))
+            _render_html(
+                _parse_doc_body(
+                    fence_indented_code(authored), body_format="markdown", hard_breaks=True
+                )
+            )
         )
     elif kind == "html":
         content = sanitize_chat_html(authored)
-    if not content:
+    if not chat_html_has_visible_text(content) if kind != "text" else not content:
         raise ValueError("--text has no content once formatted")
     validate_outbound_text(content, config=config, field_name="chat text")
     return content, kind
