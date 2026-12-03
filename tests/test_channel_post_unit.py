@@ -1,0 +1,315 @@
+"""Teams channel posts: ``channel draft`` and ``channel send`` (issue #856)."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from msgraph.generated.models.body_type import BodyType
+from msgraph.generated.models.o_data_errors.main_error import MainError
+from msgraph.generated.models.o_data_errors.o_data_error import ODataError
+
+from blumkin.compose_state import composed_content
+from blumkin.config import BlumkinConfig, load_config
+from blumkin.providers.kind import ProviderKind
+from blumkin.skills.channel import (
+    channel_draft,
+    channel_send,
+    format_channel_draft_human,
+    format_channel_send_human,
+)
+from blumkin.skills.dispatch import run_skill
+from blumkin.skills.errors import (
+    ChannelAccessError,
+    ChatDraftNotFoundError,
+    ScopeAddonDisabledError,
+)
+
+_TEAM = SimpleNamespace(id="t1", display_name="Platform")
+
+
+def _channel(cid: str, name: str, kind: str = "standard") -> SimpleNamespace:
+    return SimpleNamespace(
+        id=cid, display_name=name, description=None, membership_type=SimpleNamespace(value=kind)
+    )
+
+
+def _odata(status: int, message: str) -> ODataError:
+    return ODataError(response_status_code=status, error=MainError(message=message))
+
+
+def _created(mid: str = "m9", text: str = "hello") -> SimpleNamespace:
+    return SimpleNamespace(
+        id=mid,
+        message_type=None,
+        body=SimpleNamespace(content=text, content_type=SimpleNamespace(value="text")),
+        created_date_time="2026-12-03T22:00:00Z",
+        from_=SimpleNamespace(user=SimpleNamespace(display_name="Me", id="u1")),
+    )
+
+
+@pytest.fixture
+def cfg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> BlumkinConfig:
+    monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "config.toml").write_text(
+        '[profiles.default]\nclient_id = "abc"\nchannel_write_scopes = true\n'
+    )
+    return load_config()
+
+
+def _client(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    channels: list[Any] | None = None,
+    root: Any = None,
+    root_error: Exception | None = None,
+    post_error: Exception | None = None,
+) -> MagicMock:
+    client = MagicMock()
+    client.me.joined_teams.get = AsyncMock(return_value=SimpleNamespace(value=[_TEAM]))
+    team = client.teams.by_team_id.return_value
+    team.channels.get = AsyncMock(
+        return_value=SimpleNamespace(
+            value=channels if channels is not None else [_channel("c1", "General")]
+        )
+    )
+    team.incoming_channels.get = AsyncMock(return_value=SimpleNamespace(value=[]))
+    chan = team.channels.by_channel_id.return_value
+    message = chan.messages.by_chat_message_id.return_value
+    if root_error is not None:
+        message.get = AsyncMock(side_effect=root_error)
+    else:
+        message.get = AsyncMock(return_value=root or SimpleNamespace(id="r1", reply_to_id=None))
+    post = AsyncMock(side_effect=post_error) if post_error else AsyncMock(return_value=_created())
+    chan.messages.post = post
+    message.replies.post = (
+        AsyncMock(side_effect=post_error) if post_error else AsyncMock(return_value=_created("m10"))
+    )
+    monkeypatch.setattr("blumkin.skills.channel.create_graph_client", lambda _cfg: client)
+    return client
+
+
+def _draft(cfg: BlumkinConfig, **kwargs: Any) -> dict[str, Any]:
+    args: dict[str, Any] = {"team": "Platform", "channel": "General", "text": "Deploy is done"}
+    args.update(kwargs)
+    return asyncio.run(channel_draft(config=cfg, **args))
+
+
+def test_drafting_sends_nothing_and_shows_the_audience(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _client(monkeypatch)
+    payload = _draft(cfg)
+    chan = client.teams.by_team_id.return_value.channels.by_channel_id.return_value
+    chan.messages.post.assert_not_called()
+    assert payload["audience"]["team"] == "Platform"
+    assert payload["audience"]["channel"] == "General"
+    assert payload["audience"]["readers"] == "every member of the team"
+    assert payload["audience"]["member_count"] is None
+    assert payload["draft"]["id"].startswith("channel-send-")
+    text = "\n".join(format_channel_draft_human(payload))
+    assert "nothing sent" in text and "will be read by: every member of the team" in text
+
+
+@pytest.mark.parametrize(
+    ("kind", "readers"),
+    [
+        ("private", "only the members of this private channel"),
+        ("shared", "everyone in this shared channel, including people outside the team"),
+    ],
+)
+def test_the_audience_names_who_reads_a_private_or_shared_channel(
+    kind: str, readers: str, cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _client(monkeypatch, channels=[_channel("c1", "General", kind)])
+    assert _draft(cfg)["audience"]["readers"] == readers
+
+
+def test_a_draft_stores_the_resolved_team_channel_and_text(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _client(monkeypatch)
+    payload = _draft(cfg)
+    stored = composed_content(cfg, payload["draft"]["id"])
+    assert isinstance(stored, dict)
+    assert stored["kind"] == "channel-send"
+    assert stored["team"]["id"] == "t1" and stored["channel"]["id"] == "c1"
+    assert stored["text"] == "Deploy is done" and stored["reply_to"] is None
+
+
+def test_send_posts_a_new_post_and_returns_its_id(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _client(monkeypatch)
+    draft_id = _draft(cfg)["draft"]["id"]
+    sent = asyncio.run(channel_send(draft_id=draft_id, config=cfg))
+    chan = client.teams.by_team_id.return_value.channels.by_channel_id.return_value
+    chan.messages.post.assert_awaited_once()
+    body = chan.messages.post.await_args.args[0].body
+    assert body.content == "Deploy is done" and body.content_type == BodyType.Text
+    assert sent["message"]["id"] == "m9" and sent["reply_to"] is None
+    assert "Posted to Platform / General" in "\n".join(format_channel_send_human(sent))
+
+
+def test_a_reply_goes_to_the_thread_endpoint(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _client(monkeypatch)
+    draft_id = _draft(cfg, reply_to="r1")["draft"]["id"]
+    sent = asyncio.run(channel_send(draft_id=draft_id, config=cfg))
+    chan = client.teams.by_team_id.return_value.channels.by_channel_id.return_value
+    chan.messages.post.assert_not_called()
+    chan.messages.by_chat_message_id.return_value.replies.post.assert_awaited_once()
+    assert sent["message"]["id"] == "m10" and sent["reply_to"] == "r1"
+    assert "Replied in Platform / General" in "\n".join(format_channel_send_human(sent))
+
+
+def test_replying_to_a_reply_is_refused_with_the_thread_root(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _client(monkeypatch, root=SimpleNamespace(id="r2", reply_to_id="r1"))
+    with pytest.raises(ValueError, match="itself a reply.*pass that id"):
+        _draft(cfg, reply_to="r2")
+
+
+def test_replying_to_a_missing_post_is_not_found(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _client(monkeypatch, root_error=_odata(404, "Not found"))
+    with pytest.raises(LookupError, match="no message 'zz'"):
+        _draft(cfg, reply_to="zz")
+
+
+def test_a_blank_reply_to_is_refused(cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch) -> None:
+    _client(monkeypatch)
+    with pytest.raises(ValueError, match="--reply-to must be a message id"):
+        _draft(cfg, reply_to="  ")
+
+
+def test_an_ambiguous_channel_fails_closed_at_draft_time(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.skills.errors import ChannelSelectorError
+
+    _client(monkeypatch, channels=[_channel("c1", "Ops East"), _channel("c2", "Ops West")])
+    with pytest.raises(ChannelSelectorError, match="ambiguous channel"):
+        _draft(cfg, channel="ops")
+
+
+def test_the_outbound_policy_refuses_an_em_dash_before_anything_is_stored(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _client(monkeypatch)
+    with pytest.raises(ValueError, match="em dash|dash"):
+        _draft(cfg, text="done — shipped")
+    client.teams.by_team_id.assert_not_called()
+
+
+def test_markdown_is_sent_as_html(cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _client(monkeypatch)
+    draft_id = _draft(cfg, text="**shipped** today", body_type="markdown")["draft"]["id"]
+    asyncio.run(channel_send(draft_id=draft_id, config=cfg))
+    chan = client.teams.by_team_id.return_value.channels.by_channel_id.return_value
+    body = chan.messages.post.await_args.args[0].body
+    assert body.content_type == BodyType.Html and "<strong>shipped</strong>" in body.content
+
+
+def test_an_unknown_draft_id_is_refused(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _client(monkeypatch)
+    with pytest.raises(ChatDraftNotFoundError, match="run `channel draft` again"):
+        asyncio.run(channel_send(draft_id="channel-send-nope", config=cfg))
+
+
+def test_a_chat_draft_id_cannot_be_posted_to_a_channel(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.compose_state import record_composed
+
+    _client(monkeypatch)
+    record_composed(cfg, "chat-send-1", content={"kind": "send", "text": "hi", "chat_id": "c"})
+    with pytest.raises(ChatDraftNotFoundError):
+        asyncio.run(channel_send(draft_id="chat-send-1", config=cfg))
+
+
+def test_a_403_on_a_private_channel_post_says_you_are_not_a_member(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _client(
+        monkeypatch,
+        channels=[_channel("c1", "General", "private")],
+        post_error=_odata(403, "Forbidden"),
+    )
+    draft_id = _draft(cfg)["draft"]["id"]
+    with pytest.raises(ChannelAccessError, match="not a member"):
+        asyncio.run(channel_send(draft_id=draft_id, config=cfg))
+
+
+def test_a_missing_scope_on_post_names_the_toggle(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _client(monkeypatch, post_error=_odata(403, "Missing scope permissions on the request"))
+    draft_id = _draft(cfg)["draft"]["id"]
+    with pytest.raises(ScopeAddonDisabledError):
+        asyncio.run(channel_send(draft_id=draft_id, config=cfg))
+
+
+def _toggle_off_config(*, read: bool) -> Any:
+    return cast(
+        Any,
+        SimpleNamespace(
+            provider=ProviderKind.MICROSOFT,
+            account_type="organizational",
+            channel_scopes=read,
+            channel_write_scopes=False,
+            wo1162425_scopes=False,
+            docs_scopes=False,
+        ),
+    )
+
+
+@pytest.mark.parametrize("skill", ["channel.draft", "channel.send"])
+@pytest.mark.parametrize("read", [False, True])
+def test_with_the_write_toggle_off_the_post_skills_refuse_before_any_graph_call(
+    skill: str, read: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    forbidden = MagicMock(side_effect=AssertionError("no Graph call with the toggle off"))
+    monkeypatch.setattr("blumkin.skills.channel.create_graph_client", forbidden)
+    args = (
+        {"team": "P", "channel": "G", "text": "x"}
+        if skill == "channel.draft"
+        else {
+            "draft_id": "d",
+            "yes": True,
+        }
+    )
+    with pytest.raises(ScopeAddonDisabledError, match="channel_write_scopes|post scope"):
+        asyncio.run(run_skill(skill, args, config=_toggle_off_config(read=read)))
+
+
+def test_send_without_yes_is_refused_before_any_graph_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from blumkin.skills.errors import ConsentRequiredError
+
+    forbidden = MagicMock(side_effect=AssertionError("no Graph call without consent"))
+    monkeypatch.setattr("blumkin.skills.channel.create_graph_client", forbidden)
+    config = _toggle_off_config(read=True)
+    config.channel_write_scopes = True
+    with pytest.raises(ConsentRequiredError):
+        asyncio.run(run_skill("channel.send", {"draft_id": "d"}, config=config))
+
+
+def test_the_post_skills_are_refused_on_a_google_profile() -> None:
+    from blumkin.providers.google_provider import GoogleWorkspaceProvider
+
+    provider = GoogleWorkspaceProvider.__new__(GoogleWorkspaceProvider)
+    with pytest.raises(ValueError, match="Microsoft Teams only"):
+        asyncio.run(provider.channel_draft(team="t", channel="c", text="x"))
+    with pytest.raises(ValueError, match="Microsoft Teams only"):
+        asyncio.run(provider.channel_send(draft_id="d"))

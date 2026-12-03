@@ -8,20 +8,31 @@ the same field names as ``chat last`` (``body_text``, ``body_html``, ``from_name
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
+from msgraph.generated.models.body_type import BodyType
+from msgraph.generated.models.chat_message import ChatMessage
+from msgraph.generated.models.item_body import ItemBody
 from msgraph.generated.models.o_data_errors.o_data_error import ODataError
 from msgraph.generated.teams.item.channels.item.messages.messages_request_builder import (
     MessagesRequestBuilder,
 )
 
+from blumkin.compose_state import composed_content, record_composed
 from blumkin.config import BlumkinConfig, load_config
 from blumkin.graph import create_graph_client, request_config
+from blumkin.message_policy import sanitize_chat_html, validate_outbound_text
 from blumkin.output import sanitize_terminal
-from blumkin.skills.chat import _is_ordinary_message, _message_to_dict
+from blumkin.skills.chat import (
+    _compose_chat_body,
+    _is_ordinary_message,
+    _message_to_dict,
+)
 from blumkin.skills.errors import (
     ChannelAccessError,
     ChannelSelectorError,
+    ChatDraftNotFoundError,
     ScopeAddonDisabledError,
 )
 
@@ -141,6 +152,148 @@ async def channel_last(
         "items": items,
         "team": resolved_team,
     }
+
+
+_AUDIENCE = {
+    "private": "only the members of this private channel",
+    "shared": "everyone in this shared channel, including people outside the team",
+    "standard": "every member of the team",
+}
+
+
+async def channel_draft(
+    *,
+    team: str,
+    channel: str,
+    text: str,
+    reply_to: str | None = None,
+    body_type: str | None = None,
+    config: BlumkinConfig | None = None,
+) -> dict[str, Any]:
+    """Compose a channel post, or a reply in a thread, locally. Nothing is sent (issue #856).
+
+    Teams holds no server-side draft, so the resolved team and channel and the composed body
+    are stashed in blumkin's own per-profile compose state under a fresh ``draft_id``;
+    ``channel send --draft-id ... --yes`` reads them back. The audience is part of the
+    result so the author sees who will read it before confirming. A reply is checked against
+    Graph now: the message must exist in this channel and be a thread root, because Teams
+    cannot reply to a reply.
+    """
+    cfg = config or load_config()
+    body_text, kind = _compose_chat_body(text, body_type, config=cfg)
+    client = create_graph_client(cfg)
+    resolved_team = await _resolve_team(client, team)
+    resolved_channel = await _resolve_channel(client, resolved_team, channel)
+    root_id = (reply_to or "").strip() or None
+    if reply_to is not None and root_id is None:
+        raise ValueError("--reply-to must be a message id")
+    if root_id is not None:
+        await _require_thread_root(client, resolved_team, resolved_channel, root_id)
+    draft_id = f"channel-send-{uuid.uuid4().hex}"
+    record_composed(
+        cfg,
+        draft_id,
+        content={
+            "body_type": kind,
+            "channel": resolved_channel,
+            "kind": "channel-send",
+            "reply_to": root_id,
+            "team": resolved_team,
+            "text": body_text,
+        },
+    )
+    kind_of = str(resolved_channel.get("type") or "standard")
+    return {
+        "audience": {
+            "channel": resolved_channel["name"],
+            "channel_type": kind_of,
+            "member_count": None,  # needs ChannelMember.Read.All, which blumkin does not request
+            "readers": _AUDIENCE.get(kind_of, _AUDIENCE["standard"]),
+            "team": resolved_team["name"],
+        },
+        "channel": resolved_channel,
+        "draft": {
+            "body_type": kind,
+            "id": draft_id,
+            "reply_to": root_id,
+            "text": body_text,
+        },
+        "team": resolved_team,
+    }
+
+
+async def channel_send(
+    *,
+    draft_id: str,
+    config: BlumkinConfig | None = None,
+) -> dict[str, Any]:
+    """Post a draft made by ``channel draft``: a new post, or a reply in its thread."""
+    cfg = config or load_config()
+    draft = _require_channel_draft(cfg, draft_id)
+    kind = str(draft.get("body_type") or "text")
+    content = str(draft["text"])
+    if kind != "text":
+        content = sanitize_chat_html(content)
+    validate_outbound_text(content, config=cfg, field_name="chat text")
+    body = ItemBody(
+        content=content, content_type=BodyType.Html if kind != "text" else BodyType.Text
+    )
+    team, channel = draft["team"], draft["channel"]
+    client = create_graph_client(cfg)
+    builder = client.teams.by_team_id(team["id"]).channels.by_channel_id(channel["id"])
+    reply_to = draft.get("reply_to")
+    try:
+        if reply_to:
+            created = await builder.messages.by_chat_message_id(str(reply_to)).replies.post(
+                ChatMessage(body=body)
+            )
+        else:
+            created = await builder.messages.post(ChatMessage(body=body))
+    except ODataError as err:
+        raise _translate(
+            err, what=f"posting to channel {channel['name']!r}", channel=channel
+        ) from err
+    if created is None:
+        raise RuntimeError("channel message create returned empty response")
+    return {
+        "channel": channel,
+        "message": _message_to_dict(created),
+        "reply_to": reply_to,
+        "team": team,
+    }
+
+
+def _require_channel_draft(config: BlumkinConfig, draft_id: str) -> dict[str, Any]:
+    content = composed_content(config, draft_id)
+    if not isinstance(content, dict) or content.get("kind") != "channel-send":
+        raise ChatDraftNotFoundError(
+            f"no composed channel draft found for --draft-id {draft_id!r}; it may have "
+            "already been sent, expired, or never existed - run `channel draft` again"
+        )
+    return content
+
+
+async def _require_thread_root(
+    client: Any, team: dict[str, Any], channel: dict[str, Any], message_id: str
+) -> None:
+    """The message to reply to must exist in this channel and not itself be a reply."""
+    builder = client.teams.by_team_id(team["id"]).channels.by_channel_id(channel["id"])
+    try:
+        message = await builder.messages.by_chat_message_id(message_id).get()
+    except ODataError as err:
+        if getattr(err, "response_status_code", None) == 404:
+            raise LookupError(
+                f"no message {message_id!r} in channel {channel['name']!r}; pass the id of a "
+                "post from `channel last --json`"
+            ) from err
+        raise _translate(err, what=f"message {message_id!r}", channel=channel) from err
+    if message is None:
+        raise LookupError(f"no message {message_id!r} in channel {channel['name']!r}")
+    if getattr(message, "reply_to_id", None):
+        raise ValueError(
+            f"message {message_id!r} is itself a reply; Teams replies attach to the post "
+            f"that starts the thread ({message.reply_to_id}), so pass that id"
+        )
 
 
 async def _replies(builder: Any, message_id: str) -> tuple[list[dict[str, Any]], bool]:
@@ -324,6 +477,37 @@ def _translate(err: ODataError, *, what: str, channel: dict[str, Any] | None = N
             "consented to the channel scopes"
         )
     return err
+
+
+def format_channel_draft_human(payload: dict[str, Any]) -> list[str]:
+    draft = payload.get("draft") or {}
+    audience = payload.get("audience") or {}
+    what = "Reply draft" if draft.get("reply_to") else "Channel post draft"
+    team = sanitize_terminal(str(audience.get("team") or ""))
+    channel = sanitize_terminal(str(audience.get("channel") or ""))
+    lines = [
+        f"{what} composed: {draft.get('id')!r} (nothing sent)",
+        f"  to: {team} / {channel} [{audience.get('channel_type')}]",
+        f"  will be read by: {audience.get('readers')}",
+        f"  text: {sanitize_terminal(str(draft.get('text') or ''))}",
+    ]
+    if draft.get("reply_to"):
+        lines.insert(2, f"  in the thread of message {draft.get('reply_to')}")
+    if draft.get("body_type", "text") != "text":
+        lines.append(f"  body type: {draft.get('body_type')} (sent as HTML)")
+    return lines
+
+
+def format_channel_send_human(payload: dict[str, Any]) -> list[str]:
+    msg = payload.get("message") or {}
+    team = sanitize_terminal(str((payload.get("team") or {}).get("name") or ""))
+    channel = sanitize_terminal(str((payload.get("channel") or {}).get("name") or ""))
+    what = "Replied in" if payload.get("reply_to") else "Posted to"
+    return [
+        f"{what} {team} / {channel}",
+        f"  id={msg.get('id')}",
+        f"  text: {sanitize_terminal(str(msg.get('body_text') or ''))}",
+    ]
 
 
 def format_team_list_human(payload: dict[str, Any]) -> list[str]:

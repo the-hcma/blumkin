@@ -301,8 +301,10 @@ from blumkin.skills.calendar_writes import (
     format_update_human,
 )
 from blumkin.skills.channel import (
+    format_channel_draft_human,
     format_channel_last_human,
     format_channel_list_human,
+    format_channel_send_human,
     format_team_list_human,
 )
 from blumkin.skills.chat import (
@@ -8555,10 +8557,11 @@ def calendar_update_cmd(
 
 @main.group(epilog=help_text.CHANNEL_EPILOG)
 def channel() -> None:
-    """Read Teams channel posts (read-only; Microsoft only).
+    """Read Teams channel posts, and compose and post to them (Microsoft only).
 
-    Needs `channel_scopes = true` (the Teams channel read scopes; ChannelMessage.Read.All
-    needs tenant admin consent). With it off, both commands refuse before any Graph call.
+    Reading (`list`, `last`) needs `channel_scopes = true` (ChannelMessage.Read.All needs
+    tenant admin consent). Posting (`draft`, then `send --yes`) needs
+    `channel_write_scopes = true`. With a toggle off, the commands refuse before any Graph call.
     """
 
 
@@ -8591,6 +8594,78 @@ def team() -> None:
 def team_list_cmd(ctx: click.Context, as_json_flag: bool) -> None:
     """List the teams you have joined, with archived state."""
     _dispatch(ctx, "team.list", {}, human=format_team_list_human, as_json_flag=as_json_flag)
+
+
+@channel.command("draft", epilog=help_text.CHANNEL_DRAFT_EPILOG)
+@click.option("--team", required=True, help="Name or id of a team you belong to.")
+@click.option("--channel", "channel_name", required=True, help="Channel name or id.")
+@click.option("--text", required=True, help="Post body; use ASCII hyphens, not em dashes.")
+@click.option(
+    "--reply-to",
+    "reply_to",
+    default=None,
+    help="Id of the post that starts a thread, to reply in it (from `channel last --json`).",
+)
+@click.option(
+    "--body-type",
+    "body_type",
+    type=click.Choice(["text", "markdown", "html"]),
+    default="text",
+    show_default=True,
+    help=(
+        "How --text is authored: text is sent as typed; markdown is rendered to HTML; "
+        "html is reduced to what Teams supports. A structured text body is refused."
+    ),
+)
+@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
+@click.pass_context
+def channel_draft_cmd(
+    ctx: click.Context,
+    team: str,
+    channel_name: str,
+    text: str,
+    reply_to: str | None,
+    body_type: str,
+    as_json_flag: bool,
+) -> None:
+    """Compose a channel post or thread reply locally. Does not post.
+
+    Post it with `channel send --draft-id ... --yes`. No one sees anything from this step.
+    Needs `channel_write_scopes = true`. The output shows who will read the post.
+    """
+    _dispatch(
+        ctx,
+        "channel.draft",
+        {
+            "team": team,
+            "channel": channel_name,
+            "text": text,
+            "reply_to": reply_to,
+            "body_type": body_type,
+        },
+        human=format_channel_draft_human,
+        as_json_flag=as_json_flag,
+    )
+
+
+@channel.command("send", epilog=help_text.CHANNEL_SEND_EPILOG)
+@click.option("--draft-id", required=True, help="Draft id from `channel draft`.")
+@click.option("--yes", is_flag=True, help="Confirm posting (required).")
+@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
+@click.pass_context
+def channel_send_cmd(ctx: click.Context, draft_id: str, yes: bool, as_json_flag: bool) -> None:
+    """Post a draft made by `channel draft`. Requires --yes.
+
+    This is visible to everyone in the channel. Needs `channel_write_scopes = true`
+    (ChannelMessage.Send).
+    """
+    _dispatch(
+        ctx,
+        "channel.send",
+        {"draft_id": draft_id, "yes": yes},
+        human=format_channel_send_human,
+        as_json_flag=as_json_flag,
+    )
 
 
 @channel.command("last", epilog=help_text.CHANNEL_LAST_EPILOG)

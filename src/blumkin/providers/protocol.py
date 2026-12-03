@@ -192,7 +192,19 @@ class WorkspaceProvider(Protocol):
         self, *, team: str, channel: str, n: int = 5, replies: bool = False
     ) -> dict[str, Any]: ...
 
+    async def channel_draft(
+        self,
+        *,
+        team: str,
+        channel: str,
+        text: str,
+        reply_to: str | None = None,
+        body_type: str | None = None,
+    ) -> dict[str, Any]: ...
+
     async def channel_list(self, *, team: str) -> dict[str, Any]: ...
+
+    async def channel_send(self, *, draft_id: str) -> dict[str, Any]: ...
 
     async def team_list(self) -> dict[str, Any]: ...
 

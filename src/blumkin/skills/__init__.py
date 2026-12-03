@@ -36,6 +36,10 @@ DOCS_SKILLS: frozenset[str] = frozenset({"docs.create", "docs.update"})
 # read scopes. Google has no Teams channels, so the provider refuses them there.
 CHANNEL_SKILLS: frozenset[str] = frozenset({"channel.last", "channel.list", "team.list"})
 
+# Skills that need the Microsoft `channel_write_scopes` opt-in (issue #856): composing and
+# posting to a channel. Off by default, separate from the read toggle.
+CHANNEL_WRITE_SKILLS: frozenset[str] = frozenset({"channel.draft", "channel.send"})
+
 # Skills gated on `wo1162425_scopes` (Microsoft add-on grant). `mail.auto-reply` is
 # gated only when it is actually changing a setting - handled in the dispatch layer.
 WO1162425_SKILLS: frozenset[str] = frozenset(
@@ -57,8 +61,10 @@ WO1162425_SKILLS: frozenset[str] = frozenset(
 # in the dispatch layer instead of hitting a Graph 400/403.
 PERSONAL_ACCOUNT_UNSUPPORTED_SKILLS: frozenset[str] = frozenset(
     {
+        "channel.draft",
         "channel.last",
         "channel.list",
+        "channel.send",
         "chat.attachments",
         "chat.attachments.download",
         "chat.delete",
@@ -713,6 +719,44 @@ SKILLS: list[SkillSpec] = [
         args=[],
     ),
     SkillSpec(
+        id="channel.draft",
+        cli=["blumkin", "channel", "draft"],
+        summary=(
+            "Compose a Teams channel post, or a reply in a thread, locally without posting it "
+            "(requires channel_write_scopes; Microsoft only); shows who will read it"
+        ),
+        mutates=True,
+        notifies_others=False,
+        scopes=["Channel.ReadBasic.All", "ChannelMessage.Read.All", "Team.ReadBasic.All"],
+        args=[
+            {
+                "name": "--body-type",
+                "required": False,
+                "type": "enum",
+                "values": ["text", "markdown", "html"],
+                "note": (
+                    "How --text is authored; default text (sent as typed); markdown is rendered "
+                    "to HTML and html is reduced to what Teams supports; a structured text body "
+                    "is refused (require_formatting_for_structured_chat)"
+                ),
+            },
+            {"name": "--channel", "required": True, "type": "string", "note": "name or id"},
+            {
+                "name": "--reply-to",
+                "required": False,
+                "type": "string",
+                "note": "id of the post that starts a thread (from `channel last --json`)",
+            },
+            {
+                "name": "--team",
+                "required": True,
+                "type": "string",
+                "note": "name or id of a team you belong to; refuses if several match",
+            },
+            {"name": "--text", "required": True, "type": "string"},
+        ],
+    ),
+    SkillSpec(
         id="channel.last",
         cli=["blumkin", "channel", "last"],
         summary=(
@@ -756,6 +800,21 @@ SKILLS: list[SkillSpec] = [
                 "type": "string",
                 "note": "name or id of a team you belong to; refuses if several match",
             },
+        ],
+    ),
+    SkillSpec(
+        id="channel.send",
+        cli=["blumkin", "channel", "send"],
+        summary=(
+            "Post a draft made by `channel.draft` to its Teams channel, or as a reply in its "
+            "thread (requires channel_write_scopes; Microsoft only)"
+        ),
+        mutates=True,
+        notifies_others=True,
+        scopes=["ChannelMessage.Send"],
+        args=[
+            {"name": "--draft-id", "required": True, "type": "string"},
+            {"name": "--yes", "required": True, "type": "flag"},
         ],
     ),
     SkillSpec(

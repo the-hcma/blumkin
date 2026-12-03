@@ -432,6 +432,7 @@ _ARG_COERCE_VALUES = {
 
 
 _ENUM_VALUES = {
+    ("channel.draft", "--body-type"): ["text", "markdown", "html"],
     ("chat.draft", "--body-type"): ["text", "markdown", "html"],
     ("chat.edit-draft", "--body-type"): ["text", "markdown", "html"],
     ("calendar.create", "--body-type"): ["html", "text"],
@@ -513,8 +514,10 @@ _CONSENT = {
     "calendar.update": (True, True),
     "calendar.view": (False, False),
     "capabilities": (False, False),
+    "channel.draft": (True, False),
     "channel.last": (False, False),
     "channel.list": (False, False),
+    "channel.send": (True, True),
     "team.list": (False, False),
     "chat.attachments": (False, False),
     "chat.attachments.download": (False, False),
