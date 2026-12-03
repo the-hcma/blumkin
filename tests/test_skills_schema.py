@@ -515,6 +515,7 @@ _CONSENT = {
     "capabilities": (False, False),
     "channel.last": (False, False),
     "channel.list": (False, False),
+    "team.list": (False, False),
     "chat.attachments": (False, False),
     "chat.attachments.download": (False, False),
     "chat.delete": (True, True),

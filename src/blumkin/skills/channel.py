@@ -30,6 +30,11 @@ _CHANNEL_SCOPES_HINT = (
     "ChannelMessage.Read.All, Channel.ReadBasic.All and Team.ReadBasic.All, then delete the "
     "token cache and auth record and run `blumkin auth login`."
 )
+_TEAMS_NOTE = "Only teams you have joined are listed; Graph cannot show teams you are not in."
+_CHANNELS_NOTE = (
+    "A private channel appears only if you are a member, so one that is missing may exist; "
+    "shared channels are listed with type 'shared'."
+)
 _PAGE_SIZE = 50
 # Graph orders channel posts by the last activity of the whole thread, not by when the root
 # was posted, so the newest root can sit behind older busy threads: scan this many pages
@@ -58,19 +63,32 @@ async def _collect(first: Any, next_page: Any, *, max_pages: int) -> tuple[list[
     return rows, True
 
 
+async def team_list(*, config: BlumkinConfig | None = None) -> dict[str, Any]:
+    """The teams the signed-in user has joined (Graph lists no others), with archived state."""
+    cfg = config or load_config()
+    client = create_graph_client(cfg)
+    items = sorted(await _joined_teams(client), key=lambda item: item["name"].casefold())
+    return {"items": items, "notes": [_TEAMS_NOTE]}
+
+
 async def channel_list(
     *,
     team: str,
     config: BlumkinConfig | None = None,
 ) -> dict[str, Any]:
-    """The channels of one team the user belongs to, with each channel's type."""
+    """The channels of one team the user belongs to, with each channel's type.
+
+    Standard and private channels come from the team itself (a private channel only if the
+    caller is a member); shared channels, which live in another team or tenant, come from the
+    team's ``incomingChannels``. ``notes`` says what Graph cannot show.
+    """
     cfg = config or load_config()
     client = create_graph_client(cfg)
     resolved = await _resolve_team(client, team)
     channels = await _team_channels(client, resolved)
     items = [_channel_to_dict(channel) for channel in channels]
     items.sort(key=lambda item: str(item["name"]).casefold())
-    return {"items": items, "team": resolved}
+    return {"items": items, "notes": [_CHANNELS_NOTE], "team": resolved}
 
 
 async def channel_last(
@@ -130,10 +148,14 @@ async def _replies(builder: Any, message_id: str) -> tuple[list[dict[str, Any]],
     return sorted(found, key=lambda item: str(item["created"] or "")), complete
 
 
-async def _resolve_team(client: Any, team: str) -> dict[str, str]:
+async def _resolve_team(client: Any, team: str) -> dict[str, Any]:
     needle = team.strip()
     if not needle:
         raise ValueError("--team is required")
+    return _pick(await _joined_teams(client), needle, kind="team")
+
+
+async def _joined_teams(client: Any) -> list[dict[str, Any]]:
     try:
         rows, _ = await _collect(
             await client.me.joined_teams.get(),
@@ -142,11 +164,18 @@ async def _resolve_team(client: Any, team: str) -> dict[str, str]:
         )
     except ODataError as err:
         raise _translate(err, what="your teams") from err
-    teams = [{"id": str(t.id), "name": str(t.display_name or "")} for t in rows if t.id]
-    return _pick(teams, needle, kind="team")
+    return [
+        {
+            "archived": bool(getattr(t, "is_archived", False)),
+            "id": str(t.id),
+            "name": str(t.display_name or ""),
+        }
+        for t in rows
+        if t.id
+    ]
 
 
-async def _resolve_channel(client: Any, team: dict[str, str], channel: str) -> dict[str, Any]:
+async def _resolve_channel(client: Any, team: dict[str, Any], channel: str) -> dict[str, Any]:
     needle = channel.strip()
     if not needle:
         raise ValueError("--channel is required")
@@ -154,7 +183,7 @@ async def _resolve_channel(client: Any, team: dict[str, str], channel: str) -> d
     return _pick(channels, needle, kind="channel")
 
 
-async def _team_channels(client: Any, team: dict[str, str]) -> list[Any]:
+async def _team_channels(client: Any, team: dict[str, Any]) -> list[Any]:
     """Every channel of the team (all pages), with Graph refusals translated."""
     builder = client.teams.by_team_id(team["id"]).channels
     try:
@@ -165,7 +194,27 @@ async def _team_channels(client: Any, team: dict[str, str]) -> list[Any]:
         )
     except ODataError as err:
         raise _translate(err, what=f"the channels of team {team['name']!r}") from err
-    return rows
+    return [*rows, *await _shared_channels(client, team, {str(c.id) for c in rows})]
+
+
+async def _shared_channels(client: Any, team: dict[str, Any], seen: set[str]) -> list[Any]:
+    """Channels shared into the team (``incomingChannels``), typed ``shared``.
+
+    A refusal here (404/403) means the team has none the caller may see, so it adds nothing
+    rather than failing the whole listing; a 401 still propagates as an auth failure.
+    """
+    builder = client.teams.by_team_id(team["id"]).incoming_channels
+    try:
+        rows, _ = await _collect(
+            await builder.get(),
+            lambda link: builder.with_url(link).get(),
+            max_pages=_MAX_LIST_PAGES,
+        )
+    except ODataError as err:
+        if getattr(err, "response_status_code", None) in (403, 404):
+            return []
+        raise _translate(err, what=f"the shared channels of team {team['name']!r}") from err
+    return [c for c in rows if c.id and str(c.id) not in seen]
 
 
 def _pick(rows: list[Any], needle: str, *, kind: str) -> Any:
@@ -220,6 +269,18 @@ def _translate(err: ODataError, *, what: str, channel: dict[str, Any] | None = N
     return err
 
 
+def format_team_list_human(payload: dict[str, Any]) -> list[str]:
+    lines = ["Teams you have joined:"]
+    for item in payload.get("items") or []:
+        name = sanitize_terminal(str(item.get("name") or ""))
+        flag = " [archived]" if item.get("archived") else ""
+        lines.append(f"  {name}{flag} id={item.get('id')}")
+    if len(lines) == 1:
+        lines.append("  (no teams)")
+    lines.extend(f"  note: {note}" for note in payload.get("notes") or [])
+    return lines
+
+
 def format_channel_list_human(payload: dict[str, Any]) -> list[str]:
     team = payload.get("team") or {}
     lines = [f"Channels in {sanitize_terminal(str(team.get('name') or ''))}:"]
@@ -228,6 +289,7 @@ def format_channel_list_human(payload: dict[str, Any]) -> list[str]:
         lines.append(f"  {name} [{item.get('type')}] id={item.get('id')}")
     if len(lines) == 1:
         lines.append("  (no channels visible)")
+    lines.extend(f"  note: {note}" for note in payload.get("notes") or [])
     return lines
 
 

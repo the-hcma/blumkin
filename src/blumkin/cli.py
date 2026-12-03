@@ -300,7 +300,11 @@ from blumkin.skills.calendar_writes import (
     format_rsvp_human,
     format_update_human,
 )
-from blumkin.skills.channel import format_channel_last_human, format_channel_list_human
+from blumkin.skills.channel import (
+    format_channel_last_human,
+    format_channel_list_human,
+    format_team_list_human,
+)
 from blumkin.skills.chat import (
     format_attachments_download_human as format_chat_attachments_download_human,
 )
@@ -8571,6 +8575,22 @@ def channel_list_cmd(ctx: click.Context, team: str, as_json_flag: bool) -> None:
         human=format_channel_list_human,
         as_json_flag=as_json_flag,
     )
+
+
+@main.group(epilog=help_text.TEAM_EPILOG)
+def team() -> None:
+    """List the Teams teams you have joined (read-only; Microsoft only).
+
+    Needs `channel_scopes = true`; with it off the command refuses before any Graph call.
+    """
+
+
+@team.command("list", epilog=help_text.TEAM_EPILOG)
+@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
+@click.pass_context
+def team_list_cmd(ctx: click.Context, as_json_flag: bool) -> None:
+    """List the teams you have joined, with archived state."""
+    _dispatch(ctx, "team.list", {}, human=format_team_list_human, as_json_flag=as_json_flag)
 
 
 @channel.command("last", epilog=help_text.CHANNEL_LAST_EPILOG)

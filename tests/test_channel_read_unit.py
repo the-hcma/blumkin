@@ -20,6 +20,8 @@ from blumkin.skills.channel import (
     channel_list,
     format_channel_last_human,
     format_channel_list_human,
+    format_team_list_human,
+    team_list,
 )
 from blumkin.skills.dispatch import run_skill
 from blumkin.skills.errors import (
@@ -60,6 +62,8 @@ def _client(
     posts: list[Any] | None = None,
     replies: list[Any] | None = None,
     messages_error: Exception | None = None,
+    shared: list[Any] | None = None,
+    shared_error: Exception | None = None,
 ) -> MagicMock:
     client = MagicMock()
     client.me.joined_teams.get = AsyncMock(
@@ -71,6 +75,10 @@ def _client(
             value=channels if channels is not None else [_channel("c1", "General")]
         )
     )
+    if shared_error is not None:
+        team.incoming_channels.get = AsyncMock(side_effect=shared_error)
+    else:
+        team.incoming_channels.get = AsyncMock(return_value=SimpleNamespace(value=shared or []))
     chan = team.channels.by_channel_id.return_value
     if messages_error is not None:
         chan.messages.get = AsyncMock(side_effect=messages_error)
@@ -156,7 +164,7 @@ def test_list_shows_each_channel_with_its_type(monkeypatch: pytest.MonkeyPatch) 
         ("General", "standard"),
         ("Secret", "private"),
     ]
-    assert payload["team"] == {"id": "t1", "name": "Platform"}
+    assert payload["team"] == {"archived": False, "id": "t1", "name": "Platform"}
     assert "Secret [private] id=c2" in "\n".join(format_channel_list_human(payload))
 
 
@@ -631,3 +639,109 @@ def test_the_report_compares_scope_names_case_insensitively(
     report = channel_scope_report(cfg, ["channelmessage.read.all", "TEAM.READBASIC.ALL"])
     assert report["missing"] == ["Channel.ReadBasic.All"]
     assert report["granted"] == ["ChannelMessage.Read.All", "Team.ReadBasic.All"]
+
+
+# --- discovery: teams, shared channels, notes (issue #858)
+
+
+def _odata(status: int, message: str = "") -> ODataError:
+    return ODataError(response_status_code=status, error=MainError(message=message))
+
+
+def test_team_list_returns_joined_teams_sorted_with_archived_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    old = SimpleNamespace(id="t9", display_name="Zeta", is_archived=True)
+    _client(monkeypatch, teams=[old, _TEAM])
+    payload = asyncio.run(team_list(config=_cfg()))
+    assert [(t["name"], t["archived"]) for t in payload["items"]] == [
+        ("Platform", False),
+        ("Zeta", True),
+    ]
+    assert "Only teams you have joined" in payload["notes"][0]
+
+
+def test_team_list_human_output_marks_archived_teams(monkeypatch: pytest.MonkeyPatch) -> None:
+    old = SimpleNamespace(id="t9", display_name="Zeta", is_archived=True)
+    _client(monkeypatch, teams=[old])
+    lines = format_team_list_human(asyncio.run(team_list(config=_cfg())))
+    assert "  Zeta [archived] id=t9" in lines
+
+
+def test_channel_list_includes_shared_channels_typed_shared(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _client(
+        monkeypatch,
+        channels=[_channel("c1", "General"), _channel("c2", "Board", "private")],
+        shared=[_channel("c3", "Partners", "shared")],
+    )
+    payload = asyncio.run(channel_list(team="Platform", config=_cfg()))
+    assert {(c["name"], c["type"]) for c in payload["items"]} == {
+        ("General", "standard"),
+        ("Board", "private"),
+        ("Partners", "shared"),
+    }
+
+
+def test_a_shared_channel_already_in_the_team_listing_is_not_duplicated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _client(
+        monkeypatch,
+        channels=[_channel("c1", "General")],
+        shared=[_channel("c1", "General", "shared")],
+    )
+    payload = asyncio.run(channel_list(team="Platform", config=_cfg()))
+    assert [c["id"] for c in payload["items"]] == ["c1"]
+
+
+@pytest.mark.parametrize("status", [403, 404])
+def test_a_refused_shared_channel_read_leaves_the_rest_of_the_listing(
+    status: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _client(monkeypatch, shared_error=_odata(status))
+    payload = asyncio.run(channel_list(team="Platform", config=_cfg()))
+    assert [c["name"] for c in payload["items"]] == ["General"]
+
+
+def test_an_expired_session_on_the_shared_read_stays_an_auth_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _client(monkeypatch, shared_error=_odata(401))
+    with pytest.raises(ODataError):
+        asyncio.run(channel_list(team="Platform", config=_cfg()))
+
+
+def test_channel_list_says_a_private_channel_may_be_invisible(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _client(monkeypatch)
+    lines = format_channel_list_human(asyncio.run(channel_list(team="Platform", config=_cfg())))
+    assert any("private channel appears only if you are a member" in line for line in lines)
+
+
+def test_an_ambiguous_team_name_lists_the_candidates_instead_of_guessing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from blumkin.skills.errors import ChannelSelectorError
+
+    _client(monkeypatch, teams=[_TEAM, _OTHER])
+    with pytest.raises(ChannelSelectorError, match=r"t1.*t2|t2.*t1"):
+        asyncio.run(channel_list(team="platf", config=_cfg()))
+
+
+def test_team_list_with_the_toggle_off_refuses_before_any_graph_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    forbidden = MagicMock(side_effect=AssertionError("no Graph call with the toggle off"))
+    monkeypatch.setattr("blumkin.skills.channel.create_graph_client", forbidden)
+    config = SimpleNamespace(
+        provider=ProviderKind.MICROSOFT,
+        account_type="organizational",
+        channel_scopes=False,
+        wo1162425_scopes=False,
+        docs_scopes=False,
+    )
+    with pytest.raises(ScopeAddonDisabledError):
+        asyncio.run(run_skill("team.list", {}, config=cast(Any, config)))
