@@ -620,3 +620,14 @@ def test_the_doctor_prints_the_channel_report_in_json_and_text(
     text = CliRunner().invoke(main, ["doctor"]).stdout
     assert "channel_scopes: read=True write=False" in text
     assert "missing: " in text and "next: run `blumkin auth login`" in text
+
+
+def test_the_report_compares_scope_names_case_insensitively(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.auth import channel_scope_report
+
+    cfg = _profile(tmp_path, monkeypatch, "channel_scopes = true")
+    report = channel_scope_report(cfg, ["channelmessage.read.all", "TEAM.READBASIC.ALL"])
+    assert report["missing"] == ["Channel.ReadBasic.All"]
+    assert report["granted"] == ["ChannelMessage.Read.All", "Team.ReadBasic.All"]

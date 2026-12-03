@@ -297,8 +297,8 @@ def channel_scope_report(cfg: BlumkinConfig, granted: Iterable[str]) -> dict[str
         return {"applicable": False}
     channel_scopes = {*CHANNEL_SCOPES, *CHANNEL_WRITE_SCOPES}
     requested = [s for s in effective_scopes(cfg) if s in channel_scopes]
-    held = set(granted)
-    missing = [s for s in requested if s not in held]
+    held = {s.casefold() for s in granted}  # scope names compare case-insensitively
+    missing = [s for s in requested if s.casefold() not in held]
     if not requested:
         step = "off: set channel_scopes = true (read) or channel_write_scopes = true (post)"
     elif missing:
@@ -310,7 +310,7 @@ def channel_scope_report(cfg: BlumkinConfig, granted: Iterable[str]) -> dict[str
         step = None
     return {
         "applicable": True,
-        "granted": [s for s in requested if s in held],
+        "granted": [s for s in requested if s.casefold() in held],
         "missing": missing,
         "next_step": step,
         "read_toggle": cfg.channel_scopes,
