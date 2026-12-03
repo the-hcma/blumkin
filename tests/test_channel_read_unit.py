@@ -22,7 +22,11 @@ from blumkin.skills.channel import (
     format_channel_list_human,
 )
 from blumkin.skills.dispatch import run_skill
-from blumkin.skills.errors import ScopeAddonDisabledError
+from blumkin.skills.errors import (
+    ChannelAccessError,
+    ScopeAddonDisabledError,
+    classify_exception,
+)
 
 _TEAM = SimpleNamespace(id="t1", display_name="Platform")
 _OTHER = SimpleNamespace(id="t2", display_name="Platform Ops")
@@ -271,7 +275,7 @@ def test_a_private_channel_the_user_is_not_in_reads_as_not_a_member(
         channels=[_channel("c9", "Secret", "private")],
         messages_error=_odata(403, "Forbidden"),
     )
-    with pytest.raises(PermissionError, match="not a member of the private channel 'Secret'"):
+    with pytest.raises(ChannelAccessError, match="not a member of the private channel 'Secret'"):
         asyncio.run(channel_last(team="Platform", channel="Secret", config=_cfg()))
 
 
@@ -437,3 +441,58 @@ def test_the_human_output_warns_when_the_scan_or_a_thread_is_incomplete() -> Non
     text = "\n".join(format_channel_last_human(payload))
     assert "a newer post may be missing" in text
     assert "more replies than were read" in text
+
+
+def test_a_plain_403_on_a_standard_channel_is_a_not_found_access_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _client(monkeypatch, messages_error=_odata(403, "Forbidden"))
+    with pytest.raises(ChannelAccessError, match="may not be a member") as err:
+        asyncio.run(channel_last(team="Platform", channel="General", config=_cfg()))
+    info = classify_exception(err.value)
+    assert (info.slug, info.exit_code) == ("not_found", 5)
+
+
+def test_a_404_on_a_private_channel_reads_as_not_a_member(monkeypatch: pytest.MonkeyPatch) -> None:
+    _client(
+        monkeypatch,
+        channels=[_channel("c9", "Secret", "private")],
+        messages_error=_odata(404, "Not found"),
+    )
+    with pytest.raises(ChannelAccessError, match="not a member of the private channel"):
+        asyncio.run(channel_last(team="Platform", channel="Secret", config=_cfg()))
+
+
+def test_a_403_listing_the_teams_names_the_channel_toggle(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _client(monkeypatch)
+    client.me.joined_teams.get = AsyncMock(side_effect=_odata(403, "Missing scope permissions"))
+    with pytest.raises(ScopeAddonDisabledError, match="channel scopes") as err:
+        asyncio.run(channel_list(team="Platform", config=_cfg()))
+    assert "channel_scopes = true" in (err.value.hint or "")
+
+
+def test_a_graph_error_fetching_replies_is_translated(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _client(monkeypatch, posts=[_post("m1", "q", "2026-12-01T10:00:00Z")])
+    messages = client.teams.by_team_id.return_value.channels.by_channel_id.return_value.messages
+    messages.by_chat_message_id.return_value.replies.get = AsyncMock(
+        side_effect=_odata(403, "Forbidden")
+    )
+    with pytest.raises(ChannelAccessError):
+        asyncio.run(channel_last(team="Platform", channel="General", replies=True, config=_cfg()))
+
+
+def test_replies_complete_is_false_in_the_payload_when_a_thread_is_capped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _client(monkeypatch, posts=[_post("m1", "q", "2026-12-01T10:00:00Z")])
+    endless = SimpleNamespace(
+        value=[_post("r", "a", "2026-12-01T11:00:00Z")], odata_next_link="more"
+    )
+    messages = client.teams.by_team_id.return_value.channels.by_channel_id.return_value.messages
+    thread = messages.by_chat_message_id.return_value.replies
+    thread.get = AsyncMock(return_value=endless)
+    thread.with_url.return_value.get = AsyncMock(return_value=endless)
+    payload = asyncio.run(
+        channel_last(team="Platform", channel="General", replies=True, config=_cfg())
+    )
+    assert payload["items"][0]["replies_complete"] is False

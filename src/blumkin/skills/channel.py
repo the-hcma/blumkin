@@ -19,7 +19,11 @@ from blumkin.config import BlumkinConfig, load_config
 from blumkin.graph import create_graph_client, request_config
 from blumkin.output import sanitize_terminal
 from blumkin.skills.chat import _is_ordinary_message, _message_to_dict
-from blumkin.skills.errors import ChannelSelectorError, ScopeAddonDisabledError
+from blumkin.skills.errors import (
+    ChannelAccessError,
+    ChannelSelectorError,
+    ScopeAddonDisabledError,
+)
 
 _CHANNEL_SCOPES_HINT = (
     "Set channel_scopes = true in config.toml once the tenant admin has consented to "
@@ -130,11 +134,14 @@ async def _resolve_team(client: Any, team: str) -> dict[str, str]:
     needle = team.strip()
     if not needle:
         raise ValueError("--team is required")
-    rows, _ = await _collect(
-        await client.me.joined_teams.get(),
-        lambda link: client.me.joined_teams.with_url(link).get(),
-        max_pages=_MAX_LIST_PAGES,
-    )
+    try:
+        rows, _ = await _collect(
+            await client.me.joined_teams.get(),
+            lambda link: client.me.joined_teams.with_url(link).get(),
+            max_pages=_MAX_LIST_PAGES,
+        )
+    except ODataError as err:
+        raise _translate(err, what="your teams") from err
     teams = [{"id": str(t.id), "name": str(t.display_name or "")} for t in rows if t.id]
     return _pick(teams, needle, kind="team")
 
@@ -201,12 +208,12 @@ def _translate(err: ODataError, *, what: str, channel: dict[str, Any] | None = N
             hint=_CHANNEL_SCOPES_HINT,
         )
     if status in (403, 404) and channel is not None and channel.get("type") == "private":
-        return PermissionError(
+        return ChannelAccessError(
             f"you are not a member of the private channel {channel['name']!r}, so Teams does "
             "not let you read it"
         )
     if status == 403:
-        return PermissionError(
+        return ChannelAccessError(
             f"Graph refused {what} (403): you may not be a member, or the tenant has not "
             "consented to the channel scopes"
         )
