@@ -8,20 +8,35 @@ the same field names as ``chat last`` (``body_text``, ``body_html``, ``from_name
 
 from __future__ import annotations
 
+import asyncio
+import uuid
 from typing import Any
 
+import httpx
+from azure.core.exceptions import ClientAuthenticationError
+from kiota_http.middleware.options import RetryHandlerOption
+from msgraph.generated.models.body_type import BodyType
+from msgraph.generated.models.chat_message import ChatMessage
+from msgraph.generated.models.item_body import ItemBody
 from msgraph.generated.models.o_data_errors.o_data_error import ODataError
 from msgraph.generated.teams.item.channels.item.messages.messages_request_builder import (
     MessagesRequestBuilder,
 )
 
+from blumkin.compose_state import claim_draft, composed_content, record_composed, release_claim
 from blumkin.config import BlumkinConfig, load_config
 from blumkin.graph import create_graph_client, request_config
+from blumkin.message_policy import sanitize_chat_html, validate_outbound_text
 from blumkin.output import sanitize_terminal
-from blumkin.skills.chat import _is_ordinary_message, _message_to_dict
+from blumkin.skills.chat import (
+    _compose_chat_body,
+    _is_ordinary_message,
+    _message_to_dict,
+)
 from blumkin.skills.errors import (
     ChannelAccessError,
     ChannelSelectorError,
+    ChatDraftNotFoundError,
     ScopeAddonDisabledError,
 )
 
@@ -35,6 +50,13 @@ _CHANNELS_NOTE = (
     "A private channel appears only if you are a member, so one that is missing may exist; "
     "shared channels are listed with type 'shared' (shared_in marks ones hosted elsewhere)."
 )
+_CHANNEL_WRITE_SCOPES_HINT = (
+    "Set channel_write_scopes = true in config.toml (ChannelMessage.Send needs no admin "
+    "consent, but the read scopes do), then delete the token cache and auth record and run "
+    "`blumkin auth login`."
+)
+_CLAIM_SECONDS = 600
+_POST_BUDGET_SECONDS = 300  # well inside the claim, so it cannot lapse mid-post
 _PAGE_SIZE = 50
 # Graph orders channel posts by the last activity of the whole thread, not by when the root
 # was posted, so the newest root can sit behind older busy threads: scan this many pages
@@ -143,6 +165,195 @@ async def channel_last(
     }
 
 
+_AUDIENCE = {
+    "private": "only the members of this private channel",
+    "shared": "everyone in this shared channel, including people outside the team",
+    "standard": "every member of the team",
+}
+
+
+async def channel_draft(
+    *,
+    team: str,
+    channel: str,
+    text: str,
+    reply_to: str | None = None,
+    body_type: str | None = None,
+    config: BlumkinConfig | None = None,
+) -> dict[str, Any]:
+    """Compose a channel post, or a reply in a thread, locally. Nothing is sent (issue #856).
+
+    Teams holds no server-side draft, so the resolved team and channel and the composed body
+    are stashed in blumkin's own per-profile compose state under a fresh ``draft_id``;
+    ``channel send --draft-id ... --yes`` reads them back. The audience is part of the
+    result so the author sees who will read it before confirming. A reply is checked against
+    Graph now: the message must exist in this channel and be a thread root, because Teams
+    cannot reply to a reply.
+    """
+    cfg = config or load_config()
+    body_text, kind = _compose_chat_body(text, body_type, config=cfg)
+    client = create_graph_client(cfg)
+    resolved_team = await _resolve_team(client, team)
+    resolved_channel = await _resolve_channel(client, resolved_team, channel, strict=True)
+    root_id = (reply_to or "").strip() or None
+    if reply_to is not None and root_id is None:
+        raise ValueError("--reply-to must be a message id")
+    if root_id is not None:
+        await _require_thread_root(client, resolved_team, resolved_channel, root_id)
+    draft_id = f"channel-send-{uuid.uuid4().hex}"
+    record_composed(
+        cfg,
+        draft_id,
+        content={
+            "body_type": kind,
+            "channel": resolved_channel,
+            "kind": "channel-send",
+            "reply_to": root_id,
+            "team": resolved_team,
+            "text": body_text,
+        },
+    )
+    kind_of = str(resolved_channel.get("type") or "standard")
+    return {
+        "audience": {
+            "channel": resolved_channel["name"],
+            "channel_type": kind_of,
+            "member_count": None,  # needs ChannelMember.Read.All, which blumkin does not request
+            "readers": _AUDIENCE.get(kind_of, _AUDIENCE["standard"]),
+            "team": resolved_team["name"],
+        },
+        "channel": resolved_channel,
+        "draft": {
+            "body_type": kind,
+            "id": draft_id,
+            "reply_to": root_id,
+            "text": body_text,
+        },
+        "team": resolved_team,
+    }
+
+
+async def channel_send(
+    *,
+    draft_id: str,
+    config: BlumkinConfig | None = None,
+) -> dict[str, Any]:
+    """Post a draft made by ``channel draft``: a new post, or a reply in its thread.
+
+    The draft is claimed before the post, so a second send of it (concurrent, or retried after
+    an outcome nobody saw) is refused until the claim lapses. The post is made without the
+    Graph client's automatic retry, so it is exactly one attempt and its result is unambiguous.
+    The claim is released when that attempt provably posted nothing: Graph refused it with a 4xx,
+    or it failed before leaving (a sign-in error, a failed connect). A timeout, a cancellation,
+    a 5xx or any other failure keeps the claim: the message may exist, and posting it again
+    would repeat it in the channel.
+    """
+    cfg = config or load_config()
+    draft = _require_channel_draft(cfg, draft_id)
+    body = _draft_body(cfg, draft)  # local checks first, so a refusal here claims nothing
+    if not claim_draft(cfg, draft_id, ttl_seconds=_CLAIM_SECONDS):
+        raise ValueError(
+            f"draft {draft_id!r} is already being sent, or a send ended with an unknown "
+            f"result; check `channel last` before trying again, or wait {_CLAIM_SECONDS} seconds"
+        )
+    team, channel = draft["team"], draft["channel"]
+    client = create_graph_client(cfg)
+    builder = client.teams.by_team_id(team["id"]).channels.by_channel_id(channel["id"])
+    reply_to = draft.get("reply_to")
+    target = (
+        builder.messages.by_chat_message_id(str(reply_to)).replies if reply_to else builder.messages
+    )
+    try:
+        # Bound the whole call (the Graph client's own timeouts are per phase and its retry
+        # middleware can wait on Retry-After) well inside the claim, so the claim cannot lapse
+        # while this post is still in flight; an overrun is an unknown outcome (claim kept).
+        created = await asyncio.wait_for(
+            target.post(ChatMessage(body=body), request_configuration=_single_attempt()),
+            timeout=_POST_BUDGET_SECONDS,
+        )
+    except ODataError as err:
+        status = getattr(err, "response_status_code", None)
+        if isinstance(status, int) and status < 500:
+            release_claim(cfg, draft_id)  # a clear refusal: nothing was posted
+        raise _translate(
+            err, what=f"posting to channel {channel['name']!r}", channel=channel, write=True
+        ) from err
+    except Exception as err:
+        if _failed_before_send(err):
+            release_claim(cfg, draft_id)  # the request never left: safe to retry
+        raise
+    if created is None:
+        raise RuntimeError("channel message create returned empty response")
+    return {
+        "channel": channel,
+        "message": _message_to_dict(created),
+        "reply_to": reply_to,
+        "team": team,
+    }
+
+
+def _single_attempt() -> Any:
+    """Request options that turn off the Graph client's automatic retry for one POST.
+
+    The retry middleware re-sends a POST on 429, 503 and 504, and after a 504 the first attempt
+    may already have created the message; with one attempt, a refusal or a connect failure
+    really means nothing was posted.
+    """
+    config = request_config()
+    config.options = [RetryHandlerOption(max_retries=0, should_retry=False)]
+    return config
+
+
+def _failed_before_send(err: BaseException) -> bool:
+    """True when the failure proves the request never reached Graph (sign-in or connect)."""
+    return isinstance(err, ClientAuthenticationError | httpx.ConnectError | httpx.ConnectTimeout)
+
+
+def _draft_body(cfg: BlumkinConfig, draft: dict[str, Any]) -> ItemBody:
+    """The Graph body for a stored draft, revalidated against the outbound policy."""
+    kind = str(draft.get("body_type") or "text")
+    content = str(draft["text"])
+    if kind != "text":
+        content = sanitize_chat_html(content)
+    validate_outbound_text(content, config=cfg, field_name="chat text")
+    return ItemBody(
+        content=content, content_type=BodyType.Html if kind != "text" else BodyType.Text
+    )
+
+
+def _require_channel_draft(config: BlumkinConfig, draft_id: str) -> dict[str, Any]:
+    content = composed_content(config, draft_id)
+    if not isinstance(content, dict) or content.get("kind") != "channel-send":
+        raise ChatDraftNotFoundError(
+            f"no composed channel draft found for --draft-id {draft_id!r}; it may have "
+            "already been sent, expired, or never existed - run `channel draft` again"
+        )
+    return content
+
+
+async def _require_thread_root(
+    client: Any, team: dict[str, Any], channel: dict[str, Any], message_id: str
+) -> None:
+    """The message to reply to must exist in this channel and not itself be a reply."""
+    builder = client.teams.by_team_id(team["id"]).channels.by_channel_id(channel["id"])
+    try:
+        message = await builder.messages.by_chat_message_id(message_id).get()
+    except ODataError as err:
+        if getattr(err, "response_status_code", None) == 404:
+            raise LookupError(
+                f"no message {message_id!r} in channel {channel['name']!r}; pass the id of a "
+                "post from `channel last --json`"
+            ) from err
+        raise _translate(err, what=f"message {message_id!r}", channel=channel) from err
+    if message is None:
+        raise LookupError(f"no message {message_id!r} in channel {channel['name']!r}")
+    if getattr(message, "reply_to_id", None):
+        raise ValueError(
+            f"message {message_id!r} is itself a reply; Teams replies attach to the post "
+            f"that starts the thread ({message.reply_to_id}), so pass that id"
+        )
+
+
 async def _replies(builder: Any, message_id: str) -> tuple[list[dict[str, Any]], bool]:
     replies = builder.messages.by_chat_message_id(message_id).replies
     rows, complete = await _collect(
@@ -181,7 +392,16 @@ async def _joined_teams(client: Any) -> list[dict[str, Any]]:
     ]
 
 
-async def _resolve_channel(client: Any, team: dict[str, Any], channel: str) -> dict[str, Any]:
+async def _resolve_channel(
+    client: Any, team: dict[str, Any], channel: str, *, strict: bool = False
+) -> dict[str, Any]:
+    """The team's channel named or identified by ``channel``.
+
+    ``strict`` is for callers whose choice has a blast radius (a draft): when the shared-in
+    lookup failed, a name is refused rather than resolved against an incomplete candidate
+    set, because a same-named shared channel might have been the one meant. An exact id of
+    an owned channel never needs that lookup, so it always works.
+    """
     needle = channel.strip()
     if not needle:
         raise ValueError("--channel is required")
@@ -195,6 +415,12 @@ async def _resolve_channel(client: Any, team: dict[str, Any], channel: str) -> d
     picked = _pick(
         [*own, *(_channel_to_dict(c, shared_in=True) for c in shared)], needle, kind="channel"
     )
+    if degraded is not None and strict:
+        raise ChannelSelectorError(
+            f"could not check the channels shared into team {team['name']!r} (HTTP {degraded}), "
+            f"so the name {needle!r} might be ambiguous; pass the channel id from "
+            "`channel list --json`, or retry"
+        )
     if degraded is not None and str(picked["name"]).casefold() != needle.casefold():
         # The shared-in lookup failed, so a partial name that picked an owned channel might
         # really mean a shared-in one: refuse to guess instead of reading the wrong channel.
@@ -302,21 +528,32 @@ def _channel_to_dict(channel: Any, *, shared_in: bool = False) -> dict[str, Any]
     }
 
 
-def _translate(err: ODataError, *, what: str, channel: dict[str, Any] | None = None) -> Exception:
-    """Turn a Graph refusal into one that says what to do, never a bare 403."""
+def _translate(
+    err: ODataError,
+    *,
+    what: str,
+    channel: dict[str, Any] | None = None,
+    write: bool = False,
+) -> Exception:
+    """Turn a Graph refusal into one that says what to do, never a bare 403.
+
+    ``write`` is true when posting, so a missing scope names ``channel_write_scopes`` (the
+    post scope needs no admin consent) rather than the read toggle.
+    """
     status = getattr(err, "response_status_code", None)
     if status == 401:
         return err  # an expired session stays an auth failure (exit 4), not a channel problem
     message = str(getattr(getattr(err, "error", None), "message", "") or "")
     if status == 403 and "scope" in message.lower():
         return ScopeAddonDisabledError(
-            f"Graph refused {what}: the sign-in does not hold the channel scopes ({message}).",
-            hint=_CHANNEL_SCOPES_HINT,
+            f"Graph refused {what}: the sign-in does not hold the channel "
+            f"{'post' if write else ''} scopes ({message}).".replace("  ", " "),
+            hint=_CHANNEL_WRITE_SCOPES_HINT if write else _CHANNEL_SCOPES_HINT,
         )
     if status in (403, 404) and channel is not None and channel.get("type") == "private":
         return ChannelAccessError(
             f"you are not a member of the private channel {channel['name']!r}, so Teams does "
-            "not let you read it"
+            f"not let you {'post to' if write else 'read'} it"
         )
     if status == 403:
         return ChannelAccessError(
@@ -324,6 +561,37 @@ def _translate(err: ODataError, *, what: str, channel: dict[str, Any] | None = N
             "consented to the channel scopes"
         )
     return err
+
+
+def format_channel_draft_human(payload: dict[str, Any]) -> list[str]:
+    draft = payload.get("draft") or {}
+    audience = payload.get("audience") or {}
+    what = "Reply draft" if draft.get("reply_to") else "Channel post draft"
+    team = sanitize_terminal(str(audience.get("team") or ""))
+    channel = sanitize_terminal(str(audience.get("channel") or ""))
+    lines = [
+        f"{what} composed: {draft.get('id')!r} (nothing sent)",
+        f"  to: {team} / {channel} [{audience.get('channel_type')}]",
+        f"  will be read by: {audience.get('readers')}",
+        f"  text: {sanitize_terminal(str(draft.get('text') or ''))}",
+    ]
+    if draft.get("reply_to"):
+        lines.insert(2, f"  in the thread of message {draft.get('reply_to')}")
+    if draft.get("body_type", "text") != "text":
+        lines.append(f"  body type: {draft.get('body_type')} (sent as HTML)")
+    return lines
+
+
+def format_channel_send_human(payload: dict[str, Any]) -> list[str]:
+    msg = payload.get("message") or {}
+    team = sanitize_terminal(str((payload.get("team") or {}).get("name") or ""))
+    channel = sanitize_terminal(str((payload.get("channel") or {}).get("name") or ""))
+    what = "Replied in" if payload.get("reply_to") else "Posted to"
+    return [
+        f"{what} {team} / {channel}",
+        f"  id={msg.get('id')}",
+        f"  text: {sanitize_terminal(str(msg.get('body_text') or ''))}",
+    ]
 
 
 def format_team_list_human(payload: dict[str, Any]) -> list[str]:

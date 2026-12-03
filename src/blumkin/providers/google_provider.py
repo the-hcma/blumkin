@@ -347,8 +347,22 @@ class GoogleWorkspaceProvider:
     ) -> dict[str, Any]:
         return self._channels_unsupported("channel last")
 
+    async def channel_draft(
+        self,
+        *,
+        team: str,
+        channel: str,
+        text: str,
+        reply_to: str | None = None,
+        body_type: str | None = None,
+    ) -> dict[str, Any]:
+        return self._channels_unsupported("channel draft")
+
     async def channel_list(self, *, team: str) -> dict[str, Any]:
         return self._channels_unsupported("channel list")
+
+    async def channel_send(self, *, draft_id: str) -> dict[str, Any]:
+        return self._channels_unsupported("channel send")
 
     async def team_list(self) -> dict[str, Any]:
         return self._channels_unsupported("team list")

@@ -26,6 +26,7 @@ from blumkin.providers.kind import ProviderKind
 from blumkin.read_state import record_read, seconds_since_read
 from blumkin.skills import (
     CHANNEL_SKILLS,
+    CHANNEL_WRITE_SKILLS,
     CONFIG_SKILLS,
     DOCS_SKILLS,
     DRIVE_SKILLS,
@@ -50,6 +51,7 @@ from blumkin.tasks import tasks_create, tasks_delete, tasks_list, tasks_show, ta
 # edited, or deleted. Value is the raw argument key holding that draft id.
 _COMPOSE_CLEAR_SKILLS: dict[str, str] = {
     "chat.edit": "draft_id",
+    "channel.send": "draft_id",
     "chat.send": "draft_id",
     "mail.cancel-send": "id",
     "mail.delete-draft": "id",
@@ -104,6 +106,7 @@ _CONSENT_KEYS = ("yes", "confirm")
 # not a notification and must not be blocked by this.
 _COOLDOWN_GATED_SKILLS: dict[str, str] = {
     "calendar.update": "event_id",
+    "channel.send": "draft_id",
     "chat.edit": "draft_id",
     "chat.send": "draft_id",
     "mail.send-draft": "id",
@@ -191,6 +194,15 @@ _CHANNEL_SCOPES_MESSAGE = (
     "channel list / channel last / team list need the Teams channel Graph scopes "
     "(Team.ReadBasic.All, Channel.ReadBasic.All, ChannelMessage.Read.All), which are off. "
     "ChannelMessage.Read.All needs tenant admin consent."
+)
+_CHANNEL_WRITE_MESSAGE = (
+    "channel draft / channel send need the Teams channel post scope (ChannelMessage.Send "
+    "plus the read scopes), which is off."
+)
+_CHANNEL_WRITE_HINT = (
+    "Set channel_write_scopes = true in config.toml, delete the token cache and auth record, "
+    "then run `blumkin auth login`. Nothing was sent to Graph. Channels are Microsoft Teams "
+    "only."
 )
 _CHANNEL_SCOPES_HINT = (
     "Set channel_scopes = true in config.toml once the tenant admin has consented, delete "
@@ -564,6 +576,15 @@ def _run_gates(
         and not config.channel_scopes
     ):
         raise ScopeAddonDisabledError(_CHANNEL_SCOPES_MESSAGE, hint=_CHANNEL_SCOPES_HINT)
+
+    # channel post skills need the write toggle, which also turns the read scopes on (#856).
+    if (
+        skill_id in CHANNEL_WRITE_SKILLS
+        and config.provider is ProviderKind.MICROSOFT
+        and config.account_type != "personal"
+        and not config.channel_write_scopes
+    ):
+        raise ScopeAddonDisabledError(_CHANNEL_WRITE_MESSAGE, hint=_CHANNEL_WRITE_HINT)
 
     # drive skills reuse the same Microsoft grant (Files.ReadWrite via docs_scopes);
     # Google carries `drive` in its standard scope set (fail-fast in get_credentials).

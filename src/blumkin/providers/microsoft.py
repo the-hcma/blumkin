@@ -31,7 +31,13 @@ from blumkin.skills.calendar_writes import (
     calendar_tentative,
     calendar_update,
 )
-from blumkin.skills.channel import channel_last, channel_list, team_list
+from blumkin.skills.channel import (
+    channel_draft,
+    channel_last,
+    channel_list,
+    channel_send,
+    team_list,
+)
 from blumkin.skills.chat import (
     chat_attachments_download,
     chat_attachments_list,
@@ -402,8 +408,29 @@ class MicrosoftWorkspaceProvider:
             team=team, channel=channel, n=n, replies=replies, config=self._config
         )
 
+    async def channel_draft(
+        self,
+        *,
+        team: str,
+        channel: str,
+        text: str,
+        reply_to: str | None = None,
+        body_type: str | None = None,
+    ) -> dict[str, Any]:
+        return await channel_draft(
+            team=team,
+            channel=channel,
+            text=text,
+            reply_to=reply_to,
+            body_type=body_type,
+            config=self._config,
+        )
+
     async def channel_list(self, *, team: str) -> dict[str, Any]:
         return await channel_list(team=team, config=self._config)
+
+    async def channel_send(self, *, draft_id: str) -> dict[str, Any]:
+        return await channel_send(draft_id=draft_id, config=self._config)
 
     async def team_list(self) -> dict[str, Any]:
         return await team_list(config=self._config)

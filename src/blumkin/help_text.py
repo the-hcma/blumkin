@@ -2214,10 +2214,42 @@ Common workflows:
   blumkin channel last --team "Platform" --channel "General" --n 5 --json
   blumkin channel last --team "Platform" --channel "General" --replies --json
 
-Needs `channel_scopes = true` in config.toml (Team.ReadBasic.All, Channel.ReadBasic.All and
-ChannelMessage.Read.All; the last needs tenant admin consent), then delete the token cache
-and auth record and run `blumkin auth login`. With the toggle off both commands refuse and
-make no Graph call. Microsoft Teams only. Posting to a channel is not part of this group yet.
+\b
+  # Post to a channel, or reply in a thread (compose, then confirm)
+  blumkin channel draft --team "Platform" --channel "General" --text "Deploy is done" --json
+  blumkin channel send --draft-id channel-send-... --yes
+  blumkin channel draft --team "Platform" --channel "General" --reply-to POST_ID --text "Thanks"
+
+Reading needs `channel_scopes = true` in config.toml (Team.ReadBasic.All, Channel.ReadBasic.All
+and ChannelMessage.Read.All; the last needs tenant admin consent). Posting needs
+`channel_write_scopes = true` (ChannelMessage.Send, which also turns the read scopes on). After
+changing either, delete the token cache and auth record and run `blumkin auth login`. With a
+toggle off the commands refuse and make no Graph call. Microsoft Teams only.
+"""
+
+CHANNEL_DRAFT_EPILOG = """
+Examples:
+
+\b
+  blumkin channel draft --team "Platform" --channel "General" --text "Deploy is done" --json
+  blumkin channel draft --team "Platform" --channel "General" --reply-to POST_ID --text "Thanks"
+  blumkin channel send --draft-id channel-send-... --yes
+
+Composes the post locally and sends nothing. The result shows the audience (team, channel,
+channel type, and who will read it) so you see the reach before `channel send --yes`. A reply
+needs the id of the post that starts the thread (`channel last --json`); Teams cannot reply to
+a reply. Needs `channel_write_scopes = true`.
+"""
+
+CHANNEL_SEND_EPILOG = """
+Example:
+
+\b
+  blumkin channel send --draft-id channel-send-... --yes
+
+Posts a draft made by `channel draft` to its channel, or as a reply in its thread, and prints
+the message id. This is visible to everyone in the channel, so `--yes` is required and a short
+cooldown applies between composing and sending. Needs `channel_write_scopes = true`.
 """
 
 CHANNEL_LAST_EPILOG = """
