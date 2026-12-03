@@ -261,6 +261,7 @@ class MessagePolicyConfig:
     forbid_unicode_dashes: bool = True
     honor_client_signature_suppression: bool = True
     require_consistent_mail_format: bool = True
+    require_formatting_for_structured_chat: bool = True
     require_teams_link: bool = True
 
 
@@ -1307,6 +1308,7 @@ _MESSAGE_POLICY_RULES = (
     "forbid_unicode_dashes",
     "honor_client_signature_suppression",
     "require_consistent_mail_format",
+    "require_formatting_for_structured_chat",
     "require_teams_link",
 )
 

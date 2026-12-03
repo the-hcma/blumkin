@@ -8675,6 +8675,18 @@ def chat_delete_cmd(
     help="Explicit chat id from `chat find` (exclusive with --with).",
 )
 @click.option("--text", required=True, help="Message body; use ASCII hyphens, not em dashes.")
+@click.option(
+    "--body-type",
+    "body_type",
+    type=click.Choice(["text", "markdown", "html"]),
+    default="text",
+    show_default=True,
+    help=(
+        "Microsoft (Teams) only; Google Chat accepts text only. How --text is authored: "
+        "text is sent as typed; markdown is rendered to HTML; "
+        "html is reduced to what Teams supports. A structured text body is refused."
+    ),
+)
 @click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
 @click.pass_context
 def chat_draft_cmd(
@@ -8682,6 +8694,7 @@ def chat_draft_cmd(
     with_name: str | None,
     chat_id: str | None,
     text: str,
+    body_type: str,
     as_json_flag: bool,
 ) -> None:
     """Compose a chat message locally (by --with name or --chat-id). Does not send.
@@ -8693,7 +8706,7 @@ def chat_draft_cmd(
     _dispatch(
         ctx,
         "chat.draft",
-        {"with": with_name, "chat_id": chat_id, "text": text},
+        {"with": with_name, "chat_id": chat_id, "text": text, "body_type": body_type},
         human=format_chat_draft_human,
         as_json_flag=as_json_flag,
     )
@@ -8729,6 +8742,18 @@ def chat_edit_cmd(
 @click.option("--chat-id", required=True, help="Teams chat id (from `chat find`).")
 @click.option("--message-id", required=True, help="Chat message id to edit (yours).")
 @click.option("--text", required=True, help="Replacement body; use ASCII hyphens, not em dashes.")
+@click.option(
+    "--body-type",
+    "body_type",
+    type=click.Choice(["text", "markdown", "html"]),
+    default="text",
+    show_default=True,
+    help=(
+        "Microsoft (Teams) only; Google Chat accepts text only. How --text is authored: "
+        "text is sent as typed; markdown is rendered to HTML; "
+        "html is reduced to what Teams supports. A structured text body is refused."
+    ),
+)
 @click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
 @click.pass_context
 def chat_edit_draft_cmd(
@@ -8736,6 +8761,7 @@ def chat_edit_draft_cmd(
     chat_id: str,
     message_id: str,
     text: str,
+    body_type: str,
     as_json_flag: bool,
 ) -> None:
     """Compose a replacement chat-message body locally. Does not edit yet.
@@ -8746,7 +8772,7 @@ def chat_edit_draft_cmd(
     _dispatch(
         ctx,
         "chat.edit-draft",
-        {"chat_id": chat_id, "message_id": message_id, "text": text},
+        {"chat_id": chat_id, "message_id": message_id, "text": text, "body_type": body_type},
         human=format_chat_edit_draft_human,
         as_json_flag=as_json_flag,
     )

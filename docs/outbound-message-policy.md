@@ -12,10 +12,11 @@ forbid_double_signature = true
 forbid_unicode_dashes = true
 honor_client_signature_suppression = true
 require_consistent_mail_format = true
+require_formatting_for_structured_chat = true
 require_teams_link = true
 ```
 
-Every rule defaults to `true`; set one to `false` to disable it for the profile. The full set is `forbid_double_signature`, `forbid_unicode_dashes`, `honor_client_signature_suppression`, `require_consistent_mail_format` and `require_teams_link`.
+Every rule defaults to `true`; set one to `false` to disable it for the profile. The full set is `forbid_double_signature`, `forbid_unicode_dashes`, `honor_client_signature_suppression`, `require_consistent_mail_format`, `require_formatting_for_structured_chat` and `require_teams_link`.
 
 `forbid_unicode_dashes` rejects `—`, `–`, `&mdash;`, `&ndash;`, and numeric HTML references for those characters; use the ASCII hyphen (`-`) instead.
 
@@ -24,6 +25,8 @@ Every rule defaults to `true`; set one to `false` to disable it for the profile.
 `forbid_double_signature` refuses a mail body whose last lines are already a sign-off (the configured `[mail.signature]` name, its first name, or a line of the configured signature) while Blumkin is about to append that signature. Drop the sign-off from the body, or pass `--no-signature`. It does not apply when the signature is suppressed or disabled.
 
 `require_consistent_mail_format` applies to HTML mail. It refuses a body that mixes font families or font sizes, and a body that fakes paragraph spacing with consecutive `<br>` tags instead of separate `<p>` paragraphs. Markdown and the default body type already render paragraphs as `<p>`. Fonts are the ones the text renders in, inherited down the HTML: unstyled text takes the `preferences.font_name` / `font_size` wrapper's font, text with no font set at all counts as the client default, so with no preference wrapper a body that sets a family on some elements and a size on others is mixed, `inherit` and `unset` keep the parent's font while `initial` and `revert` go back to the client default, `!important` is ignored, and the `font` shorthand and font lists (first family) are read. The signature is joined to the body with one blank line, is not checked against these rules (it is your own template), and is wrapped in the body's own font when the body sets one family and one size explicitly throughout, else in the preference font. HTML mail is already the default (`preferences.html_email`); `--body-type text` stays an explicit opt-out.
+
+`require_formatting_for_structured_chat` applies to `chat draft` and `chat edit-draft` on Microsoft (Teams) profiles with the default `--body-type text`. Google Chat profiles send plain text only: `--body-type markdown` and `html` are refused there and this rule is not applied. Teams shows a plain-text message with its paragraphs run together and its indentation lost, so a body with more than one blank-line-separated section and a list marker (`-`, `*`, `1.`), a `#` heading, a code fence or an indented block is refused with a message to use `--body-type markdown`. A short single-section message is never refused. `--body-type markdown` renders the body to HTML and `--body-type html` is reduced to what Teams supports (paragraphs, headings, lists, bold, italic, underline, strike, `http(s)` and `mailto` links, `pre`, `code`, `blockquote`, `br`; other tags are dropped with their text kept, `script` and `style` lose their content, and every attribute but a safe `href` is removed). The draft keeps the body type, and `chat send` and `chat edit` post it as HTML; the dash rule runs on the rendered body.
 
 `require_teams_link` applies to `calendar update --with`: it refuses to invite attendees to an event that has no Teams link. Pass `--teams` to attach a Teams meeting in the same update, or `--no-teams` to confirm an offline meeting. All-day events and personal Microsoft accounts are exempt. It applies to Microsoft profiles only: a Google profile is not checked, because the Google provider has no equivalent check yet. `calendar create` attaches a Teams meeting by default and never notifies anyone, so the rule is enforced at the step that adds attendees.
 

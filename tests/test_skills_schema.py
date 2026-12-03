@@ -432,6 +432,8 @@ _ARG_COERCE_VALUES = {
 
 
 _ENUM_VALUES = {
+    ("chat.draft", "--body-type"): ["text", "markdown", "html"],
+    ("chat.edit-draft", "--body-type"): ["text", "markdown", "html"],
     ("calendar.create", "--body-type"): ["html", "text"],
     ("docs.create", "--format"): ["markdown", "text"],
     ("docs.update", "--format"): ["markdown", "text"],

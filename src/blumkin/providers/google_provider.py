@@ -348,17 +348,28 @@ class GoogleWorkspaceProvider:
         text: str,
         with_name: str | None = None,
         chat_id: str | None = None,
+        body_type: str | None = None,
     ) -> dict[str, Any]:
         return await google_chat.chat_draft(
-            text=text, with_name=with_name, chat_id=chat_id, config=self._config
+            text=text,
+            with_name=with_name,
+            chat_id=chat_id,
+            body_type=body_type,
+            config=self._config,
         )
 
     async def chat_edit(self, *, draft_id: str) -> dict[str, Any]:
         return await google_chat.chat_edit(draft_id=draft_id, config=self._config)
 
-    async def chat_edit_draft(self, *, chat_id: str, message_id: str, text: str) -> dict[str, Any]:
+    async def chat_edit_draft(
+        self, *, chat_id: str, message_id: str, text: str, body_type: str | None = None
+    ) -> dict[str, Any]:
         return await google_chat.chat_edit_draft(
-            chat_id=chat_id, message_id=message_id, text=text, config=self._config
+            chat_id=chat_id,
+            message_id=message_id,
+            text=text,
+            body_type=body_type,
+            config=self._config,
         )
 
     async def chat_find(self, *, with_name: str) -> dict[str, Any]:

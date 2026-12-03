@@ -194,12 +194,13 @@ class WorkspaceProvider(Protocol):
         text: str,
         with_name: str | None = None,
         chat_id: str | None = None,
+        body_type: str | None = None,
     ) -> dict[str, Any]: ...
 
     async def chat_edit(self, *, draft_id: str) -> dict[str, Any]: ...
 
     async def chat_edit_draft(
-        self, *, chat_id: str, message_id: str, text: str
+        self, *, chat_id: str, message_id: str, text: str, body_type: str | None = None
     ) -> dict[str, Any]: ...
 
     async def chat_find(self, *, with_name: str) -> dict[str, Any]: ...

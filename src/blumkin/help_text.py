@@ -2167,6 +2167,10 @@ Examples:
 \b
   # By explicit chat id when the name is ambiguous
   blumkin chat draft --chat-id 19:abc... --text "Thanks!" --json
+\b
+  # Sections, lists or code: write Markdown, sent to Teams as HTML
+  blumkin chat draft --with "Sam Rivera" --body-type markdown --json \\
+    --text $'## Plan\\n\\n- step one\\n- step two'
 
 Composes the message only; send it with `chat send --draft-id ... --yes`. No
 one is notified by this step. Needs `wo1162425_scopes = true`. If `--with` is
