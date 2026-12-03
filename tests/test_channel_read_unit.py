@@ -1,0 +1,291 @@
+"""Teams channel reads behind the channel_scopes toggle (issue #850)."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from msgraph.generated.models.o_data_errors.main_error import MainError
+from msgraph.generated.models.o_data_errors.o_data_error import ODataError
+
+from blumkin.auth import BASE_SCOPES, CHANNEL_SCOPES, effective_scopes
+from blumkin.config import BlumkinConfig, load_config
+from blumkin.providers.kind import ProviderKind
+from blumkin.skills.channel import (
+    channel_last,
+    channel_list,
+    format_channel_last_human,
+    format_channel_list_human,
+)
+from blumkin.skills.dispatch import run_skill
+from blumkin.skills.errors import ScopeAddonDisabledError
+
+_TEAM = SimpleNamespace(id="t1", display_name="Platform")
+_OTHER = SimpleNamespace(id="t2", display_name="Platform Ops")
+
+
+def _channel(cid: str, name: str, kind: str = "standard") -> SimpleNamespace:
+    return SimpleNamespace(
+        id=cid, display_name=name, description=None, membership_type=SimpleNamespace(value=kind)
+    )
+
+
+def _post(mid: str, text: str, when: str, who: str = "Sam Rivera") -> SimpleNamespace:
+    return SimpleNamespace(
+        id=mid,
+        message_type=None,
+        body=SimpleNamespace(content=text, content_type=SimpleNamespace(value="text")),
+        created_date_time=when,
+        from_=SimpleNamespace(user=SimpleNamespace(display_name=who, id="u1")),
+    )
+
+
+def _cfg() -> BlumkinConfig:
+    return cast(BlumkinConfig, SimpleNamespace(client_id="x"))
+
+
+def _client(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    teams: list[Any] | None = None,
+    channels: list[Any] | None = None,
+    posts: list[Any] | None = None,
+    replies: list[Any] | None = None,
+    messages_error: Exception | None = None,
+) -> MagicMock:
+    client = MagicMock()
+    client.me.joined_teams.get = AsyncMock(
+        return_value=SimpleNamespace(value=teams if teams is not None else [_TEAM])
+    )
+    team = client.teams.by_team_id.return_value
+    team.channels.get = AsyncMock(
+        return_value=SimpleNamespace(
+            value=channels if channels is not None else [_channel("c1", "General")]
+        )
+    )
+    chan = team.channels.by_channel_id.return_value
+    if messages_error is not None:
+        chan.messages.get = AsyncMock(side_effect=messages_error)
+    else:
+        chan.messages.get = AsyncMock(
+            return_value=SimpleNamespace(value=posts or [], odata_next_link=None)
+        )
+    chan.messages.by_chat_message_id.return_value.replies.get = AsyncMock(
+        return_value=SimpleNamespace(value=replies or [])
+    )
+    monkeypatch.setattr("blumkin.skills.channel.create_graph_client", lambda _cfg: client)
+    return client
+
+
+# --- scopes and the toggle
+
+
+def test_a_profile_without_the_toggle_requests_exactly_the_base_scopes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "config.toml").write_text('[profiles.default]\nclient_id = "abc"\n')
+    assert effective_scopes(load_config()) == list(BASE_SCOPES)
+
+
+def test_the_toggle_adds_only_the_channel_read_scopes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "config.toml").write_text(
+        '[profiles.default]\nclient_id = "abc"\nchannel_scopes = true\n'
+    )
+    scopes = effective_scopes(load_config())
+    assert scopes == [*BASE_SCOPES, *CHANNEL_SCOPES]
+    assert CHANNEL_SCOPES == [
+        "Channel.ReadBasic.All",
+        "ChannelMessage.Read.All",
+        "Team.ReadBasic.All",
+    ]
+
+
+def test_a_personal_account_never_requests_the_channel_scopes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "config.toml").write_text(
+        '[profiles.default]\nclient_id = "abc"\naccount_type = "personal"\nchannel_scopes = true\n'
+    )
+    assert not set(CHANNEL_SCOPES) & set(effective_scopes(load_config()))
+
+
+@pytest.mark.parametrize("skill", ["channel.list", "channel.last"])
+def test_with_the_toggle_off_both_skills_refuse_before_any_graph_call(
+    skill: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    forbidden = MagicMock(side_effect=AssertionError("no Graph call with the toggle off"))
+    monkeypatch.setattr("blumkin.skills.channel.create_graph_client", forbidden)
+    config = SimpleNamespace(
+        provider=ProviderKind.MICROSOFT,
+        account_type="organizational",
+        channel_scopes=False,
+        wo1162425_scopes=False,
+        docs_scopes=False,
+    )
+    args = {"team": "Platform", "channel": "General"} if skill == "channel.last" else {"team": "P"}
+    with pytest.raises(ScopeAddonDisabledError, match="channel list / channel last") as err:
+        asyncio.run(run_skill(skill, args, config=cast(Any, config)))
+    assert "channel_scopes = true" in (err.value.hint or "")
+    assert "admin consent" in str(err.value)
+    forbidden.assert_not_called()
+
+
+# --- channel list
+
+
+def test_list_shows_each_channel_with_its_type(monkeypatch: pytest.MonkeyPatch) -> None:
+    _client(
+        monkeypatch,
+        channels=[_channel("c2", "Secret", "private"), _channel("c1", "General")],
+    )
+    payload = asyncio.run(channel_list(team="platform", config=_cfg()))
+    assert [(c["name"], c["type"]) for c in payload["items"]] == [
+        ("General", "standard"),
+        ("Secret", "private"),
+    ]
+    assert payload["team"] == {"id": "t1", "name": "Platform"}
+    assert "Secret [private] id=c2" in "\n".join(format_channel_list_human(payload))
+
+
+def test_an_ambiguous_team_name_is_refused_with_the_ids(monkeypatch: pytest.MonkeyPatch) -> None:
+    _client(monkeypatch, teams=[_TEAM, _OTHER])
+    with pytest.raises(ValueError, match=r"ambiguous team.*t1.*t2"):
+        asyncio.run(channel_list(team="Plat", config=_cfg()))
+
+
+def test_an_exact_team_name_wins_over_a_longer_match(monkeypatch: pytest.MonkeyPatch) -> None:
+    _client(monkeypatch, teams=[_TEAM, _OTHER])
+    payload = asyncio.run(channel_list(team="Platform", config=_cfg()))
+    assert payload["team"]["id"] == "t1"
+
+
+def test_a_team_can_be_given_by_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    _client(monkeypatch, teams=[_TEAM, _OTHER])
+    assert asyncio.run(channel_list(team="t2", config=_cfg()))["team"]["id"] == "t2"
+
+
+def test_an_unknown_team_is_not_found(monkeypatch: pytest.MonkeyPatch) -> None:
+    _client(monkeypatch)
+    with pytest.raises(LookupError, match="no team matched"):
+        asyncio.run(channel_list(team="Nope", config=_cfg()))
+
+
+# --- channel last
+
+
+def test_last_returns_newest_first_with_the_chat_last_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _client(
+        monkeypatch,
+        posts=[
+            _post("m1", "old", "2026-12-01T10:00:00Z"),
+            _post("m2", "new", "2026-12-02T10:00:00Z"),
+        ],
+    )
+    payload = asyncio.run(channel_last(team="Platform", channel="General", n=5, config=_cfg()))
+    assert [i["id"] for i in payload["items"]] == ["m2", "m1"]
+    first = payload["items"][0]
+    assert {"body_text", "body_html", "from_name", "created", "id"} <= set(first)
+    assert first["from_name"] == "Sam Rivera"
+    assert payload["channel"]["name"] == "General"
+    assert "Sam Rivera: new" in "\n".join(format_channel_last_human(payload))
+
+
+def test_last_honours_n_and_skips_system_events(monkeypatch: pytest.MonkeyPatch) -> None:
+    system = _post("sys", "joined", "2026-12-03T10:00:00Z")
+    system.message_type = SimpleNamespace(value="systemEventMessage")
+    _client(
+        monkeypatch,
+        posts=[
+            system,
+            _post("m2", "b", "2026-12-02T10:00:00Z"),
+            _post("m1", "a", "2026-12-01T10:00:00Z"),
+        ],
+    )
+    payload = asyncio.run(channel_last(team="Platform", channel="General", n=1, config=_cfg()))
+    assert [i["id"] for i in payload["items"]] == ["m2"]
+
+
+def test_replies_are_included_oldest_first_only_when_asked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _client(
+        monkeypatch,
+        posts=[_post("m1", "question", "2026-12-01T10:00:00Z")],
+        replies=[
+            _post("r2", "later", "2026-12-01T12:00:00Z"),
+            _post("r1", "first", "2026-12-01T11:00:00Z"),
+        ],
+    )
+    plain = asyncio.run(channel_last(team="Platform", channel="General", config=_cfg()))
+    assert plain["items"][0]["replies"] is None
+    with_replies = asyncio.run(
+        channel_last(team="Platform", channel="General", replies=True, config=_cfg())
+    )
+    assert [r["id"] for r in with_replies["items"][0]["replies"]] == ["r1", "r2"]
+    assert client.teams.by_team_id.called
+
+
+def test_an_ambiguous_channel_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    _client(monkeypatch, channels=[_channel("c1", "Dev Team"), _channel("c2", "Dev Ops")])
+    with pytest.raises(ValueError, match=r"ambiguous channel.*c1.*c2"):
+        asyncio.run(channel_last(team="Platform", channel="Dev", config=_cfg()))
+
+
+def test_n_must_be_positive() -> None:
+    with pytest.raises(ValueError, match="--n must be >= 1"):
+        asyncio.run(channel_last(team="p", channel="c", n=0, config=_cfg()))
+
+
+# --- failure modes
+
+
+def _odata(status: int, message: str) -> ODataError:
+    return ODataError(response_status_code=status, error=MainError(message=message))
+
+
+def test_a_missing_scope_403_names_the_toggle_and_the_consent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _client(monkeypatch, messages_error=_odata(403, "Missing scope permissions on the request"))
+    with pytest.raises(ScopeAddonDisabledError, match="channel scopes") as err:
+        asyncio.run(channel_last(team="Platform", channel="General", config=_cfg()))
+    assert "channel_scopes = true" in (err.value.hint or "")
+
+
+def test_a_private_channel_the_user_is_not_in_reads_as_not_a_member(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _client(
+        monkeypatch,
+        channels=[_channel("c9", "Secret", "private")],
+        messages_error=_odata(403, "Forbidden"),
+    )
+    with pytest.raises(PermissionError, match="not a member of the private channel 'Secret'"):
+        asyncio.run(channel_last(team="Platform", channel="Secret", config=_cfg()))
+
+
+def test_an_expired_session_stays_an_auth_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    _client(monkeypatch, messages_error=_odata(401, "token expired"))
+    with pytest.raises(ODataError):
+        asyncio.run(channel_last(team="Platform", channel="General", config=_cfg()))
+
+
+def test_google_refuses_channels() -> None:
+    from blumkin.providers.google_provider import GoogleWorkspaceProvider
+
+    provider = GoogleWorkspaceProvider.__new__(GoogleWorkspaceProvider)
+    with pytest.raises(ValueError, match="Microsoft Teams only"):
+        asyncio.run(provider.channel_list(team="x"))
+    with pytest.raises(ValueError, match="Microsoft Teams only"):
+        asyncio.run(provider.channel_last(team="x", channel="y"))

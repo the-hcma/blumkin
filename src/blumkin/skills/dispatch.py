@@ -25,6 +25,7 @@ from blumkin.providers import get_provider
 from blumkin.providers.kind import ProviderKind
 from blumkin.read_state import record_read, seconds_since_read
 from blumkin.skills import (
+    CHANNEL_SKILLS,
     CONFIG_SKILLS,
     DOCS_SKILLS,
     DRIVE_SKILLS,
@@ -185,6 +186,16 @@ _DRIVE_SCOPES_HINT = (
     "Set docs_scopes = true in config.toml (once the tenant has granted "
     "Files.ReadWrite), delete the token cache and auth record, then run "
     "`blumkin auth login`. On a Google profile no toggle is needed."
+)
+_CHANNEL_SCOPES_MESSAGE = (
+    "channel list / channel last need the Teams channel Graph scopes "
+    "(Team.ReadBasic.All, Channel.ReadBasic.All, ChannelMessage.Read.All), which are off. "
+    "ChannelMessage.Read.All needs tenant admin consent."
+)
+_CHANNEL_SCOPES_HINT = (
+    "Set channel_scopes = true in config.toml once the tenant admin has consented, delete "
+    "the token cache and auth record, then run `blumkin auth login`. Nothing was sent to "
+    "Graph. Channels are Microsoft Teams only."
 )
 _WO1162425_MESSAGE = (
     "WO1162425 add-on scopes are disabled. Calendar, mail, and chat read "
@@ -544,6 +555,15 @@ def _run_gates(
         and not config.docs_scopes
     ):
         raise ScopeAddonDisabledError(_DOCS_SCOPES_MESSAGE, hint=_DOCS_SCOPES_HINT)
+
+    # channel read skills need the Teams channel scopes (channel_scopes opt-in, issue #850).
+    if (
+        skill_id in CHANNEL_SKILLS
+        and config.provider is ProviderKind.MICROSOFT
+        and config.account_type != "personal"
+        and not config.channel_scopes
+    ):
+        raise ScopeAddonDisabledError(_CHANNEL_SCOPES_MESSAGE, hint=_CHANNEL_SCOPES_HINT)
 
     # drive skills reuse the same Microsoft grant (Files.ReadWrite via docs_scopes);
     # Google carries `drive` in its standard scope set (fail-fast in get_credentials).

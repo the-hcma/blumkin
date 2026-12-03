@@ -188,6 +188,12 @@ class WorkspaceProvider(Protocol):
         self, *, chat_id: str, expected_text: str, message_id: str
     ) -> dict[str, Any]: ...
 
+    async def channel_last(
+        self, *, team: str, channel: str, n: int = 5, replies: bool = False
+    ) -> dict[str, Any]: ...
+
+    async def channel_list(self, *, team: str) -> dict[str, Any]: ...
+
     async def chat_draft(
         self,
         *,

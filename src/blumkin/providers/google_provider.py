@@ -342,6 +342,14 @@ class GoogleWorkspaceProvider:
             chat_id=chat_id, expected_text=expected_text, message_id=message_id, config=self._config
         )
 
+    async def channel_last(
+        self, *, team: str, channel: str, n: int = 5, replies: bool = False
+    ) -> dict[str, Any]:
+        return self._channels_unsupported("channel last")
+
+    async def channel_list(self, *, team: str) -> dict[str, Any]:
+        return self._channels_unsupported("channel list")
+
     async def chat_draft(
         self,
         *,
@@ -814,6 +822,9 @@ class GoogleWorkspaceProvider:
             f"{op} not supported for provider=google "
             "(Meet get/transcription is intentionally not implemented; see docs/DECISIONS.md D8)"
         )
+
+    def _channels_unsupported(self, op: str) -> dict[str, Any]:
+        raise ValueError(f"{op} is Microsoft Teams only; not supported for provider=google")
 
     def _unsupported(self, op: str) -> dict[str, Any]:
         raise ValueError(f"{op} not supported for provider=google yet")

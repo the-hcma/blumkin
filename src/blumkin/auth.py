@@ -73,6 +73,16 @@ FILES_SCOPES = [
 ]
 
 
+# `channel list` / `channel last` read Teams channels (issue #850). Off until the tenant admin
+# has consented to ChannelMessage.Read.All and the user re-consents (channel_scopes in
+# config.toml), because requesting an ungranted scope breaks silent refresh.
+CHANNEL_SCOPES = [
+    "Channel.ReadBasic.All",
+    "ChannelMessage.Read.All",
+    "Team.ReadBasic.All",
+]
+
+
 class MissingScopeError(AuthError):
     """The stored grant does not cover every scope this build requests.
 
@@ -105,7 +115,15 @@ WO1162425_SCOPES = [
 # deliberately not in this set - auto-reply is a plain mailbox setting, not a
 # Teams/org-only feature.
 PERSONAL_ACCOUNT_UNSUPPORTED_SCOPES = frozenset(
-    {"Chat.Read", "Chat.ReadWrite", "OnlineMeetings.ReadWrite", "People.Read"}
+    {
+        "Channel.ReadBasic.All",
+        "ChannelMessage.Read.All",
+        "Chat.Read",
+        "Chat.ReadWrite",
+        "OnlineMeetings.ReadWrite",
+        "People.Read",
+        "Team.ReadBasic.All",
+    }
 )
 
 _token_cache = SerializableTokenCache()
@@ -249,6 +267,8 @@ def effective_scopes(config: BlumkinConfig | None = None) -> list[str]:
     scopes = list(BASE_SCOPES)
     if cfg.docs_scopes:
         scopes.extend(DOCS_SCOPES)
+    if cfg.channel_scopes:
+        scopes.extend(CHANNEL_SCOPES)
     if cfg.files_scopes:
         scopes.extend(FILES_SCOPES)
     if cfg.wo1162425_scopes:
@@ -335,6 +355,7 @@ def status_dict(config: BlumkinConfig | None = None) -> dict[str, Any]:
         "account_type": cfg.account_type,
         "auth_record": "auth_record" in bundle,
         "client_id_configured": bool(cfg.client_id),
+        "channel_scopes": cfg.channel_scopes,
         "config_dir": str(cfg.config_dir),
         "config_path": str(cfg.config_path),
         "docs_scopes": cfg.docs_scopes,

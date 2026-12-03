@@ -32,6 +32,10 @@ SKILL_METHOD_OVERRIDES: dict[str, str] = {
 # applied in the dispatch layer only when the active provider is Microsoft.
 DOCS_SKILLS: frozenset[str] = frozenset({"docs.create", "docs.update"})
 
+# Skills that need the Microsoft `channel_scopes` opt-in (issue #850): the Teams channel
+# read scopes. Google has no Teams channels, so the provider refuses them there.
+CHANNEL_SKILLS: frozenset[str] = frozenset({"channel.last", "channel.list"})
+
 # Skills gated on `wo1162425_scopes` (Microsoft add-on grant). `mail.auto-reply` is
 # gated only when it is actually changing a setting - handled in the dispatch layer.
 WO1162425_SKILLS: frozenset[str] = frozenset(
@@ -53,6 +57,8 @@ WO1162425_SKILLS: frozenset[str] = frozenset(
 # in the dispatch layer instead of hitting a Graph 400/403.
 PERSONAL_ACCOUNT_UNSUPPORTED_SKILLS: frozenset[str] = frozenset(
     {
+        "channel.last",
+        "channel.list",
         "chat.attachments",
         "chat.attachments.download",
         "chat.delete",
@@ -704,6 +710,52 @@ SKILLS: list[SkillSpec] = [
         notifies_others=False,
         scopes=[],
         args=[],
+    ),
+    SkillSpec(
+        id="channel.last",
+        cli=["blumkin", "channel", "last"],
+        summary=(
+            "Show the latest posts of one Teams channel, newest first, optionally with thread "
+            "replies (requires channel_scopes; Microsoft only; read-only)"
+        ),
+        mutates=False,
+        notifies_others=False,
+        scopes=["ChannelMessage.Read.All", "Channel.ReadBasic.All", "Team.ReadBasic.All"],
+        args=[
+            {"name": "--channel", "required": True, "type": "string", "note": "name or id"},
+            {"name": "--n", "required": False, "type": "int", "note": "default 5"},
+            {
+                "name": "--replies",
+                "required": False,
+                "type": "flag",
+                "note": "include each post's thread replies",
+            },
+            {
+                "name": "--team",
+                "required": True,
+                "type": "string",
+                "note": "name or id of a team you belong to; refuses if several match",
+            },
+        ],
+    ),
+    SkillSpec(
+        id="channel.list",
+        cli=["blumkin", "channel", "list"],
+        summary=(
+            "List the channels of one Teams team with each channel's type "
+            "(requires channel_scopes; Microsoft only; read-only)"
+        ),
+        mutates=False,
+        notifies_others=False,
+        scopes=["Channel.ReadBasic.All", "Team.ReadBasic.All"],
+        args=[
+            {
+                "name": "--team",
+                "required": True,
+                "type": "string",
+                "note": "name or id of a team you belong to; refuses if several match",
+            },
+        ],
     ),
     SkillSpec(
         id="chat.attachments",
