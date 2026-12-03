@@ -81,6 +81,10 @@ def test_sanitizer_drops_script_and_style_with_their_content() -> None:
     assert sanitize_chat_html("<p>a</p><script>alert(1)</script><style>p{}</style>") == "<p>a</p>"
 
 
+def test_sanitizer_ends_an_unclosed_head_when_the_body_starts() -> None:
+    assert sanitize_chat_html("<head><title>T</title><body><p>Hello</p></body>") == "<p>Hello</p>"
+
+
 def test_sanitizer_removes_attributes_except_a_safe_href() -> None:
     out = sanitize_chat_html(
         '<p onclick="x()" style="color:red"><a href="https://x.io" id="1">l</a></p>'

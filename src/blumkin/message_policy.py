@@ -417,6 +417,8 @@ class _ChatHtmlSanitizer(HTMLParser):
         self._skip_tag = ""
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self._skip_depth and self._skip_tag == "head" and tag == "body":
+            self._skip_depth = 0  # HTML lets `</head>` be omitted: the body ends the head
         if self._skip_depth:
             if tag == self._skip_tag:
                 self._skip_depth += 1
