@@ -2241,10 +2241,10 @@ Example:
   blumkin channel list --team "Platform" --json
 
 Lists the channels of one team you belong to, each with its type (`standard`, `private` or
-`shared`) and id. Shared channels (from another team or tenant) are included, marked
-`shared`. A private channel you are not a member of is not visible, so the output says so. A
-team name that matches several teams is refused with the ids to choose from. `blumkin team
-list` shows the teams you can name.
+`shared`) and id. Shared channels are included, type `shared`; one hosted by another team or
+tenant also has `shared_in: true` and cannot be read with `channel last` yet. A private channel
+you are not a member of is not visible, so the output says so. A team name that matches several
+teams is refused with the ids to choose from. `blumkin team list` shows the teams you can name.
 """
 
 TEAM_EPILOG = """

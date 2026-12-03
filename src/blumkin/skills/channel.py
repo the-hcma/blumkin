@@ -33,7 +33,7 @@ _CHANNEL_SCOPES_HINT = (
 _TEAMS_NOTE = "Only teams you have joined are listed; Graph cannot show teams you are not in."
 _CHANNELS_NOTE = (
     "A private channel appears only if you are a member, so one that is missing may exist; "
-    "shared channels are listed with type 'shared'."
+    "shared channels are listed with type 'shared' (shared_in marks ones hosted elsewhere)."
 )
 _PAGE_SIZE = 50
 # Graph orders channel posts by the last activity of the whole thread, not by when the root
@@ -78,15 +78,16 @@ async def channel_list(
 ) -> dict[str, Any]:
     """The channels of one team the user belongs to, with each channel's type.
 
-    Standard and private channels come from the team itself (a private channel only if the
-    caller is a member); shared channels, which live in another team or tenant, come from the
-    team's ``incomingChannels``. ``notes`` says what Graph cannot show.
+    Standard, private and hosted shared channels come from the team itself (a private channel
+    only if the caller is a member); shared channels hosted by another team or tenant come
+    from the team's ``incomingChannels`` and carry ``shared_in: true``. ``notes`` says what
+    Graph cannot show.
     """
     cfg = config or load_config()
     client = create_graph_client(cfg)
     resolved = await _resolve_team(client, team)
     channels = await _team_channels(client, resolved)
-    items = [_channel_to_dict(channel) for channel in channels]
+    items = channels
     items.sort(key=lambda item: str(item["name"]).casefold())
     return {"items": items, "notes": [_CHANNELS_NOTE], "team": resolved}
 
@@ -186,21 +187,34 @@ async def _resolve_channel(client: Any, team: dict[str, Any], channel: str) -> d
         # Only on a miss: a shared channel is hosted by another team (possibly another
         # tenant), so it cannot be read through this team's id. Say that, not "no match".
         shared = [
-            _channel_to_dict(c)
+            _channel_to_dict(c, shared_in=True)
             for c in await _shared_channels(client, team, {c["id"] for c in channels})
         ]
-        if any(needle == c["id"] or needle.casefold() == c["name"].casefold() for c in shared):
+        try:
+            found = _pick(shared, needle, kind="channel")
+        except LookupError:
+            found = None  # no shared match either: the original "no channel matched" stands
+        if found is not None:
             raise ChannelSelectorError(
-                f"{needle!r} is a channel shared into team {team['name']!r} from another team; "
-                "reading shared channels is not supported yet"
+                f"{found['name']!r} is a channel shared into team {team['name']!r} from "
+                "another team; reading channels hosted elsewhere is not supported yet"
             ) from None
         raise
 
 
-async def _team_channels(client: Any, team: dict[str, Any]) -> list[Any]:
-    """Every channel of the team plus those shared into it (for listing, not reading)."""
+async def _team_channels(client: Any, team: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every channel of the team as dicts, plus those shared into it from elsewhere.
+
+    The team's own ``/channels`` call already returns the shared channels the team hosts
+    itself (type ``shared``, readable). Channels hosted by another team or tenant come from
+    ``incomingChannels`` and carry ``shared_in: true``; they are listed but not readable yet.
+    """
     own = await _own_channels(client, team)
-    return [*own, *await _shared_channels(client, team, {str(c.id) for c in own})]
+    shared = await _shared_channels(client, team, {str(c.id) for c in own})
+    return [
+        *(_channel_to_dict(c) for c in own),
+        *(_channel_to_dict(c, shared_in=True) for c in shared),
+    ]
 
 
 async def _own_channels(client: Any, team: dict[str, Any]) -> list[Any]:
@@ -259,12 +273,13 @@ def _pick(rows: list[Any], needle: str, *, kind: str) -> Any:
     return matches[0]
 
 
-def _channel_to_dict(channel: Any) -> dict[str, Any]:
+def _channel_to_dict(channel: Any, *, shared_in: bool = False) -> dict[str, Any]:
     kind = getattr(channel, "membership_type", None)
     return {
         "description": getattr(channel, "description", None),
         "id": str(channel.id),
         "name": str(channel.display_name or ""),
+        "shared_in": shared_in,
         "type": str(getattr(kind, "value", kind) or "standard"),
     }
 

@@ -789,3 +789,36 @@ def test_team_list_is_refused_on_a_personal_microsoft_account(
     )
     with pytest.raises(Exception, match="personal"):
         asyncio.run(run_skill("team.list", {}, config=cast(Any, config)))
+
+
+def test_a_partial_name_of_a_shared_in_channel_gets_the_shared_explanation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from blumkin.skills.errors import ChannelSelectorError
+
+    _client(monkeypatch, shared=[_channel("c3", "Partners", "shared")])
+    with pytest.raises(ChannelSelectorError, match="'Partners' is a channel shared into team"):
+        asyncio.run(channel_last(team="Platform", channel="Partn", config=_cfg()))
+
+
+def test_channel_list_marks_only_channels_hosted_elsewhere_as_shared_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _client(
+        monkeypatch,
+        channels=[_channel("c1", "Own shared", "shared")],
+        shared=[_channel("c3", "Partners", "shared")],
+    )
+    payload = asyncio.run(channel_list(team="Platform", config=_cfg()))
+    assert {c["name"]: c["shared_in"] for c in payload["items"]} == {
+        "Own shared": False,
+        "Partners": True,
+    }
+
+
+def test_channel_last_reads_a_shared_channel_the_team_hosts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _client(monkeypatch, channels=[_channel("c1", "Own shared", "shared")])
+    payload = asyncio.run(channel_last(team="Platform", channel="Own shared", config=_cfg()))
+    assert payload["channel"]["name"] == "Own shared"
