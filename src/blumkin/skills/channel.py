@@ -8,9 +8,12 @@ the same field names as ``chat last`` (``body_text``, ``body_html``, ``from_name
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from typing import Any
 
+import httpx
+from azure.core.exceptions import ClientAuthenticationError
 from msgraph.generated.models.body_type import BodyType
 from msgraph.generated.models.chat_message import ChatMessage
 from msgraph.generated.models.item_body import ItemBody
@@ -51,7 +54,8 @@ _CHANNEL_WRITE_SCOPES_HINT = (
     "consent, but the read scopes do), then delete the token cache and auth record and run "
     "`blumkin auth login`."
 )
-_MIN_CLAIM_SECONDS = 120
+_CLAIM_SECONDS = 600
+_POST_BUDGET_SECONDS = 300  # well inside the claim, so it cannot lapse mid-post
 _PAGE_SIZE = 50
 # Graph orders channel posts by the last activity of the whole thread, not by when the root
 # was posted, so the newest root can sit behind older busy threads: scan this many pages
@@ -244,24 +248,25 @@ async def channel_send(
     cfg = config or load_config()
     draft = _require_channel_draft(cfg, draft_id)
     body = _draft_body(cfg, draft)  # local checks first, so a refusal here claims nothing
-    # The claim must outlive one Graph call, whose own timeout is graph_timeout_seconds.
-    ttl = max(_MIN_CLAIM_SECONDS, 2 * int(cfg.graph_timeout_seconds))
-    if not claim_draft(cfg, draft_id, ttl_seconds=ttl):
+    if not claim_draft(cfg, draft_id, ttl_seconds=_CLAIM_SECONDS):
         raise ValueError(
             f"draft {draft_id!r} is already being sent, or a send ended with an unknown "
-            f"result; check `channel last` before trying again, or wait {ttl} seconds"
+            f"result; check `channel last` before trying again, or wait {_CLAIM_SECONDS} seconds"
         )
     team, channel = draft["team"], draft["channel"]
     client = create_graph_client(cfg)
     builder = client.teams.by_team_id(team["id"]).channels.by_channel_id(channel["id"])
     reply_to = draft.get("reply_to")
+    target = (
+        builder.messages.by_chat_message_id(str(reply_to)).replies if reply_to else builder.messages
+    )
     try:
-        if reply_to:
-            created = await builder.messages.by_chat_message_id(str(reply_to)).replies.post(
-                ChatMessage(body=body)
-            )
-        else:
-            created = await builder.messages.post(ChatMessage(body=body))
+        # Bound the whole call (the Graph client's own timeouts are per phase and its retry
+        # middleware can wait on Retry-After) well inside the claim, so the claim cannot lapse
+        # while this post is still in flight; an overrun is an unknown outcome (claim kept).
+        created = await asyncio.wait_for(
+            target.post(ChatMessage(body=body)), timeout=_POST_BUDGET_SECONDS
+        )
     except ODataError as err:
         status = getattr(err, "response_status_code", None)
         if isinstance(status, int) and status < 500:
@@ -269,6 +274,10 @@ async def channel_send(
         raise _translate(
             err, what=f"posting to channel {channel['name']!r}", channel=channel, write=True
         ) from err
+    except Exception as err:
+        if _failed_before_send(err):
+            release_claim(cfg, draft_id)  # the request never left: safe to retry
+        raise
     if created is None:
         raise RuntimeError("channel message create returned empty response")
     return {
@@ -277,6 +286,11 @@ async def channel_send(
         "reply_to": reply_to,
         "team": team,
     }
+
+
+def _failed_before_send(err: BaseException) -> bool:
+    """True when the failure proves the request never reached Graph (sign-in or connect)."""
+    return isinstance(err, ClientAuthenticationError | httpx.ConnectError | httpx.ConnectTimeout)
 
 
 def _draft_body(cfg: BlumkinConfig, draft: dict[str, Any]) -> ItemBody:

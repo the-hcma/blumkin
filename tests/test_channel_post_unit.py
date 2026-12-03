@@ -506,3 +506,34 @@ def test_a_policy_refusal_at_send_time_claims_nothing(
     with pytest.raises(ValueError, match="dash"):
         asyncio.run(channel_send(draft_id="channel-send-bad", config=cfg))
     assert claim_draft(cfg, "channel-send-bad") is True  # still free to fix and retry
+
+
+def test_a_sign_in_failure_before_the_request_leaves_releases_the_claim(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from azure.core.exceptions import ClientAuthenticationError
+
+    client = _client(monkeypatch, post_error=ClientAuthenticationError("no token"))
+    draft_id = _draft(cfg)["draft"]["id"]
+    with pytest.raises(ClientAuthenticationError):
+        asyncio.run(channel_send(draft_id=draft_id, config=cfg))
+    chan = client.teams.by_team_id.return_value.channels.by_channel_id.return_value
+    chan.messages.post = AsyncMock(return_value=_created())
+    assert asyncio.run(channel_send(draft_id=draft_id, config=cfg))["message"]["id"] == "m9"
+
+
+def test_a_post_that_outlives_its_budget_is_cut_off_and_keeps_the_claim(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("blumkin.skills.channel._POST_BUDGET_SECONDS", 0.05)
+
+    async def slow(_message: Any) -> Any:
+        await asyncio.sleep(5)
+
+    client = _client(monkeypatch)
+    client.teams.by_team_id.return_value.channels.by_channel_id.return_value.messages.post = slow
+    draft_id = _draft(cfg)["draft"]["id"]
+    with pytest.raises(TimeoutError):
+        asyncio.run(channel_send(draft_id=draft_id, config=cfg))
+    with pytest.raises(ValueError, match="unknown result"):
+        asyncio.run(channel_send(draft_id=draft_id, config=cfg))
