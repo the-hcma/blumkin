@@ -496,3 +496,19 @@ def test_replies_complete_is_false_in_the_payload_when_a_thread_is_capped(
         channel_last(team="Platform", channel="General", replies=True, config=_cfg())
     )
     assert payload["items"][0]["replies_complete"] is False
+
+
+def test_system_event_replies_are_hidden_like_system_event_posts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    system = _post("sys", "member added", "2026-12-01T11:30:00Z")
+    system.message_type = SimpleNamespace(value="systemEventMessage")
+    _client(
+        monkeypatch,
+        posts=[_post("m1", "q", "2026-12-01T10:00:00Z")],
+        replies=[_post("r1", "answer", "2026-12-01T11:00:00Z"), system],
+    )
+    payload = asyncio.run(
+        channel_last(team="Platform", channel="General", replies=True, config=_cfg())
+    )
+    assert [r["id"] for r in payload["items"][0]["replies"]] == ["r1"]

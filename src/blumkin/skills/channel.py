@@ -126,7 +126,7 @@ async def _replies(builder: Any, message_id: str) -> tuple[list[dict[str, Any]],
         lambda link: replies.with_url(link).get(),
         max_pages=_MAX_LIST_PAGES,
     )
-    found = [_message_to_dict(msg) for msg in rows]
+    found = [_message_to_dict(msg) for msg in rows if _is_ordinary_message(msg)]
     return sorted(found, key=lambda item: str(item["created"] or "")), complete
 
 

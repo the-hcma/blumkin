@@ -206,7 +206,9 @@ Teams/people portion of that flag, since personal accounts can never be
 granted them).
 
 Never available on a personal account, regardless of config: `Chat.Read`,
-`Chat.ReadWrite`, `OnlineMeetings.ReadWrite`, `People.Read`. `chat.*`,
+`Chat.ReadWrite`, `OnlineMeetings.ReadWrite`, `People.Read`, and the channel
+scopes (`Team.ReadBasic.All`, `Channel.ReadBasic.All`, `ChannelMessage.Read.All`,
+from `channel_scopes`). `chat.*`, `channel.*`,
 `meeting.*`, and `people.resolve` fail closed with a usage error explaining
 why - this is by design, not a bug to work around.
 
