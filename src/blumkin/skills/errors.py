@@ -197,9 +197,9 @@ class FreshnessRequiredError(ValueError):
 
 
 class ChannelSelectorError(ValueError):
-    """A ``channel`` team or channel name that is ambiguous or matches nothing.
+    """A ``channel`` team or channel name that matches more than one team or channel.
 
-    Typed so it is classified before the ``ValueError`` message heuristics: a team named
+    A name that matches nothing is a plain ``LookupError`` (``not_found``). Typed so it is classified before the ``ValueError`` message heuristics: a team named
     "Missing Persons" must not read as ``auth_required``.
     """
 
