@@ -360,3 +360,65 @@ def test_a_successful_send_retires_the_draft_so_it_cannot_post_twice(
     provider.channel_send.assert_awaited_once()
     assert seconds_since_composed(cfg, "channel-send-1") is None
     assert composed_content(cfg, "channel-send-1") is None
+
+
+def test_a_name_is_refused_at_draft_time_when_the_shared_lookup_failed(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.skills.errors import ChannelSelectorError
+
+    client = _client(monkeypatch, channels=[_channel("c1", "Partners")])
+    client.teams.by_team_id.return_value.incoming_channels.get = AsyncMock(
+        side_effect=_odata(503, "unavailable")
+    )
+    with pytest.raises(ChannelSelectorError, match="pass the channel id"):
+        _draft(cfg, channel="Partners")
+    assert _draft(cfg, channel="c1")["channel"]["id"] == "c1"  # an owned id still works
+
+
+def test_a_second_send_of_a_claimed_draft_is_refused(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.compose_state import claim_draft
+
+    client = _client(monkeypatch)
+    draft_id = _draft(cfg)["draft"]["id"]
+    assert claim_draft(cfg, draft_id) is True  # another sender holds the draft
+    with pytest.raises(ValueError, match="already being sent"):
+        asyncio.run(channel_send(draft_id=draft_id, config=cfg))
+    chan = client.teams.by_team_id.return_value.channels.by_channel_id.return_value
+    chan.messages.post.assert_not_called()
+
+
+def test_a_failed_post_releases_the_claim_so_the_draft_can_be_retried(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _client(monkeypatch, post_error=_odata(500, "boom"))
+    draft_id = _draft(cfg)["draft"]["id"]
+    with pytest.raises(ODataError):
+        asyncio.run(channel_send(draft_id=draft_id, config=cfg))
+    chan = client.teams.by_team_id.return_value.channels.by_channel_id.return_value
+    chan.messages.post = AsyncMock(return_value=_created())
+    sent = asyncio.run(channel_send(draft_id=draft_id, config=cfg))
+    assert sent["message"]["id"] == "m9"
+
+
+def test_two_sends_racing_on_one_draft_post_once(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _client(monkeypatch)
+    draft_id = _draft(cfg)["draft"]["id"]
+
+    async def both() -> list[Any]:
+        return list(
+            await asyncio.gather(
+                channel_send(draft_id=draft_id, config=cfg),
+                channel_send(draft_id=draft_id, config=cfg),
+                return_exceptions=True,
+            )
+        )
+
+    results = asyncio.run(both())
+    chan = client.teams.by_team_id.return_value.channels.by_channel_id.return_value
+    assert chan.messages.post.await_count == 1
+    assert sum(isinstance(r, ValueError) for r in results) == 1

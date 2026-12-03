@@ -66,6 +66,54 @@ def clear_composed(config: BlumkinConfig, artifact_id: str) -> None:
     _locked_update(config, _pop)
 
 
+# How long a send's claim on a draft holds. It outlives any one Graph call, and a process that
+# died mid-send stops blocking a retry once it lapses.
+_CLAIM_TTL_SECONDS = 120
+
+
+def claim_draft(config: BlumkinConfig, artifact_id: str) -> bool:
+    """Take an exclusive claim on a composed draft before emitting it.
+
+    Returns ``True`` when this caller now owns the draft and may post it, ``False`` when the
+    draft is unknown or another sender claimed it within ``_CLAIM_TTL_SECONDS``. The check and
+    the claim happen in one locked transaction, so two concurrent sends of the same draft
+    cannot both win. A re-compose (``record_composed``) replaces the entry and so drops the
+    claim; ``clear_composed`` after a successful emit removes it with the draft.
+    """
+    won = False
+
+    def _claim(entries: dict[str, dict[str, Any]]) -> None:
+        nonlocal won
+        entry = entries.get(artifact_id)
+        if entry is None:
+            return
+        held = entry.get("claimed_at")
+        if isinstance(held, str):
+            try:
+                if (datetime.now(UTC) - datetime.fromisoformat(held)).total_seconds() < (
+                    _CLAIM_TTL_SECONDS
+                ):
+                    return
+            except ValueError, TypeError:
+                pass  # an unreadable claim is treated as lapsed
+        entry["claimed_at"] = _now_iso()
+        won = True
+
+    _locked_update(config, _claim)
+    return won
+
+
+def release_claim(config: BlumkinConfig, artifact_id: str) -> None:
+    """Drop a claim after a failed emit so the draft can be retried."""
+
+    def _release(entries: dict[str, dict[str, Any]]) -> None:
+        entry = entries.get(artifact_id)
+        if entry is not None:
+            entry.pop("claimed_at", None)
+
+    _locked_update(config, _release)
+
+
 def composed_content(config: BlumkinConfig, artifact_id: str) -> Any | None:
     """The ``content`` stashed by ``record_composed(..., content=...)`` for
     ``artifact_id``, or ``None`` if it was never recorded with content (mail's

@@ -19,7 +19,7 @@ from msgraph.generated.teams.item.channels.item.messages.messages_request_builde
     MessagesRequestBuilder,
 )
 
-from blumkin.compose_state import composed_content, record_composed
+from blumkin.compose_state import claim_draft, composed_content, record_composed, release_claim
 from blumkin.config import BlumkinConfig, load_config
 from blumkin.graph import create_graph_client, request_config
 from blumkin.message_policy import sanitize_chat_html, validate_outbound_text
@@ -188,7 +188,7 @@ async def channel_draft(
     body_text, kind = _compose_chat_body(text, body_type, config=cfg)
     client = create_graph_client(cfg)
     resolved_team = await _resolve_team(client, team)
-    resolved_channel = await _resolve_channel(client, resolved_team, channel)
+    resolved_channel = await _resolve_channel(client, resolved_team, channel, strict=True)
     root_id = (reply_to or "").strip() or None
     if reply_to is not None and root_id is None:
         raise ValueError("--reply-to must be a message id")
@@ -235,6 +235,19 @@ async def channel_send(
     """Post a draft made by ``channel draft``: a new post, or a reply in its thread."""
     cfg = config or load_config()
     draft = _require_channel_draft(cfg, draft_id)
+    if not claim_draft(cfg, draft_id):
+        raise ValueError(
+            f"draft {draft_id!r} is already being sent; if that send failed, wait a couple of "
+            "minutes or run `channel draft` again"
+        )
+    try:
+        return await _post_draft(cfg, draft)
+    except BaseException:
+        release_claim(cfg, draft_id)  # a failed post leaves the draft retryable
+        raise
+
+
+async def _post_draft(cfg: BlumkinConfig, draft: dict[str, Any]) -> dict[str, Any]:
     kind = str(draft.get("body_type") or "text")
     content = str(draft["text"])
     if kind != "text":
@@ -339,7 +352,16 @@ async def _joined_teams(client: Any) -> list[dict[str, Any]]:
     ]
 
 
-async def _resolve_channel(client: Any, team: dict[str, Any], channel: str) -> dict[str, Any]:
+async def _resolve_channel(
+    client: Any, team: dict[str, Any], channel: str, *, strict: bool = False
+) -> dict[str, Any]:
+    """The team's channel named or identified by ``channel``.
+
+    ``strict`` is for callers whose choice has a blast radius (a draft): when the shared-in
+    lookup failed, a name is refused rather than resolved against an incomplete candidate
+    set, because a same-named shared channel might have been the one meant. An exact id of
+    an owned channel never needs that lookup, so it always works.
+    """
     needle = channel.strip()
     if not needle:
         raise ValueError("--channel is required")
@@ -353,6 +375,12 @@ async def _resolve_channel(client: Any, team: dict[str, Any], channel: str) -> d
     picked = _pick(
         [*own, *(_channel_to_dict(c, shared_in=True) for c in shared)], needle, kind="channel"
     )
+    if degraded is not None and strict:
+        raise ChannelSelectorError(
+            f"could not check the channels shared into team {team['name']!r} (HTTP {degraded}), "
+            f"so the name {needle!r} might be ambiguous; pass the channel id from "
+            "`channel list --json`, or retry"
+        )
     if degraded is not None and str(picked["name"]).casefold() != needle.casefold():
         # The shared-in lookup failed, so a partial name that picked an owned channel might
         # really mean a shared-in one: refuse to guess instead of reading the wrong channel.
