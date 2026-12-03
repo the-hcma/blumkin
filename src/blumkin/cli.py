@@ -45,6 +45,7 @@ from blumkin.auth import (
     MissingScopeError,
     SecretWriteError,
     SecretWriteTimeoutError,
+    channel_scope_report,
 )
 from blumkin.auth_setup import (
     ACCOUNT_TYPES,
@@ -7119,6 +7120,21 @@ def _vaulted_client_id_or_secret_present(cfg: BlumkinConfig) -> bool:
     return app_secret_backend(cfg, "ms_client_id") == "keyring"
 
 
+def _channel_scope_lines(report: dict[str, Any]) -> list[str]:
+    if not report.get("applicable"):
+        return []
+    lines = [
+        f"channel_scopes: read={report['read_toggle']} write={report['write_toggle']}",
+        f"  requested: {', '.join(report['requested']) or '(none)'}",
+        f"  granted: {', '.join(report['granted']) or '(none)'}",
+    ]
+    if report["missing"]:
+        lines.append(f"  missing: {', '.join(report['missing'])}")
+    if report["next_step"]:
+        lines.append(f"  next: {report['next_step']}")
+    return lines
+
+
 @main.command(epilog=help_text.DOCTOR_EPILOG)
 @click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
 @click.pass_context
@@ -7258,6 +7274,7 @@ def doctor(ctx: click.Context, as_json_flag: bool) -> None:
             "source_tree": str(tree) if tree is not None else None,
         },
         "capabilities": capabilities,
+        "channel_scopes": channel_scope_report(cfg, status.get("granted_scopes") or []),
         "account_type": cfg.account_type,
         "wo1162425_scopes": cfg.wo1162425_scopes,
         "problems": problems,
@@ -7308,6 +7325,7 @@ def doctor(ctx: click.Context, as_json_flag: bool) -> None:
         emit_lines([f"account_type: {cfg.account_type}"])
         emit_lines([f"wo1162425_scopes: {cfg.wo1162425_scopes}"])
         emit_lines([f"requested_scopes: {', '.join(status.get('requested_scopes') or [])}"])
+        emit_lines(_channel_scope_lines(payload["channel_scopes"]))
         emit_lines([f"token_storage_backend: {status.get('token_storage_backend', 'file')}"])
         locked_text = "unknown" if keychain_locked is None else ("yes" if keychain_locked else "no")
         emit_lines(

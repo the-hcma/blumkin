@@ -16,7 +16,7 @@ from msal import SerializableTokenCache
 from blumkin import keychain_unlock, secret_store
 from blumkin.app_secrets import read_app_secret
 from blumkin.config import BlumkinConfig, load_config
-from blumkin.providers.kind import ProviderConfigError
+from blumkin.providers.kind import ProviderConfigError, ProviderKind
 from blumkin.secret_store import SecretWriteError as SecretWriteError
 from blumkin.secret_store import SecretWriteTimeoutError as SecretWriteTimeoutError
 
@@ -83,6 +83,13 @@ CHANNEL_SCOPES = [
 ]
 
 
+# Posting to a channel (issue #855). A separate toggle (`channel_write_scopes`) because the
+# write scope has its own consent; turning it on also turns the read scopes on.
+CHANNEL_WRITE_SCOPES = [
+    "ChannelMessage.Send",
+]
+
+
 class MissingScopeError(AuthError):
     """The stored grant does not cover every scope this build requests.
 
@@ -118,6 +125,7 @@ PERSONAL_ACCOUNT_UNSUPPORTED_SCOPES = frozenset(
     {
         "Channel.ReadBasic.All",
         "ChannelMessage.Read.All",
+        "ChannelMessage.Send",
         "Chat.Read",
         "Chat.ReadWrite",
         "OnlineMeetings.ReadWrite",
@@ -269,6 +277,8 @@ def effective_scopes(config: BlumkinConfig | None = None) -> list[str]:
         scopes.extend(DOCS_SCOPES)
     if cfg.channel_scopes:
         scopes.extend(CHANNEL_SCOPES)
+    if cfg.channel_write_scopes:
+        scopes.extend(CHANNEL_WRITE_SCOPES)
     if cfg.files_scopes:
         scopes.extend(FILES_SCOPES)
     if cfg.wo1162425_scopes:
@@ -276,6 +286,37 @@ def effective_scopes(config: BlumkinConfig | None = None) -> list[str]:
     if cfg.account_type == "personal":
         scopes = [s for s in scopes if s not in PERSONAL_ACCOUNT_UNSUPPORTED_SCOPES]
     return scopes
+
+
+def channel_scope_report(cfg: BlumkinConfig, granted: Iterable[str]) -> dict[str, Any]:
+    """Channel scopes this profile requests versus what its cached token holds (issue #855).
+
+    ``applicable`` is false off Microsoft and on a personal account, which never get them.
+    """
+    if cfg.provider is not ProviderKind.MICROSOFT or cfg.account_type == "personal":
+        return {"applicable": False}
+    channel_scopes = {*CHANNEL_SCOPES, *CHANNEL_WRITE_SCOPES}
+    requested = [s for s in effective_scopes(cfg) if s in channel_scopes]
+    held = {s.casefold() for s in granted}  # scope names compare case-insensitively
+    missing = [s for s in requested if s.casefold() not in held]
+    if not requested:
+        step = "off: set channel_scopes = true (read) or channel_write_scopes = true (post)"
+    elif missing:
+        step = (
+            "run `blumkin auth login` to consent; ChannelMessage.Read.All needs tenant admin "
+            "consent, so ask the admin first if the sign-in is refused"
+        )
+    else:
+        step = None
+    return {
+        "applicable": True,
+        "granted": [s for s in requested if s.casefold() in held],
+        "missing": missing,
+        "next_step": step,
+        "read_toggle": cfg.channel_scopes,
+        "requested": requested,
+        "write_toggle": cfg.channel_write_scopes,
+    }
 
 
 def format_scope_gap(*, current: Iterable[str], missing: Iterable[str]) -> str:
@@ -356,6 +397,7 @@ def status_dict(config: BlumkinConfig | None = None) -> dict[str, Any]:
         "auth_record": "auth_record" in bundle,
         "client_id_configured": bool(cfg.client_id),
         "channel_scopes": cfg.channel_scopes,
+        "channel_write_scopes": cfg.channel_write_scopes,
         "config_dir": str(cfg.config_dir),
         "config_path": str(cfg.config_path),
         "docs_scopes": cfg.docs_scopes,

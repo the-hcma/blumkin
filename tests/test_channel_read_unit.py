@@ -512,3 +512,122 @@ def test_system_event_replies_are_hidden_like_system_event_posts(
         channel_last(team="Platform", channel="General", replies=True, config=_cfg())
     )
     assert [r["id"] for r in payload["items"][0]["replies"]] == ["r1"]
+
+
+# --- the write toggle and the doctor report (issue #855)
+
+
+def _profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: str) -> BlumkinConfig:
+    monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "config.toml").write_text(f'[profiles.default]\nclient_id = "abc"\n{extra}\n')
+    return load_config()
+
+
+def test_the_write_toggle_adds_the_send_scope_and_implies_the_read_scopes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.auth import CHANNEL_WRITE_SCOPES
+
+    cfg = _profile(tmp_path, monkeypatch, "channel_write_scopes = true")
+    assert cfg.channel_scopes is True and cfg.channel_write_scopes is True
+    assert effective_scopes(cfg) == [*BASE_SCOPES, *CHANNEL_SCOPES, *CHANNEL_WRITE_SCOPES]
+    assert CHANNEL_WRITE_SCOPES == ["ChannelMessage.Send"]
+
+
+def test_the_read_toggle_alone_does_not_request_the_send_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _profile(tmp_path, monkeypatch, "channel_scopes = true")
+    assert "ChannelMessage.Send" not in effective_scopes(cfg)
+    assert cfg.channel_write_scopes is False
+
+
+def test_an_invalid_write_toggle_is_a_config_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.providers.kind import ProviderConfigError
+
+    with pytest.raises(ProviderConfigError, match="channel_write_scopes"):
+        _profile(tmp_path, monkeypatch, 'channel_write_scopes = "yes please"')
+
+
+def test_a_personal_account_never_requests_the_send_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _profile(tmp_path, monkeypatch, 'account_type = "personal"\nchannel_write_scopes = true')
+    assert "ChannelMessage.Send" not in effective_scopes(cfg)
+
+
+def test_the_report_says_off_when_neither_toggle_is_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.auth import channel_scope_report
+
+    report = channel_scope_report(_profile(tmp_path, monkeypatch, ""), [])
+    assert report["applicable"] is True and report["requested"] == []
+    assert "channel_scopes = true" in report["next_step"]
+
+
+def test_the_report_lists_missing_scopes_and_says_to_log_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.auth import channel_scope_report
+
+    cfg = _profile(tmp_path, monkeypatch, "channel_write_scopes = true")
+    report = channel_scope_report(cfg, ["Team.ReadBasic.All", "ChannelMessage.Send"])
+    assert report["granted"] == ["Team.ReadBasic.All", "ChannelMessage.Send"]
+    assert report["missing"] == ["Channel.ReadBasic.All", "ChannelMessage.Read.All"]
+    assert "blumkin auth login" in report["next_step"] and "admin" in report["next_step"]
+    assert report["read_toggle"] is True and report["write_toggle"] is True
+
+
+def test_the_report_is_clean_when_every_requested_scope_is_granted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.auth import channel_scope_report
+
+    cfg = _profile(tmp_path, monkeypatch, "channel_scopes = true")
+    report = channel_scope_report(cfg, [*CHANNEL_SCOPES, "User.Read"])
+    assert report["missing"] == [] and report["next_step"] is None
+
+
+def test_the_report_does_not_apply_to_personal_accounts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.auth import channel_scope_report
+
+    cfg = _profile(tmp_path, monkeypatch, 'account_type = "personal"')
+    assert channel_scope_report(cfg, []) == {"applicable": False}
+
+
+def test_the_doctor_prints_the_channel_report_in_json_and_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    from click.testing import CliRunner
+
+    from blumkin.cli import main
+
+    monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "config.toml").write_text(
+        '[profiles.default]\nclient_id = "abc"\nchannel_scopes = true\n'
+    )
+    as_json = CliRunner().invoke(main, ["doctor", "--json"])
+    report = json.loads(as_json.stdout)["channel_scopes"]
+    assert report["applicable"] is True and report["read_toggle"] is True
+    assert set(report["requested"]) == set(CHANNEL_SCOPES)
+    text = CliRunner().invoke(main, ["doctor"]).stdout
+    assert "channel_scopes: read=True write=False" in text
+    assert "missing: " in text and "next: run `blumkin auth login`" in text
+
+
+def test_the_report_compares_scope_names_case_insensitively(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.auth import channel_scope_report
+
+    cfg = _profile(tmp_path, monkeypatch, "channel_scopes = true")
+    report = channel_scope_report(cfg, ["channelmessage.read.all", "TEAM.READBASIC.ALL"])
+    assert report["missing"] == ["Channel.ReadBasic.All"]
+    assert report["granted"] == ["ChannelMessage.Read.All", "Team.ReadBasic.All"]
