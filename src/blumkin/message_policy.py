@@ -388,3 +388,123 @@ def _plain_lines(content: str, *, body_type: str) -> list[str]:
         text = _BLOCK_TAG_RE.sub("\n", text)
         text = html.unescape(re.sub(r"<[^>]+>", "", text))
     return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+CHAT_BODY_TYPES = ("text", "markdown", "html")
+
+_CHAT_ALLOWED_TAGS = frozenset(
+    {
+        "a", "b", "blockquote", "br", "code", "em", "h1", "h2", "h3", "h4", "h5", "h6", "i",
+        "li", "ol", "p", "pre", "s", "strong", "u", "ul",
+    }
+)  # fmt: skip
+_CHAT_VOID_TAGS = frozenset({"br"})
+_CHAT_DROP_WITH_CONTENT = frozenset({"script", "style", "head", "title", "iframe", "object"})
+_CHAT_SAFE_HREF_RE = re.compile(r"^(https?://|mailto:)", re.IGNORECASE)
+_CHAT_LIST_MARKER_RE = re.compile(r"^\s*(?:[-*\u2022]|\d+[.)])\s+\S")
+_CHAT_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+\S")
+_CHAT_INDENTED_RE = re.compile(r"^(?: {4}|\t)\s*\S")
+
+
+class _ChatHtmlSanitizer(HTMLParser):
+    """Keep the Teams-supported subset of HTML: drop every other tag, keep its text."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.out: list[str] = []
+        self._open: list[str] = []
+        self._skip_depth = 0
+        self._skip_tag = ""
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self._skip_depth:
+            if tag == self._skip_tag:
+                self._skip_depth += 1
+            return
+        if tag in _CHAT_DROP_WITH_CONTENT:
+            self._skip_depth, self._skip_tag = 1, tag
+            return
+        if tag not in _CHAT_ALLOWED_TAGS:
+            return
+        if tag in _CHAT_VOID_TAGS:
+            self.out.append(f"<{tag}>")
+            return
+        extra = ""
+        if tag == "a":
+            href = next((v for k, v in attrs if k == "href" and v), None)
+            if href and _CHAT_SAFE_HREF_RE.match(href.strip()):
+                extra = f' href="{html.escape(href.strip(), quote=True)}"'
+        self.out.append(f"<{tag}{extra}>")
+        self._open.append(tag)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in _CHAT_VOID_TAGS:
+            self.handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag: str) -> None:
+        if self._skip_depth:
+            if tag == self._skip_tag:
+                self._skip_depth -= 1
+            return
+        if tag in _CHAT_VOID_TAGS or tag not in self._open:
+            return
+        while self._open:  # close any implied-open inner tags first
+            top = self._open.pop()
+            self.out.append(f"</{top}>")
+            if top == tag:
+                break
+
+    def handle_data(self, data: str) -> None:
+        if not self._skip_depth:
+            self.out.append(html.escape(data, quote=False))
+
+    def result(self) -> str:
+        while self._open:
+            self.out.append(f"</{self._open.pop()}>")
+        return "".join(self.out).strip()
+
+
+def sanitize_chat_html(markup: str) -> str:
+    """Reduce an HTML chat body to the subset Teams renders.
+
+    Allowed: paragraphs, headings, lists, bold, italic, underline, strike, links
+    (``http(s)`` and ``mailto`` only), ``pre``, ``code``, ``blockquote`` and ``br``. Any other
+    tag is dropped but its text kept; ``script`` and ``style`` lose their content too; every
+    attribute except a safe ``href`` is removed.
+    """
+    parser = _ChatHtmlSanitizer()
+    parser.feed(markup)
+    parser.close()
+    return parser.result()
+
+
+def validate_structured_chat_has_formatting(
+    text: str, *, config: BlumkinConfig, body_type: str
+) -> None:
+    """Refuse a plain-text chat body that is clearly structured.
+
+    Teams shows a ``text`` body with its paragraphs run together and its indentation lost.
+    A body with more than one blank-line-separated section and a list, heading, code fence or
+    indented block belongs in ``--body-type markdown`` (or ``html``). Short single-section
+    messages are never refused.
+    """
+    if body_type != "text" or not config.message_policy.require_formatting_for_structured_chat:
+        return
+    sections = [part for part in re.split(r"\n\s*\n", text.strip()) if part.strip()]
+    if len(sections) < 2:
+        return
+    lines = text.splitlines()
+    structured = any(
+        _CHAT_LIST_MARKER_RE.match(line)
+        or _CHAT_HEADING_RE.match(line)
+        or line.strip().startswith("```")
+        or _CHAT_INDENTED_RE.match(line)
+        for line in lines
+    )
+    if structured:
+        raise ValueError(
+            "chat text has sections with lists, headings, code or indentation, which Teams "
+            "shows cramped in a plain-text message; pass --body-type markdown (or html), or "
+            "set require_formatting_for_structured_chat = false for the profile "
+            "(see docs/outbound-message-policy.md)"
+        )

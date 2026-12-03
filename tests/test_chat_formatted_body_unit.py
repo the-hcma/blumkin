@@ -1,0 +1,288 @@
+"""Formatted (Markdown/HTML) chat bodies and the cramped plain-text lint (issue #848)."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from msgraph.generated.models.body_type import BodyType
+
+from blumkin.config import BlumkinConfig, MessagePolicyConfig, load_config
+from blumkin.message_policy import sanitize_chat_html, validate_structured_chat_has_formatting
+from blumkin.providers.google.chat import chat_draft as google_chat_draft
+from blumkin.skills.chat import (
+    chat_draft,
+    chat_edit,
+    chat_edit_draft,
+    chat_send,
+    format_draft_human,
+)
+
+_STRUCTURED = "Plan:\n\n- step one\n- step two\n\nThanks"
+_CHAT = {"chat_type": "oneOnOne", "id": "chat-1", "members": ["Sam Rivera"], "topic": None}
+
+
+def _cfg(tmp_path: Path, **policy: bool) -> BlumkinConfig:
+    return cast(
+        BlumkinConfig,
+        SimpleNamespace(
+            client_id="x",
+            compose_state_path=tmp_path / "compose_state.json",
+            message_policy=MessagePolicyConfig(**policy),
+            preferences=SimpleNamespace(confirm_cooldown_seconds=20),
+            wo1162425_scopes=True,
+        ),
+    )
+
+
+def _one_chat(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_find(*, with_name: str, config=None) -> dict[str, Any]:
+        return {"items": [_CHAT], "partial": False, "query": with_name, "skipped": 0}
+
+    monkeypatch.setattr("blumkin.skills.chat.chat_find", fake_find)
+
+
+def _client(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    client = MagicMock()
+    reply = SimpleNamespace(
+        id="m1",
+        body=SimpleNamespace(content="x", content_type="html"),
+        created_date_time=None,
+        from_=None,
+    )
+    client.me.chats.by_chat_id.return_value.messages.post = AsyncMock(return_value=reply)
+    client.me.chats.by_chat_id.return_value.messages.by_chat_message_id.return_value.patch = (
+        AsyncMock(return_value=reply)
+    )
+    monkeypatch.setattr("blumkin.skills.chat.create_graph_client", lambda _cfg: client)
+    return client
+
+
+# --- sanitizer
+
+
+def test_sanitizer_keeps_the_teams_subset() -> None:
+    markup = (
+        "<h2>T</h2><p>a <strong>b</strong> <em>c</em></p>"
+        "<ul><li>x</li></ul><pre><code>k</code></pre>"
+    )
+    assert sanitize_chat_html(markup) == markup
+
+
+def test_sanitizer_drops_other_tags_but_keeps_their_text() -> None:
+    assert sanitize_chat_html("<div><span>hi</span></div>") == "hi"
+
+
+def test_sanitizer_drops_script_and_style_with_their_content() -> None:
+    assert sanitize_chat_html("<p>a</p><script>alert(1)</script><style>p{}</style>") == "<p>a</p>"
+
+
+def test_sanitizer_removes_attributes_except_a_safe_href() -> None:
+    out = sanitize_chat_html(
+        '<p onclick="x()" style="color:red"><a href="https://x.io" id="1">l</a></p>'
+    )
+    assert out == '<p><a href="https://x.io">l</a></p>'
+
+
+@pytest.mark.parametrize("href", ["javascript:alert(1)", "data:text/html,x", "//evil.example"])
+def test_sanitizer_drops_unsafe_links(href: str) -> None:
+    assert sanitize_chat_html(f'<a href="{href}">x</a>') == "<a>x</a>"
+
+
+def test_sanitizer_escapes_stray_markup_in_text_and_closes_open_tags() -> None:
+    assert sanitize_chat_html("<p>1 < 2 &amp; <b>bold") == "<p>1 &lt; 2 &amp; <b>bold</b></p>"
+
+
+# --- lint rule
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Plan:\n\n- one\n- two",
+        "Steps\n\n1. first\n2. second",
+        "Intro\n\n# Heading\n\nbody",
+        "Config:\n\n```\nkey = 1\n```",
+        "Run this:\n\n    make build\n\ndone",
+    ],
+)
+def test_structured_plain_text_is_refused(text: str, tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="--body-type markdown"):
+        validate_structured_chat_has_formatting(text, config=_cfg(tmp_path), body_type="text")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "just a quick note",
+        "line one\nline two\nline three",
+        "- a lone list with no sections\n- second",
+        "two paragraphs\n\nno markers here",
+        "Hi Sam\n\nCan we talk at 3? Thanks - Henrique",
+    ],
+)
+def test_short_or_unstructured_text_is_accepted(text: str, tmp_path: Path) -> None:
+    validate_structured_chat_has_formatting(text, config=_cfg(tmp_path), body_type="text")
+
+
+def test_formatted_body_types_skip_the_lint(tmp_path: Path) -> None:
+    for kind in ("markdown", "html"):
+        validate_structured_chat_has_formatting(_STRUCTURED, config=_cfg(tmp_path), body_type=kind)
+
+
+def test_the_lint_can_be_switched_off_per_profile(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path, require_formatting_for_structured_chat=False)
+    validate_structured_chat_has_formatting(_STRUCTURED, config=cfg, body_type="text")
+
+
+def test_the_rule_parses_from_the_profile_table(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "config.toml").write_text(
+        '[profiles.default]\nclient_id = "abc"\n'
+        "[profiles.default.message_policy]\nrequire_formatting_for_structured_chat = false\n"
+    )
+    assert load_config().message_policy.require_formatting_for_structured_chat is False
+
+
+def test_the_rule_defaults_on() -> None:
+    assert MessagePolicyConfig().require_formatting_for_structured_chat is True
+
+
+# --- draft, send and edit
+
+
+def test_draft_rejects_structured_text_before_resolving_or_storing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _one_chat(monkeypatch)
+    with pytest.raises(ValueError, match="--body-type markdown"):
+        asyncio.run(chat_draft(with_name="Sam", text=_STRUCTURED, config=_cfg(tmp_path)))
+    assert not (tmp_path / "compose_state.json").exists()
+
+
+def test_markdown_draft_renders_html_and_shows_the_body_type(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _one_chat(monkeypatch)
+    client = _client(monkeypatch)
+    payload = asyncio.run(
+        chat_draft(with_name="Sam", text=_STRUCTURED, body_type="markdown", config=_cfg(tmp_path))
+    )
+    draft = payload["draft"]
+    assert draft["body_type"] == "markdown"
+    assert "<ul><li>step one</li><li>step two</li></ul>" in draft["text"]
+    assert "body type: markdown (sent as HTML)" in "\n".join(format_draft_human(payload))
+    client.me.chats.by_chat_id.assert_not_called()  # composing sends nothing
+
+
+def test_markdown_send_posts_an_html_body(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _one_chat(monkeypatch)
+    client = _client(monkeypatch)
+    cfg = _cfg(tmp_path)
+    draft = asyncio.run(
+        chat_draft(with_name="Sam", text="**hi** there", body_type="markdown", config=cfg)
+    )
+    asyncio.run(chat_send(draft_id=draft["draft"]["id"], config=cfg))
+    sent = cast(Any, client.me.chats.by_chat_id.return_value.messages.post.await_args).args[0]
+    assert sent.body.content_type == BodyType.Html
+    assert sent.body.content == "<p><strong>hi</strong> there</p>"
+
+
+def test_html_draft_is_sanitized(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _one_chat(monkeypatch)
+    payload = asyncio.run(
+        chat_draft(
+            with_name="Sam",
+            text='<p onclick="x()">hi</p><script>bad()</script>',
+            body_type="html",
+            config=_cfg(tmp_path),
+        )
+    )
+    assert payload["draft"]["text"] == "<p>hi</p>"
+
+
+def test_text_draft_is_unchanged_and_sent_as_text(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _one_chat(monkeypatch)
+    client = _client(monkeypatch)
+    cfg = _cfg(tmp_path)
+    draft = asyncio.run(chat_draft(with_name="Sam", text="**not bold** <b>", config=cfg))
+    assert draft["draft"]["body_type"] == "text"
+    assert draft["draft"]["text"] == "**not bold** <b>"
+    asyncio.run(chat_send(draft_id=draft["draft"]["id"], config=cfg))
+    sent = cast(Any, client.me.chats.by_chat_id.return_value.messages.post.await_args).args[0]
+    assert sent.body.content_type == BodyType.Text
+
+
+def test_unknown_body_type_is_refused(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _one_chat(monkeypatch)
+    with pytest.raises(ValueError, match="--body-type must be one of"):
+        asyncio.run(chat_draft(with_name="Sam", text="hi", body_type="rtf", config=_cfg(tmp_path)))
+
+
+def test_dash_rule_runs_on_the_rendered_body(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _one_chat(monkeypatch)
+    with pytest.raises(ValueError, match="disallowed dash"):
+        asyncio.run(
+            chat_draft(
+                with_name="Sam", text="a &mdash; b", body_type="markdown", config=_cfg(tmp_path)
+            )
+        )
+
+
+def test_empty_after_formatting_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="no content once formatted"):
+        asyncio.run(
+            chat_edit_draft(
+                chat_id="c",
+                message_id="m",
+                text="<script>x</script>",
+                body_type="html",
+                config=_cfg(tmp_path),
+            )
+        )
+
+
+def test_edit_reformats_a_sent_message_in_place(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    client = _client(monkeypatch)
+    cfg = _cfg(tmp_path)
+    draft = asyncio.run(
+        chat_edit_draft(
+            chat_id="c1", message_id="m1", text=_STRUCTURED, body_type="markdown", config=cfg
+        )
+    )
+    assert draft["draft"]["body_type"] == "markdown"
+    asyncio.run(chat_edit(draft_id=draft["draft"]["id"], config=cfg))
+    patch = cast(
+        Any,
+        client.me.chats.by_chat_id.return_value.messages.by_chat_message_id.return_value.patch,
+    ).await_args.args[0]
+    assert patch.body.content_type == BodyType.Html
+    assert "<ul>" in patch.body.content
+
+
+def test_edit_draft_applies_the_structured_lint_to_text(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="--body-type markdown"):
+        asyncio.run(
+            chat_edit_draft(chat_id="c", message_id="m", text=_STRUCTURED, config=_cfg(tmp_path))
+        )
+
+
+def test_google_chat_refuses_a_formatted_body(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="Microsoft \\(Teams\\) profiles only"):
+        asyncio.run(
+            google_chat_draft(
+                with_name="Sam", text="hi", body_type="markdown", config=_cfg(tmp_path)
+            )
+        )

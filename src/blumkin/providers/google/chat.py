@@ -341,16 +341,27 @@ async def chat_delete(
     return {"chat_id": cid, "deleted": mid}
 
 
+def _require_text_body_type(body_type: str | None) -> None:
+    """Formatted chat bodies are Microsoft Teams only; refuse rather than send raw markup."""
+    if (body_type or "text").strip().lower() != "text":
+        raise ValueError(
+            "--body-type markdown/html is supported on Microsoft (Teams) profiles only; "
+            "Google Chat messages are sent as plain text"
+        )
+
+
 async def chat_draft(
     *,
     text: str,
     with_name: str | None = None,
     chat_id: str | None = None,
+    body_type: str | None = None,
     config: BlumkinConfig | None = None,
 ) -> dict[str, Any]:
     """Mirrors ``blumkin.skills.chat.chat_draft`` (issue #365) for Google Chat -
     same local ``compose_state`` record, resolved via this provider's own
     ``_resolve_chat_target``."""
+    _require_text_body_type(body_type)
     body_text = text.strip()
     if not body_text:
         raise ValueError("--text must be non-empty")
@@ -397,9 +408,11 @@ async def chat_edit_draft(
     chat_id: str,
     message_id: str,
     text: str,
+    body_type: str | None = None,
     config: BlumkinConfig | None = None,
 ) -> dict[str, Any]:
     """Mirrors ``blumkin.skills.chat.chat_edit_draft`` (issue #365) for Google Chat."""
+    _require_text_body_type(body_type)
     cid = chat_id.strip()
     mid = message_id.strip()
     body_text = text.strip()

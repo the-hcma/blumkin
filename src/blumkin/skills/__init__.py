@@ -833,6 +833,17 @@ SKILLS: list[SkillSpec] = [
         scopes=["Chat.Read", "People.Read"],
         args=[
             {
+                "name": "--body-type",
+                "required": False,
+                "type": "enum",
+                "values": ["text", "markdown", "html"],
+                "note": (
+                    "how --text is authored; default text (sent as typed); markdown is "
+                    "rendered to HTML and html is reduced to what Teams supports; a "
+                    "structured text body is refused (require_formatting_for_structured_chat)"
+                ),
+            },
+            {
                 "name": "--chat-id",
                 "required": False,
                 "type": "string",
@@ -870,6 +881,17 @@ SKILLS: list[SkillSpec] = [
         notifies_others=False,
         scopes=["Chat.ReadWrite"],
         args=[
+            {
+                "name": "--body-type",
+                "required": False,
+                "type": "enum",
+                "values": ["text", "markdown", "html"],
+                "note": (
+                    "how --text is authored; default text (sent as typed); markdown is "
+                    "rendered to HTML and html is reduced to what Teams supports; a "
+                    "structured text body is refused (require_formatting_for_structured_chat)"
+                ),
+            },
             {"name": "--chat-id", "required": True, "type": "string"},
             {"name": "--message-id", "required": True, "type": "string"},
             {"name": "--text", "required": True, "type": "string"},

@@ -40,8 +40,15 @@ from blumkin.chat_match import partial_message, skip_reasons, skipped_summary
 from blumkin.compose_state import composed_content, record_composed
 from blumkin.config import BlumkinConfig, load_config
 from blumkin.graph import create_graph_client, request_config
-from blumkin.message_policy import validate_outbound_text
+from blumkin.message_policy import (
+    CHAT_BODY_TYPES,
+    sanitize_chat_html,
+    validate_outbound_text,
+    validate_structured_chat_has_formatting,
+)
 from blumkin.output import sanitize_terminal
+from blumkin.skills.docs import parse_body as _parse_doc_body
+from blumkin.skills.docs import render_email_html as _render_html
 from blumkin.skills.people import people_resolve
 
 # Teams stores chat files in SharePoint/OneDrive, so bytes come from the shares API
@@ -233,11 +240,56 @@ async def chat_delete(
     return {"chat_id": cid, "deleted": mid}
 
 
+def _compose_chat_body(
+    text: str, body_type: str | None, *, config: BlumkinConfig
+) -> tuple[str, str]:
+    """Validate the authored chat text and return ``(wire_content, body_type)``.
+
+    ``text`` is sent as typed; ``markdown`` is rendered to HTML and ``html`` is reduced to
+    the subset Teams supports. The outbound policy runs on what goes on the wire.
+    """
+    kind = (body_type or "text").strip().lower()
+    if kind not in CHAT_BODY_TYPES:
+        raise ValueError(f"--body-type must be one of {', '.join(CHAT_BODY_TYPES)}, got {kind!r}")
+    authored = text.strip()
+    if not authored:
+        raise ValueError("--text must be non-empty")
+    validate_structured_chat_has_formatting(authored, config=config, body_type=kind)
+    content = authored
+    if kind == "markdown":
+        content = sanitize_chat_html(
+            _render_html(_parse_doc_body(authored, body_format="markdown", hard_breaks=True))
+        )
+    elif kind == "html":
+        content = sanitize_chat_html(authored)
+    if not content:
+        raise ValueError("--text has no content once formatted")
+    validate_outbound_text(content, config=config, field_name="chat text")
+    return content, kind
+
+
+def _chat_item_body(draft: dict[str, Any], *, config: BlumkinConfig) -> ItemBody:
+    """The Graph body for a stored draft, revalidated: HTML for a formatted one.
+
+    A formatted draft stores the rendered HTML, so it is only re-sanitized here, never
+    rendered again.
+    """
+    kind = str(draft.get("body_type") or "text")
+    content = str(draft["text"])
+    if kind != "text":
+        content = sanitize_chat_html(content)
+    validate_outbound_text(content, config=config, field_name="chat text")
+    return ItemBody(
+        content=content, content_type=BodyType.Html if kind != "text" else BodyType.Text
+    )
+
+
 async def chat_draft(
     *,
     text: str,
     with_name: str | None = None,
     chat_id: str | None = None,
+    body_type: str | None = None,
     config: BlumkinConfig | None = None,
 ) -> dict[str, Any]:
     """Compose a new chat message locally, without sending it (issue #365).
@@ -251,11 +303,8 @@ async def chat_draft(
     own. The target is resolved (and an ambiguous `--with` rejected) now, at
     compose time, not re-resolved at send time.
     """
-    body_text = text.strip()
-    if not body_text:
-        raise ValueError("--text must be non-empty")
     cfg = config or load_config()
-    validate_outbound_text(body_text, config=cfg, field_name="chat text")
+    body_text, kind = _compose_chat_body(text, body_type, config=cfg)
     new_chat: dict[str, Any] | None = None
     try:
         chat, target_id, partial, skipped = await _resolve_chat_target(
@@ -267,11 +316,21 @@ async def chat_draft(
         target_id, partial, skipped = None, False, 0
         new_chat = person
     draft_id = f"chat-send-{uuid.uuid4().hex}"
-    content: dict[str, Any] = {"chat_id": target_id, "kind": "send", "text": body_text}
+    content: dict[str, Any] = {
+        "body_type": kind,
+        "chat_id": target_id,
+        "kind": "send",
+        "text": body_text,
+    }
     if new_chat is not None:
         content["new_chat"] = new_chat
     record_composed(cfg, draft_id, content=content)
-    draft: dict[str, Any] = {"chat_id": target_id, "id": draft_id, "text": body_text}
+    draft: dict[str, Any] = {
+        "body_type": kind,
+        "chat_id": target_id,
+        "id": draft_id,
+        "text": body_text,
+    }
     if new_chat is not None:
         draft["creates_chat"] = True
         draft["new_chat"] = new_chat
@@ -293,10 +352,9 @@ async def chat_edit(
     draft = _require_chat_draft(cfg, draft_id, kind="edit")
     cid = str(draft["chat_id"])
     mid = str(draft["message_id"])
-    body_text = str(draft["text"])
-    validate_outbound_text(body_text, config=cfg, field_name="chat text")
+    client_body = _chat_item_body(draft, config=cfg)
     client = create_graph_client(cfg)
-    patch = ChatMessage(body=ItemBody(content=body_text, content_type=BodyType.Text))
+    patch = ChatMessage(body=client_body)
     updated = await client.me.chats.by_chat_id(cid).messages.by_chat_message_id(mid).patch(patch)
     if updated is None:
         updated = await client.me.chats.by_chat_id(cid).messages.by_chat_message_id(mid).get()
@@ -310,6 +368,7 @@ async def chat_edit_draft(
     chat_id: str,
     message_id: str,
     text: str,
+    body_type: str | None = None,
     config: BlumkinConfig | None = None,
 ) -> dict[str, Any]:
     """Compose a replacement chat-message body locally, without editing it yet
@@ -319,20 +378,31 @@ async def chat_edit_draft(
     """
     cid = chat_id.strip()
     mid = message_id.strip()
-    body_text = text.strip()
     if not cid or not mid:
         raise ValueError("--chat-id and --message-id are required")
-    if not body_text:
-        raise ValueError("--text must be non-empty")
     cfg = config or load_config()
-    validate_outbound_text(body_text, config=cfg, field_name="chat text")
+    body_text, kind = _compose_chat_body(text, body_type, config=cfg)
     draft_id = f"chat-edit-{uuid.uuid4().hex}"
     record_composed(
         cfg,
         draft_id,
-        content={"chat_id": cid, "kind": "edit", "message_id": mid, "text": body_text},
+        content={
+            "body_type": kind,
+            "chat_id": cid,
+            "kind": "edit",
+            "message_id": mid,
+            "text": body_text,
+        },
     )
-    return {"draft": {"chat_id": cid, "id": draft_id, "message_id": mid, "text": body_text}}
+    return {
+        "draft": {
+            "body_type": kind,
+            "chat_id": cid,
+            "id": draft_id,
+            "message_id": mid,
+            "text": body_text,
+        }
+    }
 
 
 async def chat_find(
@@ -528,8 +598,7 @@ async def chat_send(
 ) -> dict[str, Any]:
     cfg = config or load_config()
     draft = _require_chat_draft(cfg, draft_id, kind="send")
-    body_text = str(draft["text"])
-    validate_outbound_text(body_text, config=cfg, field_name="chat text")
+    item_body = _chat_item_body(draft, config=cfg)
     client = create_graph_client(cfg)
     new_chat = draft.get("new_chat")
     if isinstance(new_chat, dict):
@@ -538,7 +607,7 @@ async def chat_send(
         target_id = await _create_one_on_one_chat(client, new_chat)
     else:
         target_id = str(draft["chat_id"])
-    message = ChatMessage(body=ItemBody(content=body_text, content_type=BodyType.Text))
+    message = ChatMessage(body=item_body)
     created = await client.me.chats.by_chat_id(target_id).messages.post(message)
     if created is None:
         raise RuntimeError("chat message create returned empty response")
@@ -596,6 +665,8 @@ def format_draft_human(payload: dict[str, Any]) -> list[str]:
         f"Chat draft composed: {draft.get('id')!r} (chat={draft.get('chat_id')!r})",
         f"  text: {text}",
     ]
+    if draft.get("body_type", "text") != "text":
+        lines.insert(1, f"  body type: {draft.get('body_type')} (sent as HTML)")
     new_chat = draft.get("new_chat")
     if draft.get("creates_chat") and isinstance(new_chat, dict):
         who = sanitize_terminal(str(new_chat.get("display_name") or ""))
@@ -610,11 +681,14 @@ def format_draft_human(payload: dict[str, Any]) -> list[str]:
 def format_edit_draft_human(payload: dict[str, Any]) -> list[str]:
     draft = payload.get("draft") or {}
     text = sanitize_terminal(str(draft.get("text") or ""))
-    return [
+    lines = [
         f"Chat edit drafted: {draft.get('id')!r} "
         f"(chat={draft.get('chat_id')!r}, message={draft.get('message_id')!r})",
         f"  text: {text}",
     ]
+    if draft.get("body_type", "text") != "text":
+        lines.insert(1, f"  body type: {draft.get('body_type')} (sent as HTML)")
+    return lines
 
 
 def format_edit_human(payload: dict[str, Any]) -> list[str]:
