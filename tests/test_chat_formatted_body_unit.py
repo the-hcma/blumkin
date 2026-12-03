@@ -12,7 +12,11 @@ import pytest
 from msgraph.generated.models.body_type import BodyType
 
 from blumkin.config import BlumkinConfig, MessagePolicyConfig, load_config
-from blumkin.message_policy import sanitize_chat_html, validate_structured_chat_has_formatting
+from blumkin.message_policy import (
+    fence_indented_code,
+    sanitize_chat_html,
+    validate_structured_chat_has_formatting,
+)
 from blumkin.providers.google.chat import chat_draft as google_chat_draft
 from blumkin.skills.chat import (
     chat_draft,
@@ -335,3 +339,17 @@ def test_html_with_no_visible_text_is_refused(markup: str, tmp_path: Path) -> No
                 chat_id="c", message_id="m", text=markup, body_type="html", config=_cfg(tmp_path)
             )
         )
+
+
+def test_an_existing_fence_with_an_indented_line_is_left_alone() -> None:
+    text = "```\nx\n\n    y\n```\n\nafter"
+    assert fence_indented_code(text) == text
+
+
+def test_an_indented_list_continuation_stays_prose() -> None:
+    text = "1. item\n\n    more text\n2. b"
+    assert fence_indented_code(text) == text
+
+
+def test_an_indented_block_after_a_paragraph_is_fenced() -> None:
+    assert fence_indented_code("Run:\n\n    make\n\ndone") == "Run:\n\n```\nmake\n```\n\ndone"

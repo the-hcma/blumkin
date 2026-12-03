@@ -483,24 +483,47 @@ def fence_indented_code(markdown: str) -> str:
     """Turn indented code blocks into fenced ones, which the Markdown renderer keeps as code.
 
     The renderer strips every paragraph line, so an indented block would lose its indentation.
-    Only a block that follows a blank line (or starts the text) counts, as in Markdown.
+    Only a block that follows a blank line (or starts the text) counts, as in Markdown. Lines
+    inside an existing fence are left alone, and an indented line that continues a list item
+    stays prose.
     """
     out: list[str] = []
     block: list[str] = []
     prev_blank = True
+    in_fence = False
+    in_list = False
+
+    def flush(next_blank: bool) -> None:
+        nonlocal block
+        if block:
+            out.extend(["```", *block, "```"])
+            if next_blank:
+                out.append("")
+            block = []
+
     for line in markdown.splitlines():
-        indented = bool(_CHAT_INDENTED_RE.match(line)) and (prev_blank or block)
-        if indented:
+        if line.strip().startswith("```"):
+            flush(False)
+            in_fence = not in_fence
+            out.append(line)
+            prev_blank = False
+            continue
+        if in_fence:
+            out.append(line)
+            continue
+        indented = bool(_CHAT_INDENTED_RE.match(line)) and not in_list
+        if indented and (prev_blank or block):
             block.append(line[4:] if line.startswith("    ") else line[1:])
             prev_blank = False
             continue
-        if block:
-            out += ["```", *block, "```", ""] if line.strip() else ["```", *block, "```"]
-            block = []
+        flush(bool(line.strip()))
         out.append(line)
         prev_blank = not line.strip()
-    if block:
-        out += ["```", *block, "```"]
+        if _CHAT_LIST_MARKER_RE.match(line):
+            in_list = True
+        elif line.strip() and not line.startswith((" ", "\t")):
+            in_list = False
+    flush(False)
     return "\n".join(out)
 
 
