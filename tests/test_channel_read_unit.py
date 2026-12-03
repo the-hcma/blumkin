@@ -822,3 +822,35 @@ def test_channel_last_reads_a_shared_channel_the_team_hosts(
     _client(monkeypatch, channels=[_channel("c1", "Own shared", "shared")])
     payload = asyncio.run(channel_last(team="Platform", channel="Own shared", config=_cfg()))
     assert payload["channel"]["name"] == "Own shared"
+
+
+def test_human_listing_tells_a_hosted_elsewhere_channel_from_one_the_team_hosts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _client(
+        monkeypatch,
+        channels=[_channel("c1", "Own shared", "shared")],
+        shared=[_channel("c3", "Partners", "shared")],
+    )
+    text = "\n".join(
+        format_channel_list_human(asyncio.run(channel_list(team="Platform", config=_cfg())))
+    )
+    assert "Own shared [shared] id=c1" in text
+    assert "Partners [shared, hosted elsewhere] id=c3" in text
+
+
+@pytest.mark.parametrize("status", [429, 500])
+def test_a_throttled_extra_lookup_keeps_the_no_match_answer_for_a_typo(
+    status: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _client(monkeypatch, shared_error=_odata(status, "slow down"))
+    with pytest.raises(LookupError, match="no channel matched"):
+        asyncio.run(channel_last(team="Platform", channel="Typo", config=_cfg()))
+
+
+def test_an_auth_failure_on_the_extra_lookup_is_not_turned_into_a_typo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _client(monkeypatch, shared_error=_odata(401, "token expired"))
+    with pytest.raises(ODataError):
+        asyncio.run(channel_last(team="Platform", channel="Typo", config=_cfg()))

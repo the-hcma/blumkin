@@ -186,14 +186,18 @@ async def _resolve_channel(client: Any, team: dict[str, Any], channel: str) -> d
     except LookupError:
         # Only on a miss: a shared channel is hosted by another team (possibly another
         # tenant), so it cannot be read through this team's id. Say that, not "no match".
-        shared = [
-            _channel_to_dict(c, shared_in=True)
-            for c in await _shared_channels(client, team, {c["id"] for c in channels})
-        ]
         try:
+            shared = [
+                _channel_to_dict(c, shared_in=True)
+                for c in await _shared_channels(client, team, {c["id"] for c in channels})
+            ]
             found = _pick(shared, needle, kind="channel")
         except LookupError:
             found = None  # no shared match either: the original "no channel matched" stands
+        except ODataError as err:
+            if getattr(err, "response_status_code", None) in (401, 403):
+                raise  # auth and consent problems are real; do not turn them into a typo
+            found = None  # throttling or a server error on this extra lookup: the miss stands
         if found is not None:
             raise ChannelSelectorError(
                 f"{found['name']!r} is a channel shared into team {team['name']!r} from "
@@ -325,7 +329,8 @@ def format_channel_list_human(payload: dict[str, Any]) -> list[str]:
     lines = [f"Channels in {sanitize_terminal(str(team.get('name') or ''))}:"]
     for item in payload.get("items") or []:
         name = sanitize_terminal(str(item.get("name") or ""))
-        lines.append(f"  {name} [{item.get('type')}] id={item.get('id')}")
+        where = ", hosted elsewhere" if item.get("shared_in") else ""
+        lines.append(f"  {name} [{item.get('type')}{where}] id={item.get('id')}")
     if len(lines) == 1:
         lines.append("  (no channels visible)")
     lines.extend(f"  note: {note}" for note in payload.get("notes") or [])
