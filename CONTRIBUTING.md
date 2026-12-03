@@ -45,7 +45,7 @@ The **required status checks** on `main` are `Scaffold checks`, `Python lint & f
 | `actionlint` | GitHub Actions workflow errors | `pre-pr-checks` / `github-repo-lint` | local gate |
 | [`github-repo-lint`](https://github.com/the-hcma/repository-helpers/blob/main/scripts/github-repo-lint) | Org repo-practice compliance (see below) | `pre-pr-checks` (`repo-practices-lint`) | local gate |
 | `pip-audit` | Known CVEs in dependencies | [`.github/workflows/cve-check.yml`](.github/workflows/cve-check.yml) (daily) | no - files a `security/cve` issue |
-| Dependabot | Outdated dependencies, 10-day cooldown | [`.github/dependabot.yml`](.github/dependabot.yml) + [`dependabot-auto-merge.yml`](.github/workflows/dependabot-auto-merge.yml) | opens PRs |
+| Dependabot | Outdated dependencies, 10-day cooldown | [`.github/dependabot.yml`](.github/dependabot.yml) | opens PRs (dep-updater or the owner lands them) |
 | `mergestorm-vortex` | Correctness / design review, AST-aware | every PR head | not a status check - threads addressed before merge |
 | [`scripts/verify-pypi-release`](scripts/verify-pypi-release) | Published artifact installs and reports the right version/commit | [`release-please.yml` `publish-pypi`](.github/workflows/release-please.yml) | gates the release job |
 
