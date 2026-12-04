@@ -189,7 +189,32 @@ class WorkspaceProvider(Protocol):
     ) -> dict[str, Any]: ...
 
     async def channel_last(
-        self, *, team: str, channel: str, n: int = 5, replies: bool = False
+        self,
+        *,
+        team: str,
+        channel: str,
+        n: int = 5,
+        replies: bool = False,
+        before: str | None = None,
+    ) -> dict[str, Any]: ...
+
+    async def channel_thread(
+        self, *, team: str, channel: str, message_id: str
+    ) -> dict[str, Any]: ...
+
+    async def channel_attachments(
+        self, *, team: str, channel: str, message_id: str
+    ) -> dict[str, Any]: ...
+
+    async def channel_attachments_download(
+        self,
+        *,
+        team: str,
+        channel: str,
+        message_id: str,
+        out: str,
+        attachment_id: str | None = None,
+        download_all: bool = False,
     ) -> dict[str, Any]: ...
 
     async def channel_draft(

@@ -32,10 +32,13 @@ from blumkin.skills.calendar_writes import (
     calendar_update,
 )
 from blumkin.skills.channel import (
+    channel_attachments_download,
+    channel_attachments_list,
     channel_draft,
     channel_last,
     channel_list,
     channel_send,
+    channel_thread,
     team_list,
 )
 from blumkin.skills.chat import (
@@ -402,10 +405,48 @@ class MicrosoftWorkspaceProvider:
         )
 
     async def channel_last(
-        self, *, team: str, channel: str, n: int = 5, replies: bool = False
+        self,
+        *,
+        team: str,
+        channel: str,
+        n: int = 5,
+        replies: bool = False,
+        before: str | None = None,
     ) -> dict[str, Any]:
         return await channel_last(
-            team=team, channel=channel, n=n, replies=replies, config=self._config
+            team=team, channel=channel, n=n, replies=replies, before=before, config=self._config
+        )
+
+    async def channel_thread(self, *, team: str, channel: str, message_id: str) -> dict[str, Any]:
+        return await channel_thread(
+            team=team, channel=channel, message_id=message_id, config=self._config
+        )
+
+    async def channel_attachments(
+        self, *, team: str, channel: str, message_id: str
+    ) -> dict[str, Any]:
+        return await channel_attachments_list(
+            team=team, channel=channel, message_id=message_id, config=self._config
+        )
+
+    async def channel_attachments_download(
+        self,
+        *,
+        team: str,
+        channel: str,
+        message_id: str,
+        out: str,
+        attachment_id: str | None = None,
+        download_all: bool = False,
+    ) -> dict[str, Any]:
+        return await channel_attachments_download(
+            team=team,
+            channel=channel,
+            message_id=message_id,
+            out=out,
+            attachment_id=attachment_id,
+            download_all=download_all,
+            config=self._config,
         )
 
     async def channel_draft(

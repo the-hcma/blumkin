@@ -34,7 +34,16 @@ DOCS_SKILLS: frozenset[str] = frozenset({"docs.create", "docs.update"})
 
 # Skills that need the Microsoft `channel_scopes` opt-in (issue #850): the Teams channel
 # read scopes. Google has no Teams channels, so the provider refuses them there.
-CHANNEL_SKILLS: frozenset[str] = frozenset({"channel.last", "channel.list", "team.list"})
+CHANNEL_SKILLS: frozenset[str] = frozenset(
+    {
+        "channel.attachments",
+        "channel.attachments.download",
+        "channel.last",
+        "channel.list",
+        "channel.thread",
+        "team.list",
+    }
+)
 
 # Skills that need the Microsoft `channel_write_scopes` opt-in (issue #856): composing and
 # posting to a channel. Off by default, separate from the read toggle.
@@ -61,10 +70,13 @@ WO1162425_SKILLS: frozenset[str] = frozenset(
 # in the dispatch layer instead of hitting a Graph 400/403.
 PERSONAL_ACCOUNT_UNSUPPORTED_SKILLS: frozenset[str] = frozenset(
     {
+        "channel.attachments",
+        "channel.attachments.download",
         "channel.draft",
         "channel.last",
         "channel.list",
         "channel.send",
+        "channel.thread",
         "chat.attachments",
         "chat.attachments.download",
         "chat.delete",
@@ -200,6 +212,7 @@ _ARG_PARAM: dict[tuple[str, str], str | None] = {
     ("mail.update-draft", "--id"): "draft_id",
     # --all: download every attachment vs reply to everyone.
     ("chat.attachments.download", "--all"): "download_all",
+    ("channel.attachments.download", "--all"): "download_all",
     ("mail.attachments.download", "--all"): "download_all",
     ("mail.reply", "--all"): "reply_all",
     ("mail.mark", "--flag"): "flagged",
@@ -719,6 +732,81 @@ SKILLS: list[SkillSpec] = [
         args=[],
     ),
     SkillSpec(
+        id="channel.attachments",
+        cli=["blumkin", "channel", "attachments"],
+        summary=(
+            "List the file attachments of one Teams channel post "
+            "(requires channel_scopes; Microsoft only; read-only)"
+        ),
+        mutates=False,
+        notifies_others=False,
+        scopes=["ChannelMessage.Read.All", "Channel.ReadBasic.All", "Team.ReadBasic.All"],
+        args=[
+            {"name": "--channel", "required": True, "type": "string", "note": "name or id"},
+            {
+                "name": "--message-id",
+                "required": True,
+                "type": "string",
+                "note": "id of the post (from `channel last --json`)",
+            },
+            {
+                "name": "--team",
+                "required": True,
+                "type": "string",
+                "note": "name or id of a team you belong to; refuses if several match",
+            },
+        ],
+    ),
+    SkillSpec(
+        id="channel.attachments.download",
+        cli=["blumkin", "channel", "attachments", "download"],
+        summary=(
+            "Download the files of one Teams channel post (exactly one of --attachment-id or "
+            "--all; requires channel_scopes and files_scopes; Microsoft only)"
+        ),
+        mutates=False,
+        notifies_others=False,
+        scopes=[
+            "ChannelMessage.Read.All",
+            "Channel.ReadBasic.All",
+            "Files.Read",
+            "Team.ReadBasic.All",
+        ],
+        args=[
+            {
+                "name": "--all",
+                "required": False,
+                "type": "flag",
+                "note": "exactly one of --attachment-id or --all; --out must be a directory",
+            },
+            {
+                "name": "--attachment-id",
+                "required": False,
+                "type": "string",
+                "note": "exactly one of --attachment-id or --all",
+            },
+            {"name": "--channel", "required": True, "type": "string", "note": "name or id"},
+            {
+                "name": "--message-id",
+                "required": True,
+                "type": "string",
+                "note": "id of the post (from `channel last --json`)",
+            },
+            {
+                "name": "--out",
+                "required": True,
+                "type": "string",
+                "note": "output file, or a directory with --all",
+            },
+            {
+                "name": "--team",
+                "required": True,
+                "type": "string",
+                "note": "name or id of a team you belong to; refuses if several match",
+            },
+        ],
+    ),
+    SkillSpec(
         id="channel.draft",
         cli=["blumkin", "channel", "draft"],
         summary=(
@@ -777,6 +865,12 @@ SKILLS: list[SkillSpec] = [
         scopes=["ChannelMessage.Read.All", "Channel.ReadBasic.All", "Team.ReadBasic.All"],
         args=[
             {"name": "--channel", "required": True, "type": "string", "note": "name or id"},
+            {
+                "name": "--before",
+                "required": False,
+                "type": "string",
+                "note": "the next_before cursor of an earlier call: posts older than it",
+            },
             {"name": "--n", "required": False, "type": "int", "note": "default 5"},
             {
                 "name": "--replies",
@@ -824,6 +918,32 @@ SKILLS: list[SkillSpec] = [
         args=[
             {"name": "--draft-id", "required": True, "type": "string"},
             {"name": "--yes", "required": True, "type": "flag"},
+        ],
+    ),
+    SkillSpec(
+        id="channel.thread",
+        cli=["blumkin", "channel", "thread"],
+        summary=(
+            "Show one Teams channel post with all of its replies in order "
+            "(requires channel_scopes; Microsoft only; read-only)"
+        ),
+        mutates=False,
+        notifies_others=False,
+        scopes=["ChannelMessage.Read.All", "Channel.ReadBasic.All", "Team.ReadBasic.All"],
+        args=[
+            {"name": "--channel", "required": True, "type": "string", "note": "name or id"},
+            {
+                "name": "--message-id",
+                "required": True,
+                "type": "string",
+                "note": "id of the post that starts the thread",
+            },
+            {
+                "name": "--team",
+                "required": True,
+                "type": "string",
+                "note": "name or id of a team you belong to; refuses if several match",
+            },
         ],
     ),
     SkillSpec(
