@@ -40,7 +40,7 @@ from blumkin.providers.google.mail import (
     _html_to_text,
     _message_detail,
 )
-from blumkin.providers.google.mail import mail_search as google_mail_search
+from blumkin.providers.google.mail import thread_candidates as google_thread_candidates
 from blumkin.providers.google_auth import (
     MAIL_MODIFY_SCOPES,
     MAIL_SETTINGS_SCOPES,
@@ -64,7 +64,7 @@ from blumkin.skills.mail import (
     resolve_mail_body,
     split_quoted_original,
 )
-from blumkin.threaded_replies import LOOKUP_TOP, check_subject_change, guard_new_draft
+from blumkin.threaded_replies import check_subject_change, guard_new_draft
 
 _IMPORTANCE_LABEL_OPS = {
     "high": (["IMPORTANT"], []),
@@ -404,10 +404,10 @@ async def mail_draft(
     validate_outbound_text(subject_clean, config=cfg, field_name="mail subject")
     thread_notes = await guard_new_draft(
         subject_clean,
-        [*to_addrs, *cc_addrs],
+        [*to_addrs, *cc_addrs, *bcc_addrs],
         config=cfg,
         new_thread=new_thread,
-        search=lambda query: google_mail_search(query=query, top=LOOKUP_TOP, config=cfg),
+        search=lambda query: google_thread_candidates(query=query, config=cfg),
     )
     # Read the files before touching Gmail: a bad path should not leave a draft behind.
     pending = [_read_attachment(path) for path in attach]

@@ -181,8 +181,8 @@ def _no_mailbox_lookup_for_new_drafts(
     if request.node.get_closest_marker("live") is not None:
         return
 
-    async def _empty(**_kwargs: object) -> dict[str, object]:
-        return {"items": []}
+    async def _empty(**_kwargs: object) -> list[dict[str, object]]:
+        return []
 
-    monkeypatch.setattr("blumkin.skills.mail.mail_search", _empty)
-    monkeypatch.setattr("blumkin.providers.google.mail_writes.google_mail_search", _empty)
+    monkeypatch.setattr("blumkin.skills.mail.thread_candidates", _empty)
+    monkeypatch.setattr("blumkin.providers.google.mail_writes.google_thread_candidates", _empty)

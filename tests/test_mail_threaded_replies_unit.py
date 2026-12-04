@@ -12,8 +12,8 @@ from msgraph.generated.models.body_type import BodyType
 
 from blumkin.config import MailSignatureConfig, MessagePolicyConfig
 from blumkin.skills.mail import format_draft_human, mail_draft, mail_update_draft
+from blumkin.skills.mail import thread_candidates as microsoft_thread_candidates
 from blumkin.threaded_replies import (
-    LOOKUP_TOP,
     check_new_draft_subject,
     check_subject_change,
     find_replied_to,
@@ -61,9 +61,13 @@ def _client(monkeypatch: pytest.MonkeyPatch, *, existing_subject: str | None = N
 
 
 def _mailbox(monkeypatch: pytest.MonkeyPatch, items: list[dict[str, Any]]) -> AsyncMock:
-    search = AsyncMock(return_value={"items": items})
-    monkeypatch.setattr("blumkin.skills.mail.mail_search", search)
+    search = AsyncMock(return_value=items)
+    monkeypatch.setattr("blumkin.skills.mail.thread_candidates", search)
     return search
+
+
+def _msg(subject: str, *people: str, id: str = "m") -> dict[str, Any]:
+    return {"id": id, "subject": subject, "participants": list(people)}
 
 
 @pytest.mark.parametrize(
@@ -125,14 +129,14 @@ def test_a_plain_subject_with_no_match_is_unaffected(monkeypatch: pytest.MonkeyP
     search = _mailbox(monkeypatch, [])
     payload = asyncio.run(mail_draft(to="a@b.com", subject="Plan", body="x", config=_cfg()))
     assert "thread_check" not in payload["draft"] and "new_thread" not in payload["draft"]
-    search.assert_awaited_once_with(query="plan", top=LOOKUP_TOP, config=ANY)
+    search.assert_awaited_once_with(query="plan", config=ANY)
 
 
 def test_a_matching_message_to_the_same_person_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     client = _client(monkeypatch)
     _mailbox(
         monkeypatch,
-        [{"id": "AAMk-1", "subject": "Plan", "from_email": "A@B.com", "to_email": "me@x.com"}],
+        [_msg("Plan", "A@B.com", "me@x.com", id="AAMk-1")],
     )
     with pytest.raises(ValueError, match=r"looks like a reply.*mail reply --id AAMk-1"):
         asyncio.run(mail_draft(to="a@b.com", subject="Plan", body="x", config=_cfg()))
@@ -143,7 +147,7 @@ def test_same_subject_but_another_person_is_not_a_reply(monkeypatch: pytest.Monk
     _client(monkeypatch)
     _mailbox(
         monkeypatch,
-        [{"id": "m", "subject": "Plan", "from_email": "z@z.com", "to_email": "y@y.com"}],
+        [_msg("Plan", "z@z.com", "y@y.com")],
     )
     payload = asyncio.run(mail_draft(to="a@b.com", subject="Plan", body="x", config=_cfg()))
     assert payload["draft"]["id"] == "draft-1"
@@ -153,7 +157,7 @@ def test_same_person_but_another_subject_is_not_a_reply(monkeypatch: pytest.Monk
     _client(monkeypatch)
     _mailbox(
         monkeypatch,
-        [{"id": "m", "subject": "Lunch", "from_email": "a@b.com", "to_email": "me@x.com"}],
+        [_msg("Lunch", "a@b.com", "me@x.com")],
     )
     payload = asyncio.run(mail_draft(to="a@b.com", subject="Plan", body="x", config=_cfg()))
     assert payload["draft"]["id"] == "draft-1"
@@ -163,7 +167,7 @@ def test_new_thread_skips_the_mailbox_match(monkeypatch: pytest.MonkeyPatch) -> 
     _client(monkeypatch)
     search = _mailbox(
         monkeypatch,
-        [{"id": "m", "subject": "Plan", "from_email": "a@b.com", "to_email": "me@x.com"}],
+        [_msg("Plan", "a@b.com", "me@x.com")],
     )
     payload = asyncio.run(
         mail_draft(to="a@b.com", subject="Plan", body="x", new_thread=True, config=_cfg())
@@ -175,7 +179,7 @@ def test_new_thread_skips_the_mailbox_match(monkeypatch: pytest.MonkeyPatch) -> 
 def test_a_failed_lookup_fails_open_with_a_visible_note(monkeypatch: pytest.MonkeyPatch) -> None:
     _client(monkeypatch)
     monkeypatch.setattr(
-        "blumkin.skills.mail.mail_search", AsyncMock(side_effect=RuntimeError("graph down"))
+        "blumkin.skills.mail.thread_candidates", AsyncMock(side_effect=RuntimeError("graph down"))
     )
     payload = asyncio.run(mail_draft(to="a@b.com", subject="Plan", body="x", config=_cfg()))
     assert payload["draft"]["id"] == "draft-1"
@@ -187,7 +191,7 @@ def test_the_lookup_reads_cc_recipients_too(monkeypatch: pytest.MonkeyPatch) -> 
     _client(monkeypatch)
     _mailbox(
         monkeypatch,
-        [{"id": "m", "subject": "Plan", "from_email": "cc@b.com", "to_email": "me@x.com"}],
+        [_msg("Plan", "cc@b.com", "me@x.com")],
     )
     with pytest.raises(ValueError, match="looks like a reply"):
         asyncio.run(
@@ -196,7 +200,7 @@ def test_the_lookup_reads_cc_recipients_too(monkeypatch: pytest.MonkeyPatch) -> 
 
 
 def test_find_replied_to_ignores_a_blank_query_and_no_recipients() -> None:
-    search = AsyncMock(return_value={"items": []})
+    search = AsyncMock(return_value=[])
     assert asyncio.run(find_replied_to("RE:", ["a@b.com"], search=search)) == (None, None)
     assert asyncio.run(find_replied_to("Plan", [], search=search)) == (None, None)
     search.assert_not_called()
@@ -264,3 +268,107 @@ def test_the_rule_loads_from_config_and_defaults_on(tmp_path: Any, monkeypatch: 
         "[profiles.default.message_policy]\nrequire_threaded_replies = false\n"
     )
     assert load_config().message_policy.require_threaded_replies is False
+
+
+def test_a_later_recipient_or_cc_of_the_old_message_still_matches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _client(monkeypatch)
+    _mailbox(monkeypatch, [_msg("Plan", "me@x.com", "first@b.com", "second@b.com")])
+    with pytest.raises(ValueError, match="looks like a reply"):
+        asyncio.run(mail_draft(to="second@b.com", subject="Plan", body="x", config=_cfg()))
+
+
+def test_a_bcc_recipient_counts_for_the_match(monkeypatch: pytest.MonkeyPatch) -> None:
+    _client(monkeypatch)
+    _mailbox(monkeypatch, [_msg("Plan", "me@x.com", "hidden@b.com")])
+    with pytest.raises(ValueError, match="looks like a reply"):
+        asyncio.run(
+            mail_draft(to="a@b.com", bcc="hidden@b.com", subject="Plan", body="x", config=_cfg())
+        )
+
+
+@pytest.mark.parametrize(
+    ("subject", "query"),
+    [
+        ("Plan - draft", "plan draft"),
+        ("Q4: budget", "q4 budget"),
+        ("RE: Re: -urgent (v2)", "urgent v2"),
+        ("Café menu", "café menu"),
+    ],
+)
+def test_the_lookup_query_never_carries_search_syntax(subject: str, query: str) -> None:
+    search = AsyncMock(return_value=[])
+    asyncio.run(find_replied_to(subject, ["a@b.com"], search=search))
+    search.assert_awaited_once_with(query)
+
+
+def test_a_subject_made_only_of_punctuation_skips_the_lookup() -> None:
+    search = AsyncMock(return_value=[])
+    assert asyncio.run(find_replied_to("-- !!", ["a@b.com"], search=search)) == (None, None)
+    search.assert_not_called()
+
+
+def _graph_message(
+    id: str,
+    subject: str,
+    folder: str,
+    *,
+    sender: str,
+    to: list[str],
+    cc: list[str] | None = None,
+    draft: bool = False,
+) -> SimpleNamespace:
+    def entry(address: str) -> SimpleNamespace:
+        return SimpleNamespace(email_address=SimpleNamespace(address=address))
+
+    return SimpleNamespace(
+        id=id,
+        subject=subject,
+        is_draft=draft,
+        parent_folder_id=folder,
+        from_=entry(sender),
+        to_recipients=[entry(a) for a in to],
+        cc_recipients=[entry(a) for a in cc or []],
+    )
+
+
+def test_microsoft_candidates_skip_drafts_and_deleted_items_and_list_every_participant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page = SimpleNamespace(
+        value=[
+            _graph_message(
+                "1", "Plan", "inbox", sender="a@b.com", to=["me@x.com", "b@b.com"], cc=["c@b.com"]
+            ),
+            _graph_message("2", "Plan", "gone", sender="a@b.com", to=["me@x.com"]),
+            _graph_message("3", "Plan", "inbox", sender="me@x.com", to=["a@b.com"], draft=True),
+            _graph_message("4", "Plan", "drafts", sender="me@x.com", to=["a@b.com"]),
+        ]
+    )
+    client = MagicMock()
+    client.me.messages.get = AsyncMock(return_value=page)
+    monkeypatch.setattr("blumkin.skills.mail.create_graph_client", lambda _cfg: client)
+    names = {"inbox": "Inbox", "gone": "Deleted Items", "drafts": "Drafts"}
+    monkeypatch.setattr(
+        "blumkin.skills.mail._folder_display_name", AsyncMock(side_effect=lambda _c, f: names[f])
+    )
+    found = asyncio.run(microsoft_thread_candidates(query="plan", config=_cfg()))
+    assert found == [
+        {
+            "id": "1",
+            "subject": "Plan",
+            "participants": ["a@b.com", "me@x.com", "b@b.com", "c@b.com"],
+        }
+    ]
+    call = client.me.messages.get.await_args
+    assert call is not None
+    params = call.args[0].query_parameters
+    assert params.search == '"plan"' and params.top == 10
+
+
+def test_microsoft_candidates_survive_an_empty_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = MagicMock()
+    client.me.messages.get = AsyncMock(return_value=None)
+    monkeypatch.setattr("blumkin.skills.mail.create_graph_client", lambda _cfg: client)
+    assert asyncio.run(microsoft_thread_candidates(query="plan", config=_cfg())) == []

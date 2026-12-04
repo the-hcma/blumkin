@@ -986,10 +986,10 @@ async def mail_draft(
     validate_outbound_text(subject_clean, config=cfg, field_name="mail subject")
     thread_notes = await guard_new_draft(
         subject_clean,
-        [*to_addrs, *cc_addrs],
+        [*to_addrs, *cc_addrs, *bcc_addrs],
         config=cfg,
         new_thread=new_thread,
-        search=lambda query: mail_search(query=query, top=LOOKUP_TOP, config=cfg),
+        search=lambda query: thread_candidates(query=query, config=cfg),
     )
     # Read the files before touching Graph: a bad path should not leave a half-built draft.
     pending = [_read_attachment(path) for path in attach]
@@ -1516,6 +1516,58 @@ async def mail_search(
         "since": _odata_datetime(since),
         "until": _odata_datetime(until),
     }
+
+
+#: Folders whose messages never make a draft look like a reply: a deleted or draft copy is not
+#: a conversation the author is answering.
+_THREAD_CHECK_SKIP_FOLDERS = frozenset({"deleted items", "drafts"})
+
+
+async def thread_candidates(*, query: str, config: BlumkinConfig) -> list[dict[str, Any]]:
+    """Messages that could be the one a fresh draft is answering (issue #866).
+
+    Read-only and bounded to ``LOOKUP_TOP``. Every sender and recipient (To and Cc) of a
+    message counts as a participant, drafts and Deleted Items are skipped.
+    """
+    client = create_graph_client(config)
+    params = MessagesRequestBuilder.MessagesRequestBuilderGetQueryParameters(
+        top=LOOKUP_TOP,
+        search=f'"{query}"',
+        select=[
+            "id",
+            "subject",
+            "from",
+            "toRecipients",
+            "ccRecipients",
+            "isDraft",
+            "parentFolderId",
+        ],
+    )
+    page = await client.me.messages.get(request_config(params))
+    folder_names: dict[str, str] = {}
+    candidates: list[dict[str, Any]] = []
+    for msg in [] if page is None else (page.value or []):
+        if getattr(msg, "is_draft", False):
+            continue
+        fid = getattr(msg, "parent_folder_id", None)
+        if fid and fid not in folder_names:
+            folder_names[fid] = (await _folder_display_name(client, str(fid)) or "").lower()
+        if folder_names.get(fid or "") in _THREAD_CHECK_SKIP_FOLDERS:
+            continue
+        people = [
+            getattr(getattr(entry, "email_address", None), "address", None)
+            for entry in [getattr(msg, "from_", None)]
+            + list(getattr(msg, "to_recipients", None) or [])
+            + list(getattr(msg, "cc_recipients", None) or [])
+        ]
+        candidates.append(
+            {
+                "id": msg.id,
+                "subject": msg.subject,
+                "participants": [str(address) for address in people if address],
+            }
+        )
+    return candidates
 
 
 async def mail_send_draft(

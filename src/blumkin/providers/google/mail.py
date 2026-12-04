@@ -32,6 +32,7 @@ from blumkin.skills.mail import (
     MailFolderNotFoundError,
     MailMessageNotFoundError,
 )
+from blumkin.threaded_replies import LOOKUP_TOP
 
 MailBodyType = Literal["html", "text"]
 
@@ -437,6 +438,43 @@ async def mail_search(
     }
 
 
+async def thread_candidates(*, query: str, config: BlumkinConfig) -> list[dict[str, Any]]:
+    """Messages that could be the one a fresh draft is answering (issue #866).
+
+    Read-only and bounded to ``LOOKUP_TOP``. Every sender and recipient (To and Cc) of a
+    message counts as a participant; drafts, trash and spam are skipped.
+    """
+    service = _gmail_service(config)
+    listing = execute(service.users().messages().list(userId="me", maxResults=LOOKUP_TOP, q=query))
+    candidates: list[dict[str, Any]] = []
+    for ref in listing.get("messages") or []:
+        mid = ref.get("id")
+        if not mid:
+            continue
+        msg = execute(
+            service.users()
+            .messages()
+            .get(userId="me", id=mid, format="metadata", metadataHeaders=_THREAD_HEADERS)
+        )
+        if set(msg.get("labelIds") or []) & {"DRAFT", "SPAM", "TRASH"}:
+            continue
+        headers = _header_map(msg)
+        _name, sender = _parse_from(headers.get("from"))
+        people = [sender] + [
+            entry["email"]
+            for key in ("to", "cc")
+            for entry in _parse_address_list(headers.get(key))
+        ]
+        candidates.append(
+            {
+                "id": msg.get("id"),
+                "subject": _decode_header_value(headers.get("subject")),
+                "participants": [address for address in people if address],
+            }
+        )
+    return candidates
+
+
 async def mail_thread(
     *,
     message_id: str,
@@ -504,6 +542,7 @@ _FOLDER_LABELS = {
 
 _HISTORY_MAX_PAGES = 20
 _LIST_HEADERS = ["From", "Subject", "To", "Date"]
+_THREAD_HEADERS = ["From", "Subject", "To", "Cc"]
 
 _OUTBOUND_FOLDERS = frozenset({"drafts", "outbox", "sentitems"})
 

@@ -28,7 +28,11 @@ _PREFIX_RE = re.compile(r"^\s*((?:re|fw|fwd)\s*:\s*)+", re.IGNORECASE)
 _FIRST_PREFIX_RE = re.compile(r"^\s*(re|fw|fwd)\s*:", re.IGNORECASE)
 _SPACE_RE = re.compile(r"\s+")
 
-Search = Callable[[str], Awaitable[dict[str, Any]]]
+#: Anything that is not a letter, digit or space: Graph ``$search`` (KQL) and Gmail ``q=`` both
+#: give such characters meaning (``-draft`` excludes, ``Q4: budget`` is a field query).
+_SEARCH_SYNTAX_RE = re.compile(r"[^\w\s]")
+
+Search = Callable[[str], Awaitable[list[dict[str, Any]]]]
 
 
 async def guard_new_draft(
@@ -77,22 +81,29 @@ async def find_replied_to(
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Look for a mailbox message the draft looks like a reply to: same subject, same person.
 
+    ``search`` takes the subject's words (punctuation stripped, so it can never be read as
+    search syntax) and returns candidates: dicts with ``id``, ``subject`` and ``participants``
+    (every sender and recipient address of the message), with drafts and deleted mail already
+    left out. A candidate matches when its subject equals this one (reply markers, case and
+    spacing ignored) and a participant is one of ``recipients``.
+
     Returns ``(match, note)``. ``note`` is set when the lookup could not run, so the caller can
     say so instead of silently skipping the check.
     """
-    query = normalized_subject(subject).replace('"', " ").strip()
+    query = _SEARCH_SYNTAX_RE.sub(" ", normalized_subject(subject))
+    query = _SPACE_RE.sub(" ", query).strip()
     wanted = {address.strip().lower() for address in recipients if address.strip()}
     if not query or not wanted:
         return None, None
     try:
-        result = await search(query)
+        candidates = await search(query)
     except Exception as err:  # noqa: BLE001 - a lookup error must never block a draft
         return None, f"thread check skipped: mailbox lookup failed ({type(err).__name__})"
     target = normalized_subject(subject)
-    for item in result.get("items") or []:
+    for item in candidates:
         if normalized_subject(str(item.get("subject") or "")) != target:
             continue
-        people = {str(item.get(key) or "").strip().lower() for key in ("from_email", "to_email")}
+        people = {str(address).strip().lower() for address in item.get("participants") or []}
         if people & wanted:
             return item, None
     return None, None
