@@ -47,8 +47,13 @@ CHANNEL_SKILLS: frozenset[str] = frozenset(
 
 # Skills that need the Microsoft `channel_write_scopes` opt-in (issue #856): composing and
 # posting to a channel. Off by default, separate from the read toggle.
-CHANNEL_WRITE_SKILLS: frozenset[str] = frozenset(
-    {"channel.delete", "channel.draft", "channel.edit", "channel.edit-draft", "channel.send"}
+CHANNEL_WRITE_SKILLS: frozenset[str] = frozenset({"channel.draft", "channel.send"})
+
+# Skills that need the Microsoft `channel_edit_scopes` opt-in (issue #860): editing and
+# deleting your own channel posts, which Graph allows only with ChannelMessage.ReadWrite (a
+# broader scope that needs tenant admin consent), so it is separate from posting.
+CHANNEL_EDIT_SKILLS: frozenset[str] = frozenset(
+    {"channel.delete", "channel.edit", "channel.edit-draft"}
 )
 
 # Skills gated on `wo1162425_scopes` (Microsoft add-on grant). `mail.auto-reply` is
@@ -816,11 +821,11 @@ SKILLS: list[SkillSpec] = [
         cli=["blumkin", "channel", "delete"],
         summary=(
             "Soft-delete one of your own channel posts or replies whose current body matches "
-            "--expected-text (requires channel_write_scopes; Microsoft only)"
+            "--expected-text (requires channel_edit_scopes; Microsoft only)"
         ),
         mutates=True,
         notifies_others=True,
-        scopes=["ChannelMessage.Edit"],
+        scopes=["ChannelMessage.ReadWrite"],
         args=[
             {"name": "--channel", "required": True, "type": "string", "note": "name or id"},
             {
@@ -902,11 +907,11 @@ SKILLS: list[SkillSpec] = [
         cli=["blumkin", "channel", "edit"],
         summary=(
             "Replace the body of one of your own channel posts with a draft made by "
-            "channel.edit-draft (requires channel_write_scopes; Microsoft only)"
+            "channel.edit-draft (requires channel_edit_scopes; Microsoft only)"
         ),
         mutates=True,
         notifies_others=True,
-        scopes=["ChannelMessage.Edit"],
+        scopes=["ChannelMessage.ReadWrite"],
         args=[
             {
                 "name": "--draft-id",
@@ -922,11 +927,11 @@ SKILLS: list[SkillSpec] = [
         cli=["blumkin", "channel", "edit-draft"],
         summary=(
             "Compose a replacement body for one of your own channel posts locally "
-            "(requires channel_write_scopes; Microsoft only); nothing changes yet"
+            "(requires channel_edit_scopes; Microsoft only); nothing changes yet"
         ),
         mutates=True,
         notifies_others=False,
-        scopes=["ChannelMessage.Edit"],
+        scopes=["ChannelMessage.ReadWrite"],
         args=[
             {
                 "name": "--body-type",

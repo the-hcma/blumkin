@@ -2273,7 +2273,8 @@ Nothing changes until `channel edit --draft-id ... --yes`. For one of your repli
 `--reply-to` with the id of the post that starts the thread. Another person's post is refused
 before a draft exists. A post that already mentions someone cannot be edited (an edit replaces
 the whole body, so the mention would turn into plain text), and `@[name]` is not supported in
-the new text; delete it and post again instead. Needs `channel_write_scopes = true`.
+the new text; delete it and post again instead. Needs `channel_edit_scopes = true`
+(ChannelMessage.ReadWrite, which needs tenant admin consent).
 """
 
 CHANNEL_EDIT_EPILOG = """
@@ -2284,7 +2285,7 @@ Example:
 
 Replaces the body of the post named by the draft. Everyone who can read the channel sees the
 edited post, and Teams marks it as edited. Ownership is checked again right before the write.
-Needs `channel_write_scopes = true` (ChannelMessage.Edit).
+Needs `channel_edit_scopes = true` (ChannelMessage.ReadWrite).
 """
 
 CHANNEL_DELETE_EPILOG = """
@@ -2297,7 +2298,7 @@ Example:
 Soft-deletes one of your own posts. `--expected-text` must equal the post's current body (read
 it with `channel last` or `channel thread` first); a mismatch is refused, as is another person's
 post, before anything is deleted. For one of your replies also pass `--reply-to`. Needs
-`channel_write_scopes = true`; if Graph refuses the delete for a missing scope the error names it.
+`channel_edit_scopes = true` (ChannelMessage.ReadWrite); a refusal for a missing scope names it.
 """
 
 CHANNEL_LAST_EPILOG = """

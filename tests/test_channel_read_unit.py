@@ -552,7 +552,7 @@ def test_the_write_toggle_adds_the_send_scope_and_implies_the_read_scopes(
     cfg = _profile(tmp_path, monkeypatch, "channel_write_scopes = true")
     assert cfg.channel_scopes is True and cfg.channel_write_scopes is True
     assert effective_scopes(cfg) == [*BASE_SCOPES, *CHANNEL_SCOPES, *CHANNEL_WRITE_SCOPES]
-    assert CHANNEL_WRITE_SCOPES == ["ChannelMessage.Edit", "ChannelMessage.Send"]
+    assert CHANNEL_WRITE_SCOPES == ["ChannelMessage.Send"]
 
 
 def test_the_read_toggle_alone_does_not_request_the_send_scope(
@@ -597,11 +597,7 @@ def test_the_report_lists_missing_scopes_and_says_to_log_in(
     cfg = _profile(tmp_path, monkeypatch, "channel_write_scopes = true")
     report = channel_scope_report(cfg, ["Team.ReadBasic.All", "ChannelMessage.Send"])
     assert report["granted"] == ["Team.ReadBasic.All", "ChannelMessage.Send"]
-    assert report["missing"] == [
-        "Channel.ReadBasic.All",
-        "ChannelMessage.Read.All",
-        "ChannelMessage.Edit",
-    ]
+    assert report["missing"] == ["Channel.ReadBasic.All", "ChannelMessage.Read.All"]
     assert "blumkin auth login" in report["next_step"] and "admin" in report["next_step"]
     assert report["read_toggle"] is True and report["write_toggle"] is True
 
@@ -936,3 +932,52 @@ def test_team_list_maps_to_the_provider_method_the_dispatcher_calls() -> None:
     from blumkin.skills.dispatch import skill_method_name
 
     assert skill_method_name("team.list") == "team_list"
+
+
+def test_the_edit_toggle_requests_readwrite_and_implies_the_read_scopes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.auth import CHANNEL_EDIT_SCOPES
+
+    cfg = _profile(tmp_path, monkeypatch, "channel_edit_scopes = true")
+    assert cfg.channel_edit_scopes is True and cfg.channel_scopes is True
+    assert cfg.channel_write_scopes is False
+    assert CHANNEL_EDIT_SCOPES == ["ChannelMessage.ReadWrite"]
+    assert effective_scopes(cfg) == [*BASE_SCOPES, *CHANNEL_SCOPES, *CHANNEL_EDIT_SCOPES]
+
+
+def test_the_write_toggle_alone_never_requests_readwrite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _profile(tmp_path, monkeypatch, "channel_write_scopes = true")
+    assert "ChannelMessage.ReadWrite" not in effective_scopes(cfg)
+    assert cfg.channel_edit_scopes is False
+
+
+def test_an_invalid_edit_toggle_is_a_config_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.providers.kind import ProviderConfigError
+
+    with pytest.raises(ProviderConfigError, match="channel_edit_scopes"):
+        _profile(tmp_path, monkeypatch, 'channel_edit_scopes = "sure"')
+
+
+def test_a_personal_account_never_requests_readwrite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _profile(tmp_path, monkeypatch, 'account_type = "personal"\nchannel_edit_scopes = true')
+    assert "ChannelMessage.ReadWrite" not in effective_scopes(cfg)
+
+
+def test_the_report_names_the_edit_toggle_and_its_admin_consent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.auth import channel_scope_report
+
+    cfg = _profile(tmp_path, monkeypatch, "channel_edit_scopes = true")
+    report = channel_scope_report(cfg, [])
+    assert report["edit_toggle"] is True and "ChannelMessage.ReadWrite" in report["requested"]
+    assert "ChannelMessage.ReadWrite" in report["next_step"] and "admin" in report["next_step"]
+    off = channel_scope_report(_profile(tmp_path, monkeypatch, ""), [])
+    assert "channel_edit_scopes = true" in off["next_step"]

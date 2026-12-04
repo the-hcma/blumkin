@@ -64,12 +64,14 @@ _CHANNELS_NOTE = (
     "shared channels are listed with type 'shared' (shared_in marks ones hosted elsewhere)."
 )
 _CHANNEL_WRITE_SCOPES_HINT = (
-    "Set channel_write_scopes = true in config.toml (it requests ChannelMessage.Send and "
-    "ChannelMessage.Edit; neither is documented as needing admin consent, but the read scopes "
-    "do), then delete the token cache and auth record and run `blumkin auth login`. A profile "
-    "that had the toggle before ChannelMessage.Edit was added must sign in again. If Graph "
-    "still refuses an edit or delete, it may want ChannelMessage.ReadWrite, which needs "
-    "tenant admin consent."
+    "Set channel_write_scopes = true in config.toml (ChannelMessage.Send needs no admin "
+    "consent, but the read scopes do), then delete the token cache and auth record and run "
+    "`blumkin auth login`."
+)
+_CHANNEL_EDIT_SCOPES_HINT = (
+    "Set channel_edit_scopes = true in config.toml once the tenant admin has consented to "
+    "ChannelMessage.ReadWrite (Graph refuses editing and deleting with ChannelMessage.Edit "
+    "alone), then delete the token cache and auth record and run `blumkin auth login`."
 )
 _CLAIM_SECONDS = 600
 _POST_BUDGET_SECONDS = 300  # well inside the claim, so it cannot lapse mid-post
@@ -666,21 +668,24 @@ async def channel_edit(
     cfg = config or load_config()
     draft = _require_channel_draft(cfg, draft_id, kind="channel-edit")
     body = _draft_body(cfg, draft)
+    team, channel = draft["team"], draft["channel"]
+    mid, parent = str(draft["message_id"]), draft.get("reply_to")
+    client = create_graph_client(cfg)  # before the claim, so a sign-in failure claims nothing
     if not claim_draft(cfg, draft_id, ttl_seconds=_CLAIM_SECONDS):
         raise ValueError(
             f"draft {draft_id!r} is already being applied; check `channel last` or wait "
             f"{_CLAIM_SECONDS} seconds"
         )
-    team, channel = draft["team"], draft["channel"]
-    mid, parent = str(draft["message_id"]), draft.get("reply_to")
-    client = create_graph_client(cfg)
-    try:
+    target = _message_builder(client, team, channel, mid, parent)
+
+    async def apply() -> None:
         await _own_message(client, team, channel, mid, parent, for_edit=True)
-        target = _message_builder(client, team, channel, mid, parent)
-        await asyncio.wait_for(
-            target.patch(ChatMessage(body=body), request_configuration=_single_attempt()),
-            timeout=_POST_BUDGET_SECONDS,
-        )
+        await target.patch(ChatMessage(body=body), request_configuration=_single_attempt())
+
+    try:
+        # The ownership read and the PATCH share one budget well inside the claim, so the claim
+        # cannot lapse while this edit is still in flight.
+        await asyncio.wait_for(apply(), timeout=_POST_BUDGET_SECONDS)
     except ODataError as err:
         release_claim(cfg, draft_id)
         raise _translate(
@@ -797,7 +802,8 @@ def _require_channel_draft(
     if not isinstance(content, dict) or content.get("kind") != kind:
         raise ChatDraftNotFoundError(
             f"no composed channel draft found for --draft-id {draft_id!r}; it may have "
-            "already been sent, expired, or never existed - run `channel draft` again"
+            "already been used, expired, or never existed - run "
+            f"`{'channel edit-draft' if kind == 'channel-edit' else 'channel draft'}` again"
         )
     return content
 
@@ -1016,7 +1022,17 @@ def _translate(
     if status == 401:
         return err  # an expired session stays an auth failure (exit 4), not a channel problem
     message = str(getattr(getattr(err, "error", None), "message", "") or "")
-    if status == 403 and "scope" in message.lower():
+    lowered = message.lower()
+    # Graph words a missing permission two ways: "Missing scope permissions on the request" and
+    # "API requires one of 'ChannelMessage.ReadWrite, Group.ReadWrite.All'" (no "scope" in it).
+    missing_permission = "scope" in lowered or "requires one of" in lowered
+    if status == 403 and missing_permission:
+        if write and verb in ("edit", "delete"):
+            return ScopeAddonDisabledError(
+                f"Graph refused {what}: the sign-in does not hold ChannelMessage.ReadWrite, "
+                f"which editing and deleting a channel post require ({message}).",
+                hint=_CHANNEL_EDIT_SCOPES_HINT,
+            )
         return ScopeAddonDisabledError(
             f"Graph refused {what}: the sign-in does not hold the channel "
             f"{verb if write else ''} scopes ({message}).".replace("  ", " "),

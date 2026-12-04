@@ -86,8 +86,16 @@ CHANNEL_SCOPES = [
 # Posting to a channel (issue #855). A separate toggle (`channel_write_scopes`) because the
 # write scope has its own consent; turning it on also turns the read scopes on.
 CHANNEL_WRITE_SCOPES = [
-    "ChannelMessage.Edit",
     "ChannelMessage.Send",
+]
+
+# Editing and deleting your own channel posts. Graph's PATCH and softDelete on a channel
+# message refuse a token holding only ChannelMessage.Send and ChannelMessage.Edit ("API
+# requires one of 'ChannelMessage.ReadWrite, Group.ReadWrite.All'", checked 2026-12-03,
+# issue #860), so the toggle requests the broader ChannelMessage.ReadWrite, which needs tenant
+# admin consent. A separate toggle (`channel_edit_scopes`) keeps posting free of that.
+CHANNEL_EDIT_SCOPES = [
+    "ChannelMessage.ReadWrite",
 ]
 
 
@@ -125,8 +133,8 @@ WO1162425_SCOPES = [
 PERSONAL_ACCOUNT_UNSUPPORTED_SCOPES = frozenset(
     {
         "Channel.ReadBasic.All",
-        "ChannelMessage.Edit",
         "ChannelMessage.Read.All",
+        "ChannelMessage.ReadWrite",
         "ChannelMessage.Send",
         "Chat.Read",
         "Chat.ReadWrite",
@@ -281,6 +289,8 @@ def effective_scopes(config: BlumkinConfig | None = None) -> list[str]:
         scopes.extend(CHANNEL_SCOPES)
     if cfg.channel_write_scopes:
         scopes.extend(CHANNEL_WRITE_SCOPES)
+    if cfg.channel_edit_scopes:
+        scopes.extend(CHANNEL_EDIT_SCOPES)
     if cfg.files_scopes:
         scopes.extend(FILES_SCOPES)
     if cfg.wo1162425_scopes:
@@ -297,16 +307,20 @@ def channel_scope_report(cfg: BlumkinConfig, granted: Iterable[str]) -> dict[str
     """
     if cfg.provider is not ProviderKind.MICROSOFT or cfg.account_type == "personal":
         return {"applicable": False}
-    channel_scopes = {*CHANNEL_SCOPES, *CHANNEL_WRITE_SCOPES}
+    channel_scopes = {*CHANNEL_SCOPES, *CHANNEL_WRITE_SCOPES, *CHANNEL_EDIT_SCOPES}
     requested = [s for s in effective_scopes(cfg) if s in channel_scopes]
     held = {s.casefold() for s in granted}  # scope names compare case-insensitively
     missing = [s for s in requested if s.casefold() not in held]
     if not requested:
-        step = "off: set channel_scopes = true (read) or channel_write_scopes = true (post)"
+        step = (
+            "off: set channel_scopes = true (read), channel_write_scopes = true (post) or "
+            "channel_edit_scopes = true (edit and delete your own posts)"
+        )
     elif missing:
         step = (
-            "run `blumkin auth login` to consent; ChannelMessage.Read.All needs tenant admin "
-            "consent, so ask the admin first if the sign-in is refused"
+            "run `blumkin auth login` to consent; ChannelMessage.Read.All and "
+            "ChannelMessage.ReadWrite need tenant admin consent, so ask the admin first if the "
+            "sign-in is refused"
         )
     else:
         step = None
@@ -317,6 +331,7 @@ def channel_scope_report(cfg: BlumkinConfig, granted: Iterable[str]) -> dict[str
         "next_step": step,
         "read_toggle": cfg.channel_scopes,
         "requested": requested,
+        "edit_toggle": cfg.channel_edit_scopes,
         "write_toggle": cfg.channel_write_scopes,
     }
 
@@ -399,6 +414,7 @@ def status_dict(config: BlumkinConfig | None = None) -> dict[str, Any]:
         "auth_record": "auth_record" in bundle,
         "client_id_configured": bool(cfg.client_id),
         "channel_scopes": cfg.channel_scopes,
+        "channel_edit_scopes": cfg.channel_edit_scopes,
         "channel_write_scopes": cfg.channel_write_scopes,
         "config_dir": str(cfg.config_dir),
         "config_path": str(cfg.config_path),

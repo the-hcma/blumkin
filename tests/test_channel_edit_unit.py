@@ -48,7 +48,7 @@ def _post(mid: str, text: str, author: str = "me-id") -> SimpleNamespace:
 def cfg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> BlumkinConfig:
     monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
     (tmp_path / "config.toml").write_text(
-        '[profiles.default]\nclient_id = "abc"\nchannel_write_scopes = true\n'
+        '[profiles.default]\nclient_id = "abc"\nchannel_edit_scopes = true\n'
     )
     return load_config()
 
@@ -160,7 +160,8 @@ def test_a_missing_edit_scope_names_the_toggle(
     )
     with pytest.raises(ScopeAddonDisabledError) as err:
         asyncio.run(channel_edit(draft_id=draft_id, config=cfg))
-    assert "channel_write_scopes = true" in str(err.value.hint)
+    assert "ChannelMessage.ReadWrite" in str(err.value)
+    assert "channel_edit_scopes = true" in str(err.value.hint)
 
 
 def test_an_edit_draft_refuses_the_mention_syntax(
@@ -320,4 +321,81 @@ def test_edit_and_delete_refusals_say_edit_and_delete_not_post(
     _message(client).soft_delete.post = AsyncMock(side_effect=forbidden)
     with pytest.raises(ScopeAddonDisabledError) as err:
         _delete(cfg)
-    assert "delete scopes" in str(err.value) and "post scopes" not in str(err.value)
+    assert "ChannelMessage.ReadWrite" in str(err.value)
+    assert "channel_edit_scopes = true" in str(err.value.hint)
+    assert "post scopes" not in str(err.value)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Missing scope permissions",
+        "API requires one of 'ChannelMessage.ReadWrite, Group.ReadWrite.All'",
+    ],
+)
+@pytest.mark.parametrize("private", [False, True])
+def test_a_missing_permission_in_either_wording_names_the_scope_the_api_requires(
+    message: str, private: bool, cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kind = "private" if private else "standard"
+    chan = SimpleNamespace(
+        id="c1",
+        display_name="General",
+        description=None,
+        membership_type=SimpleNamespace(value=kind),
+    )
+    client = _client(monkeypatch)
+    client.teams.by_team_id.return_value.channels.get = AsyncMock(
+        return_value=SimpleNamespace(value=[chan])
+    )
+    draft_id = _edit_draft(cfg)["draft"]["id"]
+    _message(client).patch = AsyncMock(
+        side_effect=ODataError(response_status_code=403, error=MainError(message=message))
+    )
+    with pytest.raises(ScopeAddonDisabledError) as err:
+        asyncio.run(channel_edit(draft_id=draft_id, config=cfg))
+    assert "ChannelMessage.ReadWrite" in str(err.value)
+    assert "channel_edit_scopes = true" in str(err.value.hint)
+
+
+def test_the_recovery_command_depends_on_the_draft_kind(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _client(monkeypatch)
+    with pytest.raises(ChatDraftNotFoundError, match="channel edit-draft"):
+        asyncio.run(channel_edit(draft_id="channel-edit-missing", config=cfg))
+
+
+def test_an_edit_refused_by_the_toggle_never_reaches_graph(monkeypatch: pytest.MonkeyPatch) -> None:
+    from typing import cast
+
+    from blumkin.providers.kind import ProviderKind
+    from blumkin.skills.dispatch import run_skill
+
+    forbidden = MagicMock(side_effect=AssertionError("no Graph call with the toggle off"))
+    monkeypatch.setattr("blumkin.skills.channel.create_graph_client", forbidden)
+    config = SimpleNamespace(
+        provider=ProviderKind.MICROSOFT,
+        account_type="organizational",
+        channel_scopes=True,
+        channel_write_scopes=True,
+        channel_edit_scopes=False,
+        wo1162425_scopes=False,
+        docs_scopes=False,
+    )
+    args: dict[str, Any] = {
+        "channel.edit-draft": {"team": "P", "channel": "G", "message_id": "m", "text": "x"},
+        "channel.edit": {"draft_id": "d", "yes": True},
+        "channel.delete": {
+            "team": "P",
+            "channel": "G",
+            "message_id": "m",
+            "expected_text": "x",
+            "yes": True,
+        },
+    }
+    for skill, skill_args in args.items():
+        with pytest.raises(ScopeAddonDisabledError, match="ChannelMessage.ReadWrite") as err:
+            asyncio.run(run_skill(skill, skill_args, config=cast(Any, config)))
+        assert "channel_edit_scopes = true" in (err.value.hint or "")
+    forbidden.assert_not_called()

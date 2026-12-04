@@ -278,7 +278,7 @@ def _toggle_off_config(*, read: bool) -> Any:
 
 @pytest.mark.parametrize(
     "skill",
-    ["channel.draft", "channel.send", "channel.edit-draft", "channel.edit", "channel.delete"],
+    ["channel.draft", "channel.send"],
 )
 @pytest.mark.parametrize("read", [False, True])
 def test_with_the_write_toggle_off_the_post_skills_refuse_before_any_graph_call(
@@ -288,16 +288,8 @@ def test_with_the_write_toggle_off_the_post_skills_refuse_before_any_graph_call(
     monkeypatch.setattr("blumkin.skills.channel.create_graph_client", forbidden)
     args: dict[str, Any] = {
         "channel.draft": {"team": "P", "channel": "G", "text": "x"},
-        "channel.edit-draft": {"team": "P", "channel": "G", "message_id": "m", "text": "x"},
-        "channel.delete": {
-            "team": "P",
-            "channel": "G",
-            "message_id": "m",
-            "expected_text": "x",
-            "yes": True,
-        },
     }.get(skill, {"draft_id": "d", "yes": True})
-    with pytest.raises(ScopeAddonDisabledError, match="channel_write_scopes|write scopes"):
+    with pytest.raises(ScopeAddonDisabledError, match="post scope"):
         asyncio.run(run_skill(skill, args, config=_toggle_off_config(read=read)))
 
 

@@ -7136,7 +7136,10 @@ def _channel_scope_lines(report: dict[str, Any]) -> list[str]:
     if not report.get("applicable"):
         return []
     lines = [
-        f"channel_scopes: read={report['read_toggle']} write={report['write_toggle']}",
+        (
+            f"channel_scopes: read={report['read_toggle']} write={report['write_toggle']} "
+            f"edit={report['edit_toggle']}"
+        ),
         f"  requested: {', '.join(report['requested']) or '(none)'}",
         f"  granted: {', '.join(report['granted']) or '(none)'}",
     ]
@@ -8715,7 +8718,8 @@ def channel_edit_draft_cmd(
     """Compose a replacement body for one of your own channel posts. Changes nothing.
 
     Apply it with `channel edit --draft-id ... --yes`. Only your own posts: another person's
-    is refused. Needs `channel_write_scopes = true`.
+    is refused. Needs `channel_edit_scopes = true` (ChannelMessage.ReadWrite, which needs
+    tenant admin consent).
     """
     _dispatch(
         ctx,
@@ -8742,7 +8746,7 @@ def channel_edit_cmd(ctx: click.Context, draft_id: str, yes: bool, as_json_flag:
     """Replace the body of one of your own channel posts. Requires --yes.
 
     Everyone who can read the channel sees the edited post. Needs
-    `channel_write_scopes = true` (ChannelMessage.Edit).
+    `channel_edit_scopes = true` (ChannelMessage.ReadWrite).
     """
     _dispatch(
         ctx,
@@ -8784,7 +8788,7 @@ def channel_delete_cmd(
 
     --expected-text must match the post's current body exactly; a mismatch is refused rather
     than deleting the wrong post. Another person's post is refused before any call. Needs
-    `channel_write_scopes = true`.
+    `channel_edit_scopes = true` (ChannelMessage.ReadWrite).
     """
     _dispatch(
         ctx,
