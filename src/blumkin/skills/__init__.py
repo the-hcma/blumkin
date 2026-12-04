@@ -49,6 +49,13 @@ CHANNEL_SKILLS: frozenset[str] = frozenset(
 # posting to a channel. Off by default, separate from the read toggle.
 CHANNEL_WRITE_SKILLS: frozenset[str] = frozenset({"channel.draft", "channel.send"})
 
+# Skills that need the Microsoft `channel_edit_scopes` opt-in (issue #860): editing and
+# deleting your own channel posts, which Graph allows only with ChannelMessage.ReadWrite (a
+# broader scope that needs tenant admin consent), so it is separate from posting.
+CHANNEL_EDIT_SKILLS: frozenset[str] = frozenset(
+    {"channel.delete", "channel.edit", "channel.edit-draft"}
+)
+
 # Skills gated on `wo1162425_scopes` (Microsoft add-on grant). `mail.auto-reply` is
 # gated only when it is actually changing a setting - handled in the dispatch layer.
 WO1162425_SKILLS: frozenset[str] = frozenset(
@@ -72,7 +79,10 @@ PERSONAL_ACCOUNT_UNSUPPORTED_SKILLS: frozenset[str] = frozenset(
     {
         "channel.attachments",
         "channel.attachments.download",
+        "channel.delete",
         "channel.draft",
+        "channel.edit",
+        "channel.edit-draft",
         "channel.last",
         "channel.list",
         "channel.send",
@@ -807,6 +817,45 @@ SKILLS: list[SkillSpec] = [
         ],
     ),
     SkillSpec(
+        id="channel.delete",
+        cli=["blumkin", "channel", "delete"],
+        summary=(
+            "Soft-delete one of your own channel posts or replies whose current body matches "
+            "--expected-text (requires channel_edit_scopes; Microsoft only)"
+        ),
+        mutates=True,
+        notifies_others=True,
+        scopes=["ChannelMessage.ReadWrite"],
+        args=[
+            {"name": "--channel", "required": True, "type": "string", "note": "name or id"},
+            {
+                "name": "--expected-text",
+                "required": True,
+                "type": "string",
+                "note": "must match the post's current body exactly (after trimming)",
+            },
+            {
+                "name": "--message-id",
+                "required": True,
+                "type": "string",
+                "note": "id of your post, or of your reply with --reply-to",
+            },
+            {
+                "name": "--reply-to",
+                "required": False,
+                "type": "string",
+                "note": "id of the post that starts the thread, when deleting a reply",
+            },
+            {
+                "name": "--team",
+                "required": True,
+                "type": "string",
+                "note": "name or id of a team you belong to; refuses if several match",
+            },
+            {"name": "--yes", "required": True, "type": "flag"},
+        ],
+    ),
+    SkillSpec(
         id="channel.draft",
         cli=["blumkin", "channel", "draft"],
         summary=(
@@ -843,6 +892,66 @@ SKILLS: list[SkillSpec] = [
                 "required": False,
                 "type": "string",
                 "note": "id of the post that starts a thread (from `channel last --json`)",
+            },
+            {
+                "name": "--team",
+                "required": True,
+                "type": "string",
+                "note": "name or id of a team you belong to; refuses if several match",
+            },
+            {"name": "--text", "required": True, "type": "string"},
+        ],
+    ),
+    SkillSpec(
+        id="channel.edit",
+        cli=["blumkin", "channel", "edit"],
+        summary=(
+            "Replace the body of one of your own channel posts with a draft made by "
+            "channel.edit-draft (requires channel_edit_scopes; Microsoft only)"
+        ),
+        mutates=True,
+        notifies_others=True,
+        scopes=["ChannelMessage.ReadWrite"],
+        args=[
+            {
+                "name": "--draft-id",
+                "required": True,
+                "type": "string",
+                "note": "draft id from `channel edit-draft`",
+            },
+            {"name": "--yes", "required": True, "type": "flag"},
+        ],
+    ),
+    SkillSpec(
+        id="channel.edit-draft",
+        cli=["blumkin", "channel", "edit-draft"],
+        summary=(
+            "Compose a replacement body for one of your own channel posts locally "
+            "(requires channel_edit_scopes; Microsoft only); nothing changes yet"
+        ),
+        mutates=True,
+        notifies_others=False,
+        scopes=["ChannelMessage.ReadWrite"],
+        args=[
+            {
+                "name": "--body-type",
+                "required": False,
+                "type": "enum",
+                "values": ["text", "markdown", "html"],
+                "note": "how --text is authored; default text",
+            },
+            {"name": "--channel", "required": True, "type": "string", "note": "name or id"},
+            {
+                "name": "--message-id",
+                "required": True,
+                "type": "string",
+                "note": "id of your post, or of your reply with --reply-to",
+            },
+            {
+                "name": "--reply-to",
+                "required": False,
+                "type": "string",
+                "note": "id of the post that starts the thread, when editing a reply",
             },
             {
                 "name": "--team",

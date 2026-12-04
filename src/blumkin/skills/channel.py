@@ -68,6 +68,11 @@ _CHANNEL_WRITE_SCOPES_HINT = (
     "consent, but the read scopes do), then delete the token cache and auth record and run "
     "`blumkin auth login`."
 )
+_CHANNEL_EDIT_SCOPES_HINT = (
+    "Set channel_edit_scopes = true in config.toml once the tenant admin has consented to "
+    "ChannelMessage.ReadWrite (Graph refuses editing and deleting with ChannelMessage.Edit "
+    "alone), then delete the token cache and auth record and run `blumkin auth login`."
+)
 _CLAIM_SECONDS = 600
 _POST_BUDGET_SECONDS = 300  # well inside the claim, so it cannot lapse mid-post
 _PAGE_SIZE = 50
@@ -524,6 +529,243 @@ async def channel_send(
     }
 
 
+def _message_builder(
+    client: Any,
+    team: dict[str, Any],
+    channel: dict[str, Any],
+    message_id: str,
+    reply_to: str | None,
+) -> Any:
+    """The Graph builder for a post, or for a reply when ``reply_to`` names its thread's post."""
+    posts = client.teams.by_team_id(team["id"]).channels.by_channel_id(channel["id"]).messages
+    if reply_to:
+        # the generated SDK names the reply lookup `by_chat_message_id1`
+        return posts.by_chat_message_id(reply_to).replies.by_chat_message_id1(message_id)
+    return posts.by_chat_message_id(message_id)
+
+
+async def _own_message(
+    client: Any,
+    team: dict[str, Any],
+    channel: dict[str, Any],
+    message_id: str,
+    reply_to: str | None,
+    *,
+    verb: str = "edit",
+    for_edit: bool = False,
+) -> Any:
+    """Read one post or reply and refuse unless the signed-in user wrote it (and it is live).
+
+    Teams lets a member edit and delete only their own messages, so another person's post is
+    refused here, before any write is attempted.
+    """
+    try:
+        message = await _message_builder(client, team, channel, message_id, reply_to).get()
+        me = await client.me.get()
+    except ODataError as err:
+        if getattr(err, "response_status_code", None) == 404:
+            raise LookupError(
+                f"no {'reply' if reply_to else 'post'} {message_id!r} in channel "
+                f"{channel['name']!r}; pass the id from `channel last --json` "
+                "(for a reply, also --reply-to with the id of the post that starts the thread)"
+            ) from err
+        raise _translate(
+            err, what=f"message {message_id!r}", channel=channel, write=True, verb=verb
+        ) from err
+    if message is None or not message.id:
+        raise LookupError(f"no message {message_id!r} in channel {channel['name']!r}")
+    if me is None or not me.id:
+        raise RuntimeError("could not read the signed-in user to check who wrote the message")
+    author = getattr(getattr(getattr(message, "from_", None), "user", None), "id", None)
+    if not author or str(author) != str(me.id):
+        raise ValueError(
+            f"message {message_id!r} was not written by you, and Teams lets you change only "
+            "your own messages. Nothing was changed."
+        )
+    if getattr(message, "deleted_date_time", None):
+        raise ValueError(f"message {message_id!r} is already deleted")
+    if for_edit and getattr(message, "mentions", None):
+        raise ValueError(
+            f"message {message_id!r} mentions someone, and an edit replaces the whole body, so "
+            "the mention would turn into plain text and notify nobody. Delete it and post a "
+            "new message instead. Nothing was changed."
+        )
+    return message
+
+
+async def channel_edit_draft(
+    *,
+    team: str,
+    channel: str,
+    message_id: str,
+    text: str,
+    reply_to: str | None = None,
+    body_type: str | None = None,
+    config: BlumkinConfig | None = None,
+) -> dict[str, Any]:
+    """Compose a replacement body for one of your own channel posts; nothing changes yet.
+
+    Ownership is checked now (and again at ``channel edit``), so a post by someone else is
+    refused before any draft exists. ``@[name]`` mentions are refused: an edit replaces the
+    whole body, so a mention already in the post would become plain text.
+    """
+    mid = message_id.strip()
+    if not mid:
+        raise ValueError("--message-id is required")
+    cfg = config or load_config()
+    if mention_names(text, is_markdown(body_type)):
+        raise ValueError(
+            "@[name] mentions are not supported when editing a post yet; post a new message "
+            "to mention someone"
+        )
+    body_text, kind = _compose_chat_body(text, body_type, config=cfg)
+    parent = (reply_to or "").strip() or None
+    client = create_graph_client(cfg)
+    resolved_team = await _resolve_team(client, team)
+    resolved_channel = await _resolve_channel(client, resolved_team, channel, strict=True)
+    current = await _own_message(
+        client, resolved_team, resolved_channel, mid, parent, for_edit=True
+    )
+    draft_id = f"channel-edit-{uuid.uuid4().hex}"
+    record_composed(
+        cfg,
+        draft_id,
+        content={
+            "body_type": kind,
+            "channel": resolved_channel,
+            "kind": "channel-edit",
+            "message_id": mid,
+            "reply_to": parent,
+            "team": resolved_team,
+            "text": body_text,
+        },
+    )
+    return {
+        "channel": resolved_channel,
+        "current": _message_to_dict(current),
+        "draft": {
+            "body_type": kind,
+            "id": draft_id,
+            "message_id": mid,
+            "reply_to": parent,
+            "text": body_text,
+        },
+        "team": resolved_team,
+    }
+
+
+async def channel_edit(
+    *,
+    draft_id: str,
+    config: BlumkinConfig | None = None,
+) -> dict[str, Any]:
+    """Replace the body of your own post with a draft made by ``channel edit-draft``.
+
+    The draft is claimed first, so a concurrent second ``edit`` is refused; the claim is
+    released when the PATCH fails, because replacing a body with the same text is harmless to
+    repeat. Ownership is checked again right before the write.
+    """
+    cfg = config or load_config()
+    draft = _require_channel_draft(cfg, draft_id, kind="channel-edit")
+    body = _draft_body(cfg, draft)
+    team, channel = draft["team"], draft["channel"]
+    mid, parent = str(draft["message_id"]), draft.get("reply_to")
+    client = create_graph_client(cfg)  # before the claim, so a sign-in failure claims nothing
+    if not claim_draft(cfg, draft_id, ttl_seconds=_CLAIM_SECONDS):
+        raise ValueError(
+            f"draft {draft_id!r} is already being applied; check `channel last` or wait "
+            f"{_CLAIM_SECONDS} seconds"
+        )
+    target = _message_builder(client, team, channel, mid, parent)
+
+    async def apply() -> None:
+        await _own_message(client, team, channel, mid, parent, for_edit=True)
+        await target.patch(ChatMessage(body=body), request_configuration=_single_attempt())
+
+    try:
+        # The ownership read and the PATCH share one budget well inside the claim, so the claim
+        # cannot lapse while this edit is still in flight.
+        await asyncio.wait_for(apply(), timeout=_POST_BUDGET_SECONDS)
+    except ODataError as err:
+        release_claim(cfg, draft_id)
+        raise _translate(
+            err, what=f"editing message {mid!r}", channel=channel, write=True, verb="edit"
+        ) from err
+    except BaseException:
+        release_claim(cfg, draft_id)
+        raise
+    # The edit has happened; the claim stays so the draft cannot be applied again over a later
+    # edit. Reading the result back is only for the report, so its failure is not an edit failure.
+    try:
+        updated = await target.get()
+    except Exception:
+        updated = None
+    if updated is None:
+        return {
+            "channel": channel,
+            "edited": mid,
+            "message": None,
+            "reply_to": parent,
+            "team": team,
+        }
+    return {
+        "channel": channel,
+        "message": _message_to_dict(updated),
+        "reply_to": parent,
+        "team": team,
+    }
+
+
+async def channel_delete(
+    *,
+    team: str,
+    channel: str,
+    message_id: str,
+    expected_text: str,
+    reply_to: str | None = None,
+    config: BlumkinConfig | None = None,
+) -> dict[str, Any]:
+    """Soft-delete one of your own posts, once the caller proves it just read it.
+
+    ``--expected-text`` must equal the post's current body text (after trimming), a fresh
+    ``channel last`` / ``channel thread`` read standing in for the compose cooldown, exactly
+    as ``chat delete`` does. Someone else's post is refused before any write.
+    """
+    mid = message_id.strip()
+    want = expected_text.strip()
+    if not mid:
+        raise ValueError("--message-id is required")
+    if not want:
+        raise ValueError("--expected-text must be non-empty")
+    cfg = config or load_config()
+    parent = (reply_to or "").strip() or None
+    client = create_graph_client(cfg)
+    resolved_team = await _resolve_team(client, team)
+    resolved_channel = await _resolve_channel(client, resolved_team, channel, strict=True)
+    current = await _own_message(
+        client, resolved_team, resolved_channel, mid, parent, verb="delete"
+    )
+    actual = str(_message_to_dict(current)["body_text"]).strip()
+    if actual != want:
+        raise ValueError(
+            "--expected-text does not match the current post body; re-read it with "
+            "`channel last` / `channel thread` first to confirm you are deleting the right post"
+        )
+    try:
+        await _message_builder(
+            client, resolved_team, resolved_channel, mid, parent
+        ).soft_delete.post()
+    except ODataError as err:
+        raise _translate(
+            err,
+            what=f"deleting message {mid!r}",
+            channel=resolved_channel,
+            write=True,
+            verb="delete",
+        ) from err
+    return {"channel": resolved_channel, "deleted": mid, "reply_to": parent, "team": resolved_team}
+
+
 def _single_attempt() -> Any:
     """Request options that turn off the Graph client's automatic retry for one POST.
 
@@ -553,12 +795,15 @@ def _draft_body(cfg: BlumkinConfig, draft: dict[str, Any]) -> ItemBody:
     )
 
 
-def _require_channel_draft(config: BlumkinConfig, draft_id: str) -> dict[str, Any]:
+def _require_channel_draft(
+    config: BlumkinConfig, draft_id: str, *, kind: str = "channel-send"
+) -> dict[str, Any]:
     content = composed_content(config, draft_id)
-    if not isinstance(content, dict) or content.get("kind") != "channel-send":
+    if not isinstance(content, dict) or content.get("kind") != kind:
         raise ChatDraftNotFoundError(
             f"no composed channel draft found for --draft-id {draft_id!r}; it may have "
-            "already been sent, expired, or never existed - run `channel draft` again"
+            "already been used, expired, or never existed - run "
+            f"`{'channel edit-draft' if kind == 'channel-edit' else 'channel draft'}` again"
         )
     return content
 
@@ -766,26 +1011,39 @@ def _translate(
     what: str,
     channel: dict[str, Any] | None = None,
     write: bool = False,
+    verb: str = "post",
 ) -> Exception:
     """Turn a Graph refusal into one that says what to do, never a bare 403.
 
-    ``write`` is true when posting, so a missing scope names ``channel_write_scopes`` (the
-    post scope needs no admin consent) rather than the read toggle.
+    ``write`` is true for posting, editing and deleting, so a missing scope names a write
+    toggle rather than the read toggle: ``channel_write_scopes`` when posting (no admin consent
+    needed), ``channel_edit_scopes`` and ``ChannelMessage.ReadWrite`` for ``verb`` "edit" or
+    "delete".
     """
     status = getattr(err, "response_status_code", None)
     if status == 401:
         return err  # an expired session stays an auth failure (exit 4), not a channel problem
     message = str(getattr(getattr(err, "error", None), "message", "") or "")
-    if status == 403 and "scope" in message.lower():
+    lowered = message.lower()
+    # Graph words a missing permission two ways: "Missing scope permissions on the request" and
+    # "API requires one of 'ChannelMessage.ReadWrite, Group.ReadWrite.All'" (no "scope" in it).
+    missing_permission = "scope" in lowered or "requires one of" in lowered
+    if status == 403 and missing_permission:
+        if write and verb in ("edit", "delete"):
+            return ScopeAddonDisabledError(
+                f"Graph refused {what}: the sign-in does not hold ChannelMessage.ReadWrite, "
+                f"which editing and deleting a channel post require ({message}).",
+                hint=_CHANNEL_EDIT_SCOPES_HINT,
+            )
         return ScopeAddonDisabledError(
             f"Graph refused {what}: the sign-in does not hold the channel "
-            f"{'post' if write else ''} scopes ({message}).".replace("  ", " "),
+            f"{verb if write else ''} scopes ({message}).".replace("  ", " "),
             hint=_CHANNEL_WRITE_SCOPES_HINT if write else _CHANNEL_SCOPES_HINT,
         )
     if status in (403, 404) and channel is not None and channel.get("type") == "private":
         return ChannelAccessError(
             f"you are not a member of the private channel {channel['name']!r}, so Teams does "
-            f"not let you {'post to' if write else 'read'} it"
+            f"not let you {(verb + (' to' if verb == 'post' else '')) if write else 'read'} it"
         )
     if status == 403:
         return ChannelAccessError(
@@ -924,3 +1182,23 @@ def format_channel_attachments_download_human(payload: dict[str, Any]) -> list[s
         name = sanitize_terminal(str(item.get("name") or item.get("id") or ""))
         lines.append(f"  - skipped {name!r}: {sanitize_terminal(str(item.get('reason') or ''))}")
     return lines
+
+
+def format_channel_edit_draft_human(payload: dict[str, Any]) -> list[str]:
+    draft = payload.get("draft") or {}
+    current = payload.get("current") or {}
+    return [
+        f"Channel edit draft composed: {draft.get('id')!r} (nothing changed yet)",
+        f"  current: {sanitize_terminal(str(current.get('body_text') or ''))}",
+        f"  new: {sanitize_terminal(str(draft.get('text') or ''))}",
+        "  everyone who can read the channel will see the edited post",
+    ]
+
+
+def format_channel_edit_human(payload: dict[str, Any]) -> list[str]:
+    message = payload.get("message") or {}
+    return [f"Channel post edited: {(message.get('id') or payload.get('edited'))!r}"]
+
+
+def format_channel_delete_human(payload: dict[str, Any]) -> list[str]:
+    return [f"Channel post soft-deleted: {payload.get('deleted')!r}"]

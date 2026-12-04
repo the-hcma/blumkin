@@ -932,3 +932,52 @@ def test_team_list_maps_to_the_provider_method_the_dispatcher_calls() -> None:
     from blumkin.skills.dispatch import skill_method_name
 
     assert skill_method_name("team.list") == "team_list"
+
+
+def test_the_edit_toggle_requests_readwrite_and_implies_the_read_scopes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.auth import CHANNEL_EDIT_SCOPES
+
+    cfg = _profile(tmp_path, monkeypatch, "channel_edit_scopes = true")
+    assert cfg.channel_edit_scopes is True and cfg.channel_scopes is True
+    assert cfg.channel_write_scopes is False
+    assert CHANNEL_EDIT_SCOPES == ["ChannelMessage.ReadWrite"]
+    assert effective_scopes(cfg) == [*BASE_SCOPES, *CHANNEL_SCOPES, *CHANNEL_EDIT_SCOPES]
+
+
+def test_the_write_toggle_alone_never_requests_readwrite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _profile(tmp_path, monkeypatch, "channel_write_scopes = true")
+    assert "ChannelMessage.ReadWrite" not in effective_scopes(cfg)
+    assert cfg.channel_edit_scopes is False
+
+
+def test_an_invalid_edit_toggle_is_a_config_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.providers.kind import ProviderConfigError
+
+    with pytest.raises(ProviderConfigError, match="channel_edit_scopes"):
+        _profile(tmp_path, monkeypatch, 'channel_edit_scopes = "sure"')
+
+
+def test_a_personal_account_never_requests_readwrite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _profile(tmp_path, monkeypatch, 'account_type = "personal"\nchannel_edit_scopes = true')
+    assert "ChannelMessage.ReadWrite" not in effective_scopes(cfg)
+
+
+def test_the_report_names_the_edit_toggle_and_its_admin_consent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.auth import channel_scope_report
+
+    cfg = _profile(tmp_path, monkeypatch, "channel_edit_scopes = true")
+    report = channel_scope_report(cfg, [])
+    assert report["edit_toggle"] is True and "ChannelMessage.ReadWrite" in report["requested"]
+    assert "ChannelMessage.ReadWrite" in report["next_step"] and "admin" in report["next_step"]
+    off = channel_scope_report(_profile(tmp_path, monkeypatch, ""), [])
+    assert "channel_edit_scopes = true" in off["next_step"]

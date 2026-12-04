@@ -34,7 +34,10 @@ from blumkin.skills.calendar_writes import (
 from blumkin.skills.channel import (
     channel_attachments_download,
     channel_attachments_list,
+    channel_delete,
     channel_draft,
+    channel_edit,
+    channel_edit_draft,
     channel_last,
     channel_list,
     channel_send,
@@ -415,6 +418,47 @@ class MicrosoftWorkspaceProvider:
     ) -> dict[str, Any]:
         return await channel_last(
             team=team, channel=channel, n=n, replies=replies, before=before, config=self._config
+        )
+
+    async def channel_edit_draft(
+        self,
+        *,
+        team: str,
+        channel: str,
+        message_id: str,
+        text: str,
+        reply_to: str | None = None,
+        body_type: str | None = None,
+    ) -> dict[str, Any]:
+        return await channel_edit_draft(
+            team=team,
+            channel=channel,
+            message_id=message_id,
+            text=text,
+            reply_to=reply_to,
+            body_type=body_type,
+            config=self._config,
+        )
+
+    async def channel_edit(self, *, draft_id: str) -> dict[str, Any]:
+        return await channel_edit(draft_id=draft_id, config=self._config)
+
+    async def channel_delete(
+        self,
+        *,
+        team: str,
+        channel: str,
+        message_id: str,
+        expected_text: str,
+        reply_to: str | None = None,
+    ) -> dict[str, Any]:
+        return await channel_delete(
+            team=team,
+            channel=channel,
+            message_id=message_id,
+            expected_text=expected_text,
+            reply_to=reply_to,
+            config=self._config,
         )
 
     async def channel_thread(self, *, team: str, channel: str, message_id: str) -> dict[str, Any]:

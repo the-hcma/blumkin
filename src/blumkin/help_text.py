@@ -2225,9 +2225,11 @@ Common workflows:
 
 Reading needs `channel_scopes = true` in config.toml (Team.ReadBasic.All, Channel.ReadBasic.All
 and ChannelMessage.Read.All; the last needs tenant admin consent). Posting needs
-`channel_write_scopes = true` (ChannelMessage.Send, which also turns the read scopes on). After
-changing either, delete the token cache and auth record and run `blumkin auth login`. With a
-toggle off the commands refuse and make no Graph call. Microsoft Teams only.
+`channel_write_scopes = true` (ChannelMessage.Send, which also turns the read scopes on). Editing
+and deleting your own posts (`edit-draft`, `edit`, `delete`) needs `channel_edit_scopes = true`
+(ChannelMessage.ReadWrite, which needs tenant admin consent; `channel_write_scopes` alone is not
+enough). After changing any of them, delete the token cache and auth record and run `blumkin auth
+login`. With a toggle off the commands refuse and make no Graph call. Microsoft Teams only.
 """
 
 CHANNEL_DRAFT_EPILOG = """
@@ -2259,6 +2261,46 @@ Example:
 Posts a draft made by `channel draft` to its channel, or as a reply in its thread, and prints
 the message id. This is visible to everyone in the channel, so `--yes` is required and a short
 cooldown applies between composing and sending. Needs `channel_write_scopes = true`.
+"""
+
+CHANNEL_EDIT_DRAFT_EPILOG = """
+Example:
+
+\\b
+  blumkin channel edit-draft --team "Platform" --channel "General" --message-id POST_ID \\
+    --text "Deploy is done (rolled back at 3pm)" --json
+
+Composes a replacement body for one of your own posts and shows the current and the new text.
+Nothing changes until `channel edit --draft-id ... --yes`. For one of your replies also pass
+`--reply-to` with the id of the post that starts the thread. Another person's post is refused
+before a draft exists. A post that already mentions someone cannot be edited (an edit replaces
+the whole body, so the mention would turn into plain text), and `@[name]` is not supported in
+the new text; delete it and post again instead. Needs `channel_edit_scopes = true`
+(ChannelMessage.ReadWrite, which needs tenant admin consent).
+"""
+
+CHANNEL_EDIT_EPILOG = """
+Example:
+
+\\b
+  blumkin channel edit --draft-id channel-edit-... --yes
+
+Replaces the body of the post named by the draft. Everyone who can read the channel sees the
+edited post, and Teams marks it as edited. Ownership is checked again right before the write.
+Needs `channel_edit_scopes = true` (ChannelMessage.ReadWrite).
+"""
+
+CHANNEL_DELETE_EPILOG = """
+Example:
+
+\\b
+  blumkin channel delete --team "Platform" --channel "General" --message-id POST_ID \\
+    --expected-text "Deploy is done" --yes
+
+Soft-deletes one of your own posts. `--expected-text` must equal the post's current body (read
+it with `channel last` or `channel thread` first); a mismatch is refused, as is another person's
+post, before anything is deleted. For one of your replies also pass `--reply-to`. Needs
+`channel_edit_scopes = true` (ChannelMessage.ReadWrite); a refusal for a missing scope names it.
 """
 
 CHANNEL_LAST_EPILOG = """

@@ -80,6 +80,10 @@ class BlumkinConfig:
     # consent to alone, unlike the read scopes. A write toggle implies the read toggle, so a
     # profile that turns this on also gets the channel read scopes.
     channel_write_scopes: bool = False
+    # Opt-in Microsoft add-on for editing and deleting your own channel posts: Graph requires
+    # ChannelMessage.ReadWrite for those calls (ChannelMessage.Edit is refused), which needs
+    # tenant admin consent, so it is a separate toggle from posting. It implies the read toggle.
+    channel_edit_scopes: bool = False
     # Optional toml overrides for the Google Desktop OAuth client's non-secret
     # endpoints (issue #368: centralize non-secret profile configuration in
     # config.toml instead of only the Desktop client JSON referenced by
@@ -516,7 +520,12 @@ def load_config(*, profile: str | None = None) -> BlumkinConfig:
         account_type=_account_type(table),
         address=string_values.get("address", "").strip(),
         browser=_browser_config(file_data),
-        channel_scopes=_channel_scopes_enabled(table) or _channel_write_scopes_enabled(table),
+        channel_edit_scopes=_channel_edit_scopes_enabled(table),
+        channel_scopes=(
+            _channel_scopes_enabled(table)
+            or _channel_write_scopes_enabled(table)
+            or _channel_edit_scopes_enabled(table)
+        ),
         channel_write_scopes=_channel_write_scopes_enabled(table),
         client_id=client_id,
         config_dir=directory,
@@ -1183,6 +1192,10 @@ def _strict_bool_key(file_data: dict[str, Any], key: str) -> bool:
 
 def _channel_scopes_enabled(file_data: dict[str, Any]) -> bool:
     return _strict_bool_key(file_data, "channel_scopes")
+
+
+def _channel_edit_scopes_enabled(file_data: dict[str, Any]) -> bool:
+    return _strict_bool_key(file_data, "channel_edit_scopes")
 
 
 def _channel_write_scopes_enabled(file_data: dict[str, Any]) -> bool:

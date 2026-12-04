@@ -276,22 +276,20 @@ def _toggle_off_config(*, read: bool) -> Any:
     )
 
 
-@pytest.mark.parametrize("skill", ["channel.draft", "channel.send"])
+@pytest.mark.parametrize(
+    "skill",
+    ["channel.draft", "channel.send"],
+)
 @pytest.mark.parametrize("read", [False, True])
 def test_with_the_write_toggle_off_the_post_skills_refuse_before_any_graph_call(
     skill: str, read: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     forbidden = MagicMock(side_effect=AssertionError("no Graph call with the toggle off"))
     monkeypatch.setattr("blumkin.skills.channel.create_graph_client", forbidden)
-    args = (
-        {"team": "P", "channel": "G", "text": "x"}
-        if skill == "channel.draft"
-        else {
-            "draft_id": "d",
-            "yes": True,
-        }
-    )
-    with pytest.raises(ScopeAddonDisabledError, match="channel_write_scopes|post scope"):
+    args: dict[str, Any] = {
+        "channel.draft": {"team": "P", "channel": "G", "text": "x"},
+    }.get(skill, {"draft_id": "d", "yes": True})
+    with pytest.raises(ScopeAddonDisabledError, match="post scope"):
         asyncio.run(run_skill(skill, args, config=_toggle_off_config(read=read)))
 
 
