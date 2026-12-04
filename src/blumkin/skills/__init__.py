@@ -795,7 +795,7 @@ SKILLS: list[SkillSpec] = [
             {
                 "name": "--out",
                 "required": True,
-                "type": "string",
+                "type": "path",
                 "note": "output file, or a directory with --all",
             },
             {

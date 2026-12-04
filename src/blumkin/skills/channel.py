@@ -9,6 +9,7 @@ the same field names as ``chat last`` (``body_text``, ``body_html``, ``from_name
 from __future__ import annotations
 
 import asyncio
+import shlex
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -75,6 +76,7 @@ _PAGE_SIZE = 50
 # (_PAGE_SIZE posts each) before choosing the newest `n`.
 _MAX_POST_PAGES = 10
 _MAX_LIST_PAGES = 20
+_MAX_BACK_PAGES = 50  # paging back with --before rescans from the newest page
 
 
 async def _collect(first: Any, next_page: Any, *, max_pages: int) -> tuple[list[Any], bool]:
@@ -142,16 +144,20 @@ async def channel_last(
 ) -> dict[str, Any]:
     """The latest ``n`` posts of one channel, newest first, optionally with thread replies.
 
-    ``before`` is the ``next_before`` cursor of an earlier call: only posts created strictly
-    before it are returned, so paging back never repeats a post.
+    ``before`` is the ``next_before`` cursor of an earlier call (``CREATED|ID``): only posts
+    that sort after it (older, or created at the same instant with a smaller id) are returned,
+    so paging back never repeats or skips a post. Graph orders posts by last activity, not by
+    creation, so each call rescans the newest pages (more of them when paging back); when the
+    scan window is exhausted the result says so in ``notes`` instead of looking like the end.
     """
     if n < 1:
         raise ValueError("--n must be >= 1")
     cursor = (before or "").strip() or None
-    if cursor is not None and _parse_cursor(cursor) is None:
+    limit = _parse_cursor(cursor) if cursor is not None else None
+    if cursor is not None and limit is None:
         raise ValueError(
             "--before must be the `next_before` value of an earlier `channel last --json` "
-            "(an ISO 8601 timestamp)"
+            "(CREATED|ID, an ISO 8601 timestamp and a post id)"
         )
     cfg = config or load_config()
     client = create_graph_client(cfg)
@@ -165,7 +171,7 @@ async def channel_last(
         rows, complete = await _collect(
             await builder.messages.get(request_config(query)),
             lambda link: builder.messages.with_url(link).get(),
-            max_pages=_MAX_POST_PAGES,
+            max_pages=_MAX_POST_PAGES if cursor is None else _MAX_BACK_PAGES,
         )
         seen: set[str] = set()
         roots = []
@@ -173,10 +179,10 @@ async def channel_last(
             if not _is_ordinary_message(msg) or str(msg.id) in seen:
                 continue
             seen.add(str(msg.id))
-            if cursor is not None and not _created_before(msg, cursor):
+            if limit is not None and not _sorts_after(msg, limit):
                 continue
             roots.append(msg)
-        roots.sort(key=lambda msg: str(msg.created_date_time or ""), reverse=True)
+        roots.sort(key=_sort_key, reverse=True)
         more = len(roots) > n
         items = []
         for msg in roots[:n]:
@@ -189,33 +195,60 @@ async def channel_last(
         raise _translate(
             err, what=f"channel {resolved_channel['name']!r}", channel=resolved_channel
         ) from err
+    notes: list[str] = []
+    if not complete and not items and cursor is not None:
+        notes.append(
+            "No older post was found in the scanned window, but older posts may exist beyond "
+            "it; Graph lists channel posts by last activity, so this tool cannot page further."
+        )
     return {
         "channel": resolved_channel,
         "complete": complete,  # false: only the newest scanned pages were considered
         "items": items,
         # Pass this as --before for the next older page; None when nothing older was seen.
-        "next_before": items[-1]["created"] if items and (more or not complete) else None,
+        "next_before": (
+            f"{items[-1]['created']}|{items[-1]['id']}"
+            if items and (more or not complete)
+            else None
+        ),
+        "notes": notes,
         "team": resolved_team,
     }
 
 
-def _parse_cursor(value: str) -> datetime | None:
+def _as_utc(value: Any) -> datetime | None:
+    if isinstance(value, str):
+        parsed = _parse_cursor(value)
+        when = parsed[0] if parsed else None
+    else:
+        when = value
+    if not isinstance(when, datetime):
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=UTC)
+
+
+def _parse_cursor(value: str) -> tuple[datetime, str] | None:
+    """``CREATED|ID`` (the id is optional for a hand-typed timestamp) as ``(when, id)``."""
+    stamp, _, post_id = value.partition("|")
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(stamp.strip().replace("Z", "+00:00"))
     except ValueError:
         return None
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+    return (parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)), post_id.strip()
 
 
-def _created_before(msg: Any, cursor: str) -> bool:
-    created = msg.created_date_time
-    limit = _parse_cursor(cursor)
-    if created is None or limit is None:
-        return False
-    when = _parse_cursor(created) if isinstance(created, str) else created
+def _sort_key(msg: Any) -> tuple[datetime, str]:
+    return _as_utc(msg.created_date_time) or datetime.min.replace(tzinfo=UTC), str(msg.id)
+
+
+def _sorts_after(msg: Any, limit: tuple[datetime, str]) -> bool:
+    """True when ``msg`` is older than the cursor, or created at its instant with a smaller id."""
+    when = _as_utc(msg.created_date_time)
     if when is None:
         return False
-    return (when if when.tzinfo else when.replace(tzinfo=UTC)) < limit
+    if when != limit[0]:
+        return when < limit[0]
+    return bool(limit[1]) and str(msg.id) < limit[1]
 
 
 async def channel_thread(
@@ -837,7 +870,8 @@ def format_channel_last_human(payload: dict[str, Any]) -> list[str]:
     if len(lines) == 1:
         lines.append("  (no posts)")
     if payload.get("next_before"):
-        lines.append(f"  older posts: --before {payload['next_before']}")
+        lines.append(f"  older posts: --before {shlex.quote(str(payload['next_before']))}")
+    lines.extend(f"  note: {note}" for note in payload.get("notes") or [])
     return lines
 
 

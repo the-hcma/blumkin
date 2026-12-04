@@ -96,7 +96,7 @@ def test_last_pages_back_across_graph_pages_without_repeating_a_post(
     )
     page1 = asyncio.run(channel_last(team="Platform", channel="General", n=2, config=_cfg()))
     assert [i["id"] for i in page1["items"]] == ["m5", "m4"]
-    assert page1["next_before"] == page1["items"][-1]["created"]
+    assert page1["next_before"] == f"{page1['items'][-1]['created']}|m4"
     assert "older posts: --before" in "\n".join(format_channel_last_human(page1))
 
 
@@ -259,3 +259,64 @@ def test_download_needs_exactly_one_selector(tmp_path: Path) -> None:
                 config=_cfg(),
             )
         )
+
+
+def test_posts_created_at_the_same_instant_are_neither_repeated_nor_skipped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    same = "2026-12-03T10:00:00Z"
+    _client(
+        monkeypatch,
+        posts=[
+            _post("a", "x", same),
+            _post("b", "y", same),
+            _post("c", "z", "2026-12-01T10:00:00Z"),
+        ],
+    )
+    first = asyncio.run(channel_last(team="Platform", channel="General", n=1, config=_cfg()))
+    assert [i["id"] for i in first["items"]] == ["b"]
+    second = asyncio.run(
+        channel_last(
+            team="Platform", channel="General", n=1, before=first["next_before"], config=_cfg()
+        )
+    )
+    assert [i["id"] for i in second["items"]] == ["a"]
+    third = asyncio.run(
+        channel_last(
+            team="Platform", channel="General", n=5, before=second["next_before"], config=_cfg()
+        )
+    )
+    assert [i["id"] for i in third["items"]] == ["c"]
+
+
+def test_paging_past_the_scan_window_says_so_instead_of_ending_quietly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("blumkin.skills.channel._MAX_BACK_PAGES", 1)
+    client = _client(monkeypatch, posts=[_post("m5", "e", "2026-12-05T10:00:00Z")])
+    chan = client.teams.by_team_id.return_value.channels.by_channel_id.return_value
+    chan.messages.get = AsyncMock(
+        return_value=SimpleNamespace(
+            value=[_post("m5", "e", "2026-12-05T10:00:00Z")], odata_next_link="more"
+        )
+    )
+    payload = asyncio.run(
+        channel_last(
+            team="Platform", channel="General", before="2026-12-05T10:00:00Z|m5", config=_cfg()
+        )
+    )
+    assert payload["items"] == [] and payload["complete"] is False
+    assert any("beyond" in note for note in payload["notes"])
+    assert "note:" in "\n".join(format_channel_last_human(payload))
+
+
+def test_the_before_hint_is_shell_quoted(monkeypatch: pytest.MonkeyPatch) -> None:
+    _client(
+        monkeypatch,
+        posts=[
+            _post("m2", "b", "2026-12-02 10:00:00+00:00"),
+            _post("m1", "a", "2026-12-01T10:00:00Z"),
+        ],
+    )
+    payload = asyncio.run(channel_last(team="Platform", channel="General", n=1, config=_cfg()))
+    assert "--before '" in "\n".join(format_channel_last_human(payload))
