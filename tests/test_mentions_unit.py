@@ -497,3 +497,13 @@ def test_a_mention_of_a_member_is_accepted_and_unknown_membership_warns(
     )
     unknown = asyncio.run(chat_draft(text="Hi @[Sam Rivera]", chat_id="ch1", config=cfg))
     assert any("members are not known" in w for w in unknown["warnings"])
+
+
+def test_a_glued_bracket_warns_instead_of_silently_staying_text() -> None:
+    assert mention_names("Hi@[Sam]") == []
+    assert any("follows a word or a dot" in w for w in bare_at_warnings("Hi@[Sam]"))
+
+
+def test_a_fence_needs_a_line_start_and_a_span_stops_at_a_blank_line() -> None:
+    assert mention_names("wrote ``` then @[Sam]", True) == ["Sam"]
+    assert mention_names("it`s odd\n\nhello @[Sam] and `x`", True) == ["Sam"]

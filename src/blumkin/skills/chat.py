@@ -472,7 +472,7 @@ async def chat_edit_draft(
     if not cid or not mid:
         raise ValueError("--chat-id and --message-id are required")
     cfg = config or load_config()
-    if mention_names(text):
+    if mention_names(text, is_markdown(body_type)):
         raise ValueError(
             "@[name] mentions are not supported when editing a message yet. An edit replaces the "
             "whole body, so any mention already in the message would become plain text; send a "

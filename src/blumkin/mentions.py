@@ -32,10 +32,13 @@ MASS_NAMES = ("channel", "team")
 MENTION_RE = re.compile(r"(?<![\w.])@\[([^\[\]\r\n]{1,100})\]")
 # Fenced blocks and inline code spans show text literally, so a mention there is an example.
 _CODE_RE = re.compile(
-    r"(?P<fence>```|~~~).*?(?:(?P=fence)|\Z)"  # fenced block, also when never closed
-    r"|(?P<ticks>`+)(?!`).+?(?<!`)(?P=ticks)(?!`)",  # inline span of any tick count, may wrap
-    re.DOTALL,
+    # fenced block: opens at the start of a line, runs to a closing fence or the end of the text
+    r"^ {0,3}(?P<fence>```|~~~).*?(?:^ {0,3}(?P=fence)|\Z)"
+    # inline span of any tick count; it may wrap a line but never crosses a blank line
+    r"|(?P<ticks>`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)(?P=ticks)(?!`)",
+    re.DOTALL | re.MULTILINE,
 )
+_GLUED_RE = re.compile(r"(?<=[\w.])@\[([^\[\]\r\n]{1,100})\]")
 # A capitalised word after a bare "@" that is not part of an address or a bracketed mention:
 # almost certainly someone who meant to mention a person and will notify nobody.
 _BARE_AT_RE = re.compile(r"(?<![\w.@\[])@(?!\[)([A-Z][\w'-]+)")
@@ -65,7 +68,12 @@ def bare_at_warnings(text: str, markdown: bool = False) -> list[str]:
     """Warn about ``@Name`` typed without brackets, which notifies nobody."""
     stripped = _CODE_RE.sub("", text) if markdown else text
     stripped = MENTION_RE.sub("", stripped)
-    found = []
+    found = [
+        f"'@[{glued.group(1)}]' follows a word or a dot, so it is plain text and notifies "
+        "nobody; put a space before the @"
+        for glued in _GLUED_RE.finditer(stripped)
+    ]
+    stripped = _GLUED_RE.sub("", stripped)
     for match in _BARE_AT_RE.finditer(stripped):
         if match.group(1).casefold() in MASS_NAMES:
             continue
