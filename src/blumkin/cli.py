@@ -9849,6 +9849,15 @@ def mail_delete_draft_cmd(ctx: click.Context, draft_id: str, as_json_flag: bool)
     ),
 )
 @click.option(
+    "--new-thread",
+    "new_thread",
+    is_flag=True,
+    help=(
+        "Start a deliberate new conversation: skip the check that refuses a draft that looks "
+        "like a reply (use `mail reply` / `mail forward` to answer a message)."
+    ),
+)
+@click.option(
     "--no-signature",
     "no_signature",
     is_flag=True,
@@ -9866,6 +9875,7 @@ def mail_draft_cmd(
     body: str | None,
     body_file: str | None,
     body_type: str | None,
+    new_thread: bool,
     no_signature: bool,
     as_json_flag: bool,
 ) -> None:
@@ -9873,7 +9883,9 @@ def mail_draft_cmd(
 
     Send it later with `mail send-draft --id ... --yes`. `--to` / `--cc` /
     `--bcc` repeat or take comma-separated lists. Use ASCII hyphens in the body,
-    not em dashes.
+    not em dashes. To answer a message use `mail reply --id ...` (or `mail forward`),
+    which keeps the thread: a draft whose subject starts with `RE:` / `FW:`, or that
+    matches an existing message to the same person, is refused unless `--new-thread`.
     """
     _dispatch(
         ctx,
@@ -9887,6 +9899,7 @@ def mail_draft_cmd(
             "body": body,
             "body_file": body_file,
             "body_type": body_type,
+            "new_thread": new_thread,
             "no_signature": no_signature,
         },
         human=format_draft_human,
@@ -10155,6 +10168,15 @@ def mail_send_draft_cmd(ctx: click.Context, draft_id: str, yes: bool, as_json_fl
     help="Re-append the quoted original from the existing draft after the new body.",
 )
 @click.option(
+    "--new-thread",
+    "new_thread",
+    is_flag=True,
+    help=(
+        "Allow a subject change that breaks the thread, or a reply-style subject on a draft "
+        "that is not a reply: you mean to start a new conversation."
+    ),
+)
+@click.option(
     "--no-signature",
     "no_signature",
     is_flag=True,
@@ -10174,6 +10196,7 @@ def mail_update_draft_cmd(
     body_file: str | None,
     body_type: str | None,
     keep_quoted: bool,
+    new_thread: bool,
     no_signature: bool,
     as_json_flag: bool,
 ) -> None:
@@ -10181,6 +10204,8 @@ def mail_update_draft_cmd(
 
     `--to` / `--cc` / `--bcc` and `--body` each REPLACE that field wholesale
     when given - include every value that should remain. `--attach` is additive.
+    A reply or forward draft keeps its subject: changing it would break the thread,
+    so it is refused unless `--new-thread`.
     """
     _dispatch(
         ctx,
@@ -10196,6 +10221,7 @@ def mail_update_draft_cmd(
             "body_file": body_file,
             "body_type": body_type,
             "keep_quoted": keep_quoted,
+            "new_thread": new_thread,
             "no_signature": no_signature,
         },
         human=format_draft_human,

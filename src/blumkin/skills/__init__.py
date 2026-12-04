@@ -1717,6 +1717,15 @@ SKILLS: list[SkillSpec] = [
                 ),
             },
             {
+                "name": "--new-thread",
+                "required": False,
+                "type": "flag",
+                "note": (
+                    "start a deliberate new conversation: skips the check that refuses a draft "
+                    "that looks like a reply (use mail.reply / mail.forward to answer a message)"
+                ),
+            },
+            {
                 "name": "--no-signature",
                 "required": False,
                 "type": "flag",
@@ -2127,6 +2136,15 @@ SKILLS: list[SkillSpec] = [
                 "required": False,
                 "type": "flag",
                 "note": "re-append the quoted original from the existing draft",
+            },
+            {
+                "name": "--new-thread",
+                "required": False,
+                "type": "flag",
+                "note": (
+                    "start a deliberate new conversation: skips the check that refuses a draft "
+                    "that looks like a reply (use mail.reply / mail.forward to answer a message)"
+                ),
             },
             {
                 "name": "--no-signature",

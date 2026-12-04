@@ -90,6 +90,7 @@ from blumkin.output import sanitize_terminal
 from blumkin.prompt_injection import format_injection_warning_banner, scan_mail_message
 from blumkin.skills.docs import parse_body as _parse_doc_body
 from blumkin.skills.docs import render_email_html as _render_email_html
+from blumkin.threaded_replies import LOOKUP_TOP, check_subject_change, guard_new_draft
 
 MailBodyType = Literal["html", "text"]
 # What --body-type accepts when *composing* a message. "markdown" is rendered to
@@ -341,6 +342,10 @@ def format_draft_human(payload: dict[str, Any]) -> list[str]:
     for item in draft.get("attachments") or []:
         name = sanitize_terminal(str(item.get("name") or ""))
         lines.append(f"  attached: {name!r} ({item.get('size')} bytes) id={item.get('id')}")
+    if draft.get("new_thread"):
+        lines.append("  new thread: yes (the author asked for a fresh conversation)")
+    if draft.get("thread_check"):
+        lines.append(f"  note: {sanitize_terminal(str(draft['thread_check']))}")
     return lines
 
 
@@ -966,6 +971,7 @@ async def mail_draft(
     body_type: str | None = None,
     cc: str | Sequence[str] = (),
     config: BlumkinConfig | None = None,
+    new_thread: bool = False,
     no_signature: bool = False,
 ) -> dict[str, Any]:
     to_addrs = _parse_addresses(to, flag="--to", required=True)
@@ -978,6 +984,13 @@ async def mail_draft(
         raise ValueError("--subject is required")
     cfg = config or load_config()
     validate_outbound_text(subject_clean, config=cfg, field_name="mail subject")
+    thread_notes = await guard_new_draft(
+        subject_clean,
+        [*to_addrs, *cc_addrs],
+        config=cfg,
+        new_thread=new_thread,
+        search=lambda query: mail_search(query=query, top=LOOKUP_TOP, config=cfg),
+    )
     # Read the files before touching Graph: a bad path should not leave a half-built draft.
     pending = [_read_attachment(path) for path in attach]
     content, body_type_label, graph_body_type = resolve_mail_body(
@@ -1015,6 +1028,7 @@ async def mail_draft(
             "id": created.id,
             "subject": created.subject,
             "to": _join_addresses(to_addrs),
+            **thread_notes,
         }
     }
 
@@ -1629,6 +1643,7 @@ async def mail_update_draft(
     body_type: str | None = None,
     cc: str | Sequence[str] | None = None,
     keep_quoted: bool = False,
+    new_thread: bool = False,
     no_signature: bool = False,
     to: str | Sequence[str] | None = None,
     config: BlumkinConfig | None = None,
@@ -1686,6 +1701,8 @@ async def mail_update_draft(
         raise MailDraftNotFoundError(f"message not found: {mid}")
     if not existing.is_draft:
         raise MailDraftNotFoundError(f"message is not a draft: {mid}")
+    if subject_clean is not None:
+        check_subject_change(existing.subject, subject_clean, config=cfg, new_thread=new_thread)
     # Validate field changes before any upload so a usage error cannot leave new
     # attachments behind (a retry would then silently duplicate them).
     if content is not None and keep_quoted:

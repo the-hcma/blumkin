@@ -674,6 +674,7 @@ class MicrosoftWorkspaceProvider:
         body_file: str | None = None,
         body_type: str | None = None,
         cc: str | Sequence[str] = (),
+        new_thread: bool = False,
         no_signature: bool = False,
     ) -> dict[str, Any]:
         return await mail_draft(
@@ -685,6 +686,7 @@ class MicrosoftWorkspaceProvider:
             body_file=body_file,
             body_type=body_type,
             cc=cc,
+            new_thread=new_thread,
             no_signature=no_signature,
             config=self._config,
         )
@@ -882,6 +884,7 @@ class MicrosoftWorkspaceProvider:
         body_type: str | None = None,
         cc: str | Sequence[str] | None = None,
         keep_quoted: bool = False,
+        new_thread: bool = False,
         no_signature: bool = False,
         to: str | Sequence[str] | None = None,
     ) -> dict[str, Any]:
@@ -895,6 +898,7 @@ class MicrosoftWorkspaceProvider:
             body_type=body_type,
             cc=cc,
             keep_quoted=keep_quoted,
+            new_thread=new_thread,
             no_signature=no_signature,
             to=to,
             config=self._config,

@@ -40,6 +40,7 @@ from blumkin.providers.google.mail import (
     _html_to_text,
     _message_detail,
 )
+from blumkin.providers.google.mail import mail_search as google_mail_search
 from blumkin.providers.google_auth import (
     MAIL_MODIFY_SCOPES,
     MAIL_SETTINGS_SCOPES,
@@ -63,6 +64,7 @@ from blumkin.skills.mail import (
     resolve_mail_body,
     split_quoted_original,
 )
+from blumkin.threaded_replies import LOOKUP_TOP, check_subject_change, guard_new_draft
 
 _IMPORTANCE_LABEL_OPS = {
     "high": (["IMPORTANT"], []),
@@ -387,6 +389,7 @@ async def mail_draft(
     body_type: str | None = None,
     cc: str | Sequence[str] = (),
     config: BlumkinConfig | None = None,
+    new_thread: bool = False,
     no_signature: bool = False,
 ) -> dict[str, Any]:
     to_addrs = _parse_addresses(to, flag="--to", required=True)
@@ -399,6 +402,13 @@ async def mail_draft(
         raise ValueError("--subject is required")
     cfg = config or load_config()
     validate_outbound_text(subject_clean, config=cfg, field_name="mail subject")
+    thread_notes = await guard_new_draft(
+        subject_clean,
+        [*to_addrs, *cc_addrs],
+        config=cfg,
+        new_thread=new_thread,
+        search=lambda query: google_mail_search(query=query, top=LOOKUP_TOP, config=cfg),
+    )
     # Read the files before touching Gmail: a bad path should not leave a draft behind.
     pending = [_read_attachment(path) for path in attach]
     content, body_type_label, _ = resolve_mail_body(
@@ -442,6 +452,7 @@ async def mail_draft(
             "id": created.get("id"),
             "subject": subject_clean,
             "to": ", ".join(to_addrs),
+            **thread_notes,
         }
     }
 
@@ -657,6 +668,7 @@ async def mail_update_draft(
     body_type: str | None = None,
     cc: str | Sequence[str] | None = None,
     keep_quoted: bool = False,
+    new_thread: bool = False,
     no_signature: bool = False,
     to: str | Sequence[str] | None = None,
     config: BlumkinConfig | None = None,
@@ -717,6 +729,10 @@ async def mail_update_draft(
     # model: this keeps Message-ID / In-Reply-To / References headers, inline
     # (cid) parts, and any structure the tool does not model.
     message = _load_raw_message(stored)
+    if subject_clean is not None:
+        check_subject_change(
+            str(message.get("Subject") or ""), subject_clean, config=cfg, new_thread=new_thread
+        )
 
     if new_content is not None and _has_inline_parts(message):
         # A body rewrite can't safely reflow multipart/related inline images; the

@@ -272,6 +272,7 @@ class MessagePolicyConfig:
     require_consistent_mail_format: bool = True
     require_formatting_for_structured_chat: bool = True
     require_teams_link: bool = True
+    require_threaded_replies: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -1340,6 +1341,7 @@ _MESSAGE_POLICY_RULES = (
     "require_consistent_mail_format",
     "require_formatting_for_structured_chat",
     "require_teams_link",
+    "require_threaded_replies",
 )
 
 

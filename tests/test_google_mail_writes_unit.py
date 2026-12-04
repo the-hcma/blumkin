@@ -1108,7 +1108,7 @@ def test_mail_update_draft_reasserts_threadid(tmp_path: Path) -> None:
     with _patched(service):
         asyncio.run(
             GoogleWorkspaceProvider(_cfg(tmp_path)).mail_update_draft(
-                draft_id="d-t", subject="Re: X2"
+                draft_id="d-t", subject="Re: X2", new_thread=True
             )
         )
     body = service.users.return_value.drafts.return_value.update.call_args.kwargs["body"]
@@ -1413,7 +1413,7 @@ def test_update_draft_given_a_message_id_patches_the_draft_behind_it(tmp_path: P
     with _patched(service):
         asyncio.run(
             GoogleWorkspaceProvider(_cfg(tmp_path)).mail_update_draft(
-                draft_id="m-5", subject="New subject"
+                draft_id="m-5", subject="New subject", new_thread=True
             )
         )
 
