@@ -1015,8 +1015,10 @@ def _translate(
 ) -> Exception:
     """Turn a Graph refusal into one that says what to do, never a bare 403.
 
-    ``write`` is true when posting, so a missing scope names ``channel_write_scopes`` (the
-    post scope needs no admin consent) rather than the read toggle.
+    ``write`` is true for posting, editing and deleting, so a missing scope names a write
+    toggle rather than the read toggle: ``channel_write_scopes`` when posting (no admin consent
+    needed), ``channel_edit_scopes`` and ``ChannelMessage.ReadWrite`` for ``verb`` "edit" or
+    "delete".
     """
     status = getattr(err, "response_status_code", None)
     if status == 401:
