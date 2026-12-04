@@ -2284,8 +2284,8 @@ Example:
   blumkin channel thread --team "Platform" --channel "General" --message-id POST_ID --json
 
 Shows one post and every reply to it, replies oldest first, each carrying `parent_id`. Use the
-id of the post that starts the thread (`channel last --json`); a reply's id is refused with the
-parent to use instead. The output warns when the thread has more replies than were read.
+id of the post that starts the thread (`channel last --json`); a reply's id is not found, because
+Graph addresses replies under their post. The output warns when the thread has more replies than were read.
 """
 
 CHANNEL_ATTACHMENTS_EPILOG = """
