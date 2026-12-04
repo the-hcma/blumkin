@@ -14,6 +14,8 @@ from blumkin.config import MailSignatureConfig, MessagePolicyConfig
 from blumkin.skills.mail import format_draft_human, mail_draft, mail_update_draft
 from blumkin.skills.mail import thread_candidates as microsoft_thread_candidates
 from blumkin.threaded_replies import (
+    LOOKUP_FETCH,
+    LOOKUP_TOP,
     check_new_draft_subject,
     check_subject_change,
     find_replied_to,
@@ -317,6 +319,7 @@ def _graph_message(
     sender: str,
     to: list[str],
     cc: list[str] | None = None,
+    bcc: list[str] | None = None,
     draft: bool = False,
 ) -> SimpleNamespace:
     def entry(address: str) -> SimpleNamespace:
@@ -330,6 +333,7 @@ def _graph_message(
         from_=entry(sender),
         to_recipients=[entry(a) for a in to],
         cc_recipients=[entry(a) for a in cc or []],
+        bcc_recipients=[entry(a) for a in bcc or []],
     )
 
 
@@ -339,7 +343,13 @@ def test_microsoft_candidates_skip_drafts_and_deleted_items_and_list_every_parti
     page = SimpleNamespace(
         value=[
             _graph_message(
-                "1", "Plan", "inbox", sender="a@b.com", to=["me@x.com", "b@b.com"], cc=["c@b.com"]
+                "1",
+                "Plan",
+                "inbox",
+                sender="a@b.com",
+                to=["me@x.com", "b@b.com"],
+                cc=["c@b.com"],
+                bcc=["hidden@b.com"],
             ),
             _graph_message("2", "Plan", "gone", sender="a@b.com", to=["me@x.com"]),
             _graph_message("3", "Plan", "inbox", sender="me@x.com", to=["a@b.com"], draft=True),
@@ -362,13 +372,13 @@ def test_microsoft_candidates_skip_drafts_and_deleted_items_and_list_every_parti
         {
             "id": "1",
             "subject": "Plan",
-            "participants": ["a@b.com", "b@b.com", "c@b.com"],
+            "participants": ["a@b.com", "b@b.com", "c@b.com", "hidden@b.com"],
         }
     ]
     call = client.me.messages.get.await_args
     assert call is not None
     params = call.args[0].query_parameters
-    assert params.search == '"subject:(plan)"' and params.top == 10
+    assert params.search == '"subject:(plan)"' and params.top == LOOKUP_FETCH
 
 
 def test_microsoft_candidates_survive_an_empty_page(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -420,3 +430,68 @@ def test_copying_yourself_never_matches_unrelated_mail(monkeypatch: pytest.Monke
         )
     )
     assert match is None
+
+
+def test_microsoft_candidates_keep_the_first_eligible_ones_past_excluded_messages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Junk and drafts fill the front of the page; an eligible match behind them still counts."""
+    junk = [
+        _graph_message(str(n), "Plan", "junk", sender="a@b.com", to=["me@x.com"])
+        for n in range(LOOKUP_TOP + 2)
+    ]
+    eligible = [
+        _graph_message(f"ok{n}", "Plan", "inbox", sender="a@b.com", to=["me@x.com"])
+        for n in range(LOOKUP_TOP + 3)
+    ]
+    client = MagicMock()
+    client.me.messages.get = AsyncMock(return_value=SimpleNamespace(value=junk + eligible))
+    client.me.get = AsyncMock(
+        return_value=SimpleNamespace(mail="me@x.com", user_principal_name=None)
+    )
+    ids = {"deleteditems": "gone", "drafts": "drafts", "junkemail": "junk"}
+    client.me.mail_folders.by_mail_folder_id.side_effect = lambda name: SimpleNamespace(
+        get=AsyncMock(return_value=SimpleNamespace(id=ids[name]))
+    )
+    monkeypatch.setattr("blumkin.skills.mail.create_graph_client", lambda _cfg: client)
+    found = asyncio.run(microsoft_thread_candidates(query="plan", config=_cfg()))
+    assert [c["id"] for c in found] == [f"ok{n}" for n in range(LOOKUP_TOP)]
+
+
+def test_a_recipient_typed_with_a_display_name_still_matches() -> None:
+    old = [_msg("Plan", "ada@example.com", "me@x.com")]
+    match, _ = asyncio.run(
+        find_replied_to(
+            "Plan", ["Ada Lovelace <ada@example.com>"], search=AsyncMock(return_value=old)
+        )
+    )
+    assert match is not None
+
+
+def test_a_reply_without_an_english_marker_is_still_threaded() -> None:
+    cfg = _cfg()
+    with pytest.raises(ValueError, match="break the thread"):
+        check_subject_change("Antwort: Plan", "New", config=cfg, has_reply_headers=True)
+    with pytest.raises(ValueError, match="break the thread"):
+        check_subject_change("Plan", "New", config=cfg, has_reply_headers=True)
+    check_subject_change("Plan", "plan", config=cfg, has_reply_headers=True)
+    check_subject_change("Plan", "New", config=cfg, has_reply_headers=True, new_thread=True)
+    check_subject_change("Plan", "New", config=cfg, has_reply_headers=False)
+
+
+def test_update_draft_treats_reply_headers_as_a_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    from blumkin.skills.mail import _has_reply_headers
+
+    client = _client(monkeypatch)
+    client.me.messages.by_message_id.return_value.get = AsyncMock(
+        return_value=SimpleNamespace(
+            internet_message_headers=[SimpleNamespace(name="In-Reply-To", value="<a@b>")]
+        )
+    )
+    assert asyncio.run(_has_reply_headers(client, "draft-1")) is True
+    client.me.messages.by_message_id.return_value.get = AsyncMock(
+        return_value=SimpleNamespace(internet_message_headers=[])
+    )
+    assert asyncio.run(_has_reply_headers(client, "draft-1")) is False
+    client.me.messages.by_message_id.return_value.get = AsyncMock(side_effect=RuntimeError("x"))
+    assert asyncio.run(_has_reply_headers(client, "draft-1")) is False

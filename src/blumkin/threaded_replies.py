@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Awaitable, Callable, Iterable
+from email.utils import getaddresses
 from typing import Any, Literal
 
 from blumkin.config import BlumkinConfig
@@ -22,6 +23,10 @@ ThreadKind = Literal["forward", "reply"]
 
 #: How many mailbox matches the lookup reads. The check only needs to know whether one exists.
 LOOKUP_TOP = 10
+
+#: Graph cannot filter a ``$search`` by folder, so one wider page is read and the first
+#: ``LOOKUP_TOP`` eligible messages are kept.
+LOOKUP_FETCH = 50
 
 #: One or more leading ``RE:`` / ``FW:`` / ``Fwd:`` markers (any case, spaces around the colon).
 _PREFIX_RE = re.compile(r"^\s*((?:re|fw|fwd)\s*:\s*)+", re.IGNORECASE)
@@ -92,7 +97,8 @@ async def find_replied_to(
     """
     query = _SEARCH_SYNTAX_RE.sub(" ", normalized_subject(subject))
     query = _SPACE_RE.sub(" ", query).strip()
-    wanted = {address.strip().lower() for address in recipients if address.strip()}
+    # A recipient can be typed "Ada <ada@example.com>"; only the bare address is comparable.
+    wanted = {address.strip().lower() for _name, address in getaddresses(recipients) if address}
     if not query or not wanted:
         return None, None
     try:
@@ -141,19 +147,22 @@ def check_subject_change(
     *,
     config: BlumkinConfig,
     new_thread: bool = False,
+    has_reply_headers: bool = False,
 ) -> None:
     """Keep a threaded draft threaded, and a fresh draft from posing as a reply.
 
-    A draft whose current subject carries a reply/forward marker is part of a thread, so a new
-    subject must keep that marker and the same text. A draft that is not threaded may not be
-    given a reply/forward marker, because that only imitates a reply. ``new_thread`` skips both.
+    A draft is part of a thread when its subject carries a reply/forward marker or the provider
+    says it has ``In-Reply-To`` / ``References`` headers (a reply in another language, or one
+    whose subject was edited, has no English marker). A threaded draft keeps the same subject
+    text, and the marker too when it had one. A draft that is not threaded may not be given a
+    reply/forward marker, because that only imitates a reply. ``new_thread`` skips both.
     """
     if new_thread or not config.message_policy.require_threaded_replies:
         return
-    was_threaded = subject_kind(existing_subject or "") is not None
-    if was_threaded:
+    had_marker = subject_kind(existing_subject or "") is not None
+    if had_marker or has_reply_headers:
         same = normalized_subject(new_subject) == normalized_subject(existing_subject or "")
-        if subject_kind(new_subject) is None or not same:
+        if (had_marker and subject_kind(new_subject) is None) or not same:
             raise ValueError(
                 f"this draft is part of a thread ({existing_subject!r}); changing its subject to "
                 f"{new_subject!r} would break the thread. Keep the subject, or pass --new-thread "

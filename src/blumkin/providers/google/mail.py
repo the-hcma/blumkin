@@ -442,11 +442,15 @@ async def thread_candidates(*, query: str, config: BlumkinConfig) -> list[dict[s
     """Messages that could be the one a fresh draft is answering (issue #866).
 
     Read-only and bounded to ``LOOKUP_TOP``. Every sender and recipient (To and Cc) of a
-    message other than the author counts as a participant; drafts, trash and spam are skipped.
+    message other than the author counts as a participant (To, Cc and Bcc); drafts are left out
+    by the query itself so they cannot fill the result limit, and Gmail already leaves out trash
+    and spam.
     """
     service = _gmail_service(config)
     listing = execute(
-        service.users().messages().list(userId="me", maxResults=LOOKUP_TOP, q=f"subject:({query})")
+        service.users()
+        .messages()
+        .list(userId="me", maxResults=LOOKUP_TOP, q=f"subject:({query}) -in:drafts")
     )
     refs = listing.get("messages") or []
     # The author is on every message they sent or received, so counting their own address would
@@ -469,7 +473,7 @@ async def thread_candidates(*, query: str, config: BlumkinConfig) -> list[dict[s
         _name, sender = _parse_from(headers.get("from"))
         people = [sender] + [
             entry["email"]
-            for key in ("to", "cc")
+            for key in ("to", "cc", "bcc")
             for entry in _parse_address_list(headers.get(key))
         ]
         candidates.append(
@@ -551,7 +555,7 @@ _FOLDER_LABELS = {
 
 _HISTORY_MAX_PAGES = 20
 _LIST_HEADERS = ["From", "Subject", "To", "Date"]
-_THREAD_HEADERS = ["From", "Subject", "To", "Cc"]
+_THREAD_HEADERS = ["From", "Subject", "To", "Cc", "Bcc"]
 
 _OUTBOUND_FOLDERS = frozenset({"drafts", "outbox", "sentitems"})
 

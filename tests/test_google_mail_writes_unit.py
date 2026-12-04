@@ -789,7 +789,9 @@ def test_mail_update_draft_preserves_bcc_and_headers_on_subject_only_update(tmp_
     )
     with _patched(service):
         asyncio.run(
-            GoogleWorkspaceProvider(_cfg(tmp_path)).mail_update_draft(draft_id="d-h", subject="New")
+            GoogleWorkspaceProvider(_cfg(tmp_path)).mail_update_draft(
+                draft_id="d-h", subject="New", new_thread=True
+            )
         )
     sent = _sent_message(service, "update")
     assert sent["Subject"] == "New"
@@ -1487,7 +1489,14 @@ def _thread_service(messages: dict[str, dict[str, Any]]) -> MagicMock:
 
 
 def _meta(
-    mid: str, subject: str, *, sender: str, to: str, cc: str = "", labels: list[str] | None = None
+    mid: str,
+    subject: str,
+    *,
+    sender: str,
+    to: str,
+    cc: str = "",
+    bcc: str = "",
+    labels: list[str] | None = None,
 ) -> dict[str, Any]:
     headers = [
         {"name": "From", "value": sender},
@@ -1496,6 +1505,8 @@ def _meta(
     ]
     if cc:
         headers.append({"name": "Cc", "value": cc})
+    if bcc:
+        headers.append({"name": "Bcc", "value": bcc})
     return {"id": mid, "labelIds": labels or ["INBOX"], "payload": {"headers": headers}}
 
 
@@ -1510,6 +1521,7 @@ def test_google_candidates_list_every_participant_and_skip_drafts_trash_and_spam
                 sender="Ada <ada@example.com>",
                 to="me@example.com, b@example.com",
                 cc="c@example.com",
+                bcc="hidden@example.com",
             ),
             "2": _meta(
                 "2", "Plan", sender="ada@example.com", to="me@example.com", labels=["DRAFT"]
@@ -1530,11 +1542,16 @@ def test_google_candidates_list_every_participant_and_skip_drafts_trash_and_spam
         {
             "id": "1",
             "subject": "Plan",
-            "participants": ["ada@example.com", "b@example.com", "c@example.com"],
+            "participants": [
+                "ada@example.com",
+                "b@example.com",
+                "c@example.com",
+                "hidden@example.com",
+            ],
         }
     ]
     listed = service.users.return_value.messages.return_value.list.call_args.kwargs
-    assert listed["q"] == "subject:(plan)" and listed["maxResults"] == 10
+    assert listed["q"] == "subject:(plan) -in:drafts" and listed["maxResults"] == 10
 
 
 def test_google_mail_draft_refuses_a_reply_subject(tmp_path: Path) -> None:
@@ -1606,3 +1623,20 @@ def test_google_update_draft_refuses_to_break_a_thread_unless_new_thread(tmp_pat
         service.users.return_value.drafts.return_value.update.assert_not_called()
         asyncio.run(provider.mail_update_draft(draft_id="d-t", subject="Lunch", new_thread=True))
     service.users.return_value.drafts.return_value.update.assert_called_once()
+
+
+def test_google_update_draft_treats_reply_headers_as_a_thread(tmp_path: Path) -> None:
+    draft = _raw_draft(
+        subject="Antwort: Plan",
+        to="a@example.com",
+        body="draft",
+        extra_headers={"In-Reply-To": "<orig@example.com>"},
+    )
+    service = _service(get_result=draft, update_result={"id": "d-t"})
+    with _patched(service), pytest.raises(ValueError, match="break the thread"):
+        asyncio.run(
+            GoogleWorkspaceProvider(_cfg(tmp_path)).mail_update_draft(
+                draft_id="d-t", subject="Something else"
+            )
+        )
+    service.users.return_value.drafts.return_value.update.assert_not_called()

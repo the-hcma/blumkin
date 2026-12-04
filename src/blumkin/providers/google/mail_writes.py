@@ -731,7 +731,11 @@ async def mail_update_draft(
     message = _load_raw_message(stored)
     if subject_clean is not None:
         check_subject_change(
-            str(message.get("Subject") or ""), subject_clean, config=cfg, new_thread=new_thread
+            str(message.get("Subject") or ""),
+            subject_clean,
+            config=cfg,
+            new_thread=new_thread,
+            has_reply_headers=bool(message.get("In-Reply-To") or message.get("References")),
         )
 
     if new_content is not None and _has_inline_parts(message):
