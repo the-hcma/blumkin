@@ -320,3 +320,27 @@ def test_the_before_hint_is_shell_quoted(monkeypatch: pytest.MonkeyPatch) -> Non
     )
     payload = asyncio.run(channel_last(team="Platform", channel="General", n=1, config=_cfg()))
     assert "--before '" in "\n".join(format_channel_last_human(payload))
+
+
+def test_download_without_files_scopes_exits_with_the_share_url(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from blumkin.skills.errors import ChatAttachmentScopeError
+
+    url = "https://contoso.sharepoint.com/plan.pdf"
+    _attached(monkeypatch, [_file("a1", "plan.pdf", url)])
+    monkeypatch.setattr("blumkin.skills.chat.create_graph_client", lambda _cfg: MagicMock())
+    monkeypatch.setattr("blumkin.skills.chat.effective_scopes", lambda _cfg: ["Chat.Read"])
+    cfg = cast(BlumkinConfig, SimpleNamespace(client_id="x", files_scopes=False))
+    with pytest.raises(ChatAttachmentScopeError) as err:
+        asyncio.run(
+            channel_attachments_download(
+                team="Platform",
+                channel="General",
+                message_id="m1",
+                out=str(tmp_path / "out.pdf"),
+                attachment_id="a1",
+                config=cfg,
+            )
+        )
+    assert url in str(err.value) and "files_scopes" in str(err.value)

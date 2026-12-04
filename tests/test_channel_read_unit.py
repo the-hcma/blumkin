@@ -130,7 +130,16 @@ def test_a_personal_account_never_requests_the_channel_scopes(
     assert not set(CHANNEL_SCOPES) & set(effective_scopes(load_config()))
 
 
-@pytest.mark.parametrize("skill", ["channel.list", "channel.last"])
+@pytest.mark.parametrize(
+    "skill",
+    [
+        "channel.list",
+        "channel.last",
+        "channel.thread",
+        "channel.attachments",
+        "channel.attachments.download",
+    ],
+)
 def test_with_the_toggle_off_both_skills_refuse_before_any_graph_call(
     skill: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -143,8 +152,12 @@ def test_with_the_toggle_off_both_skills_refuse_before_any_graph_call(
         wo1162425_scopes=False,
         docs_scopes=False,
     )
-    args = {"team": "Platform", "channel": "General"} if skill == "channel.last" else {"team": "P"}
-    with pytest.raises(ScopeAddonDisabledError, match="channel list / channel last") as err:
+    args = (
+        {"team": "P"}
+        if skill == "channel.list"
+        else {"team": "Platform", "channel": "General", "message_id": "m1", "out": "x", "all": True}
+    )
+    with pytest.raises(ScopeAddonDisabledError, match="channel list / last") as err:
         asyncio.run(run_skill(skill, args, config=cast(Any, config)))
     assert "channel_scopes = true" in (err.value.hint or "")
     assert "admin consent" in str(err.value)
