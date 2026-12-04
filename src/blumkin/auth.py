@@ -86,6 +86,7 @@ CHANNEL_SCOPES = [
 # Posting to a channel (issue #855). A separate toggle (`channel_write_scopes`) because the
 # write scope has its own consent; turning it on also turns the read scopes on.
 CHANNEL_WRITE_SCOPES = [
+    "ChannelMessage.Edit",
     "ChannelMessage.Send",
 ]
 
@@ -124,6 +125,7 @@ WO1162425_SCOPES = [
 PERSONAL_ACCOUNT_UNSUPPORTED_SCOPES = frozenset(
     {
         "Channel.ReadBasic.All",
+        "ChannelMessage.Edit",
         "ChannelMessage.Read.All",
         "ChannelMessage.Send",
         "Chat.Read",

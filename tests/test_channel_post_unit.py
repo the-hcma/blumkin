@@ -259,7 +259,7 @@ def test_a_missing_scope_on_post_names_the_toggle(
     with pytest.raises(ScopeAddonDisabledError) as err:
         asyncio.run(channel_send(draft_id=draft_id, config=cfg))
     assert "channel_write_scopes = true" in str(err.value.hint)
-    assert "post scopes" in str(err.value)
+    assert "write scopes" in str(err.value) or "post scopes" in str(err.value)
 
 
 def _toggle_off_config(*, read: bool) -> Any:
@@ -276,22 +276,28 @@ def _toggle_off_config(*, read: bool) -> Any:
     )
 
 
-@pytest.mark.parametrize("skill", ["channel.draft", "channel.send"])
+@pytest.mark.parametrize(
+    "skill",
+    ["channel.draft", "channel.send", "channel.edit-draft", "channel.edit", "channel.delete"],
+)
 @pytest.mark.parametrize("read", [False, True])
 def test_with_the_write_toggle_off_the_post_skills_refuse_before_any_graph_call(
     skill: str, read: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     forbidden = MagicMock(side_effect=AssertionError("no Graph call with the toggle off"))
     monkeypatch.setattr("blumkin.skills.channel.create_graph_client", forbidden)
-    args = (
-        {"team": "P", "channel": "G", "text": "x"}
-        if skill == "channel.draft"
-        else {
-            "draft_id": "d",
+    args: dict[str, Any] = {
+        "channel.draft": {"team": "P", "channel": "G", "text": "x"},
+        "channel.edit-draft": {"team": "P", "channel": "G", "message_id": "m", "text": "x"},
+        "channel.delete": {
+            "team": "P",
+            "channel": "G",
+            "message_id": "m",
+            "expected_text": "x",
             "yes": True,
-        }
-    )
-    with pytest.raises(ScopeAddonDisabledError, match="channel_write_scopes|post scope"):
+        },
+    }.get(skill, {"draft_id": "d", "yes": True})
+    with pytest.raises(ScopeAddonDisabledError, match="channel_write_scopes|write scopes"):
         asyncio.run(run_skill(skill, args, config=_toggle_off_config(read=read)))
 
 

@@ -552,7 +552,7 @@ def test_the_write_toggle_adds_the_send_scope_and_implies_the_read_scopes(
     cfg = _profile(tmp_path, monkeypatch, "channel_write_scopes = true")
     assert cfg.channel_scopes is True and cfg.channel_write_scopes is True
     assert effective_scopes(cfg) == [*BASE_SCOPES, *CHANNEL_SCOPES, *CHANNEL_WRITE_SCOPES]
-    assert CHANNEL_WRITE_SCOPES == ["ChannelMessage.Send"]
+    assert CHANNEL_WRITE_SCOPES == ["ChannelMessage.Edit", "ChannelMessage.Send"]
 
 
 def test_the_read_toggle_alone_does_not_request_the_send_scope(
@@ -597,7 +597,11 @@ def test_the_report_lists_missing_scopes_and_says_to_log_in(
     cfg = _profile(tmp_path, monkeypatch, "channel_write_scopes = true")
     report = channel_scope_report(cfg, ["Team.ReadBasic.All", "ChannelMessage.Send"])
     assert report["granted"] == ["Team.ReadBasic.All", "ChannelMessage.Send"]
-    assert report["missing"] == ["Channel.ReadBasic.All", "ChannelMessage.Read.All"]
+    assert report["missing"] == [
+        "Channel.ReadBasic.All",
+        "ChannelMessage.Read.All",
+        "ChannelMessage.Edit",
+    ]
     assert "blumkin auth login" in report["next_step"] and "admin" in report["next_step"]
     assert report["read_toggle"] is True and report["write_toggle"] is True
 

@@ -2261,6 +2261,45 @@ the message id. This is visible to everyone in the channel, so `--yes` is requir
 cooldown applies between composing and sending. Needs `channel_write_scopes = true`.
 """
 
+CHANNEL_EDIT_DRAFT_EPILOG = """
+Example:
+
+\\b
+  blumkin channel edit-draft --team "Platform" --channel "General" --message-id POST_ID \\
+    --text "Deploy is done (rolled back at 3pm)" --json
+
+Composes a replacement body for one of your own posts and shows the current and the new text.
+Nothing changes until `channel edit --draft-id ... --yes`. For one of your replies also pass
+`--reply-to` with the id of the post that starts the thread. Another person's post is refused
+before a draft exists. `@[name]` mentions are not supported in an edit (an edit replaces the
+whole body, so a mention already in the post would turn into plain text). Needs
+`channel_write_scopes = true`.
+"""
+
+CHANNEL_EDIT_EPILOG = """
+Example:
+
+\\b
+  blumkin channel edit --draft-id channel-edit-... --yes
+
+Replaces the body of the post named by the draft. Everyone who can read the channel sees the
+edited post, and Teams marks it as edited. Ownership is checked again right before the write.
+Needs `channel_write_scopes = true` (ChannelMessage.Edit).
+"""
+
+CHANNEL_DELETE_EPILOG = """
+Example:
+
+\\b
+  blumkin channel delete --team "Platform" --channel "General" --message-id POST_ID \\
+    --expected-text "Deploy is done" --yes
+
+Soft-deletes one of your own posts. `--expected-text` must equal the post's current body (read
+it with `channel last` or `channel thread` first); a mismatch is refused, as is another person's
+post, before anything is deleted. For one of your replies also pass `--reply-to`. Needs
+`channel_write_scopes = true`; if Graph refuses the delete for a missing scope the error names it.
+"""
+
 CHANNEL_LAST_EPILOG = """
 Examples:
 

@@ -228,6 +228,29 @@ class WorkspaceProvider(Protocol):
         allow_mass_mention: bool = False,
     ) -> dict[str, Any]: ...
 
+    async def channel_edit_draft(
+        self,
+        *,
+        team: str,
+        channel: str,
+        message_id: str,
+        text: str,
+        reply_to: str | None = None,
+        body_type: str | None = None,
+    ) -> dict[str, Any]: ...
+
+    async def channel_edit(self, *, draft_id: str) -> dict[str, Any]: ...
+
+    async def channel_delete(
+        self,
+        *,
+        team: str,
+        channel: str,
+        message_id: str,
+        expected_text: str,
+        reply_to: str | None = None,
+    ) -> dict[str, Any]: ...
+
     async def channel_list(self, *, team: str) -> dict[str, Any]: ...
 
     async def channel_send(self, *, draft_id: str) -> dict[str, Any]: ...

@@ -303,7 +303,10 @@ from blumkin.skills.calendar_writes import (
 from blumkin.skills.channel import (
     format_channel_attachments_download_human,
     format_channel_attachments_human,
+    format_channel_delete_human,
     format_channel_draft_human,
+    format_channel_edit_draft_human,
+    format_channel_edit_human,
     format_channel_last_human,
     format_channel_list_human,
     format_channel_send_human,
@@ -8675,6 +8678,126 @@ def channel_send_cmd(ctx: click.Context, draft_id: str, yes: bool, as_json_flag:
         "channel.send",
         {"draft_id": draft_id, "yes": yes},
         human=format_channel_send_human,
+        as_json_flag=as_json_flag,
+    )
+
+
+@channel.command("edit-draft", epilog=help_text.CHANNEL_EDIT_DRAFT_EPILOG)
+@click.option("--team", required=True, help="Name or id of a team you belong to.")
+@click.option("--channel", "channel_name", required=True, help="Channel name or id.")
+@click.option("--message-id", required=True, help="Id of your post (from `channel last --json`).")
+@click.option(
+    "--reply-to",
+    default=None,
+    help="Id of the post that starts the thread, when --message-id is your reply.",
+)
+@click.option("--text", required=True, help="Replacement body; use ASCII hyphens, not em dashes.")
+@click.option(
+    "--body-type",
+    "body_type",
+    type=click.Choice(["text", "markdown", "html"]),
+    default="text",
+    show_default=True,
+    help="How --text is authored: text as typed, markdown rendered to HTML, html reduced.",
+)
+@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
+@click.pass_context
+def channel_edit_draft_cmd(
+    ctx: click.Context,
+    team: str,
+    channel_name: str,
+    message_id: str,
+    reply_to: str | None,
+    text: str,
+    body_type: str,
+    as_json_flag: bool,
+) -> None:
+    """Compose a replacement body for one of your own channel posts. Changes nothing.
+
+    Apply it with `channel edit --draft-id ... --yes`. Only your own posts: another person's
+    is refused. Needs `channel_write_scopes = true`.
+    """
+    _dispatch(
+        ctx,
+        "channel.edit-draft",
+        {
+            "team": team,
+            "channel": channel_name,
+            "message_id": message_id,
+            "reply_to": reply_to,
+            "text": text,
+            "body_type": body_type,
+        },
+        human=format_channel_edit_draft_human,
+        as_json_flag=as_json_flag,
+    )
+
+
+@channel.command("edit", epilog=help_text.CHANNEL_EDIT_EPILOG)
+@click.option("--draft-id", required=True, help="Draft id from `channel edit-draft`.")
+@click.option("--yes", is_flag=True, help="Confirm the edit (required).")
+@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
+@click.pass_context
+def channel_edit_cmd(ctx: click.Context, draft_id: str, yes: bool, as_json_flag: bool) -> None:
+    """Replace the body of one of your own channel posts. Requires --yes.
+
+    Everyone who can read the channel sees the edited post. Needs
+    `channel_write_scopes = true` (ChannelMessage.Edit).
+    """
+    _dispatch(
+        ctx,
+        "channel.edit",
+        {"draft_id": draft_id, "yes": yes},
+        human=format_channel_edit_human,
+        as_json_flag=as_json_flag,
+    )
+
+
+@channel.command("delete", epilog=help_text.CHANNEL_DELETE_EPILOG)
+@click.option("--team", required=True, help="Name or id of a team you belong to.")
+@click.option("--channel", "channel_name", required=True, help="Channel name or id.")
+@click.option("--message-id", required=True, help="Id of your post (from `channel last --json`).")
+@click.option(
+    "--reply-to",
+    default=None,
+    help="Id of the post that starts the thread, when --message-id is your reply.",
+)
+@click.option(
+    "--expected-text",
+    required=True,
+    help="The post's current body text, exactly (e.g. from `channel last`); proves it was read.",
+)
+@click.option("--yes", is_flag=True, help="Confirm the soft-delete (required).")
+@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
+@click.pass_context
+def channel_delete_cmd(
+    ctx: click.Context,
+    team: str,
+    channel_name: str,
+    message_id: str,
+    reply_to: str | None,
+    expected_text: str,
+    yes: bool,
+    as_json_flag: bool,
+) -> None:
+    """Soft-delete one of your own channel posts. Requires --yes.
+
+    --expected-text must match the post's current body exactly; a mismatch is refused rather
+    than deleting the wrong post. Another person's post is refused before any call. Needs
+    `channel_write_scopes = true`.
+    """
+    _dispatch(
+        ctx,
+        "channel.delete",
+        {
+            "team": team,
+            "channel": channel_name,
+            "message_id": message_id,
+            "reply_to": reply_to,
+            "expected_text": expected_text,
+            "yes": yes,
+        },
+        human=format_channel_delete_human,
         as_json_flag=as_json_flag,
     )
 

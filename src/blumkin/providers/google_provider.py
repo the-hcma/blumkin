@@ -353,6 +353,32 @@ class GoogleWorkspaceProvider:
     ) -> dict[str, Any]:
         return self._channels_unsupported("channel last")
 
+    async def channel_edit_draft(
+        self,
+        *,
+        team: str,
+        channel: str,
+        message_id: str,
+        text: str,
+        reply_to: str | None = None,
+        body_type: str | None = None,
+    ) -> dict[str, Any]:
+        return self._channels_unsupported("channel edit-draft")
+
+    async def channel_edit(self, *, draft_id: str) -> dict[str, Any]:
+        return self._channels_unsupported("channel edit")
+
+    async def channel_delete(
+        self,
+        *,
+        team: str,
+        channel: str,
+        message_id: str,
+        expected_text: str,
+        reply_to: str | None = None,
+    ) -> dict[str, Any]:
+        return self._channels_unsupported("channel delete")
+
     async def channel_thread(self, *, team: str, channel: str, message_id: str) -> dict[str, Any]:
         return self._channels_unsupported("channel thread")
 

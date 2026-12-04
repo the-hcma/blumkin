@@ -51,6 +51,7 @@ from blumkin.tasks import tasks_create, tasks_delete, tasks_list, tasks_show, ta
 # edited, or deleted. Value is the raw argument key holding that draft id.
 _COMPOSE_CLEAR_SKILLS: dict[str, str] = {
     "chat.edit": "draft_id",
+    "channel.edit": "draft_id",
     "channel.send": "draft_id",
     "chat.send": "draft_id",
     "mail.cancel-send": "id",
@@ -106,6 +107,7 @@ _CONSENT_KEYS = ("yes", "confirm")
 # not a notification and must not be blocked by this.
 _COOLDOWN_GATED_SKILLS: dict[str, str] = {
     "calendar.update": "event_id",
+    "channel.edit": "draft_id",
     "channel.send": "draft_id",
     "chat.edit": "draft_id",
     "chat.send": "draft_id",
@@ -197,8 +199,8 @@ _CHANNEL_SCOPES_MESSAGE = (
     "ChannelMessage.Read.All needs tenant admin consent."
 )
 _CHANNEL_WRITE_MESSAGE = (
-    "channel draft / channel send need the Teams channel post scope (ChannelMessage.Send "
-    "plus the read scopes), which is off."
+    "channel draft / send / edit-draft / edit / delete need the Teams channel write scopes "
+    "(ChannelMessage.Send and ChannelMessage.Edit, plus the read scopes), which are off."
 )
 _CHANNEL_WRITE_HINT = (
     "Set channel_write_scopes = true in config.toml, delete the token cache and auth record, "
