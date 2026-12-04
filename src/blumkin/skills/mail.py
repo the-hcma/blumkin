@@ -90,6 +90,12 @@ from blumkin.output import sanitize_terminal
 from blumkin.prompt_injection import format_injection_warning_banner, scan_mail_message
 from blumkin.skills.docs import parse_body as _parse_doc_body
 from blumkin.skills.docs import render_email_html as _render_email_html
+from blumkin.threaded_replies import (
+    LOOKUP_FETCH,
+    LOOKUP_TOP,
+    check_subject_change,
+    guard_new_draft,
+)
 
 MailBodyType = Literal["html", "text"]
 # What --body-type accepts when *composing* a message. "markdown" is rendered to
@@ -341,6 +347,10 @@ def format_draft_human(payload: dict[str, Any]) -> list[str]:
     for item in draft.get("attachments") or []:
         name = sanitize_terminal(str(item.get("name") or ""))
         lines.append(f"  attached: {name!r} ({item.get('size')} bytes) id={item.get('id')}")
+    if draft.get("new_thread"):
+        lines.append("  new thread: yes (the author asked for a fresh conversation)")
+    if draft.get("thread_check"):
+        lines.append(f"  note: {sanitize_terminal(str(draft['thread_check']))}")
     return lines
 
 
@@ -966,6 +976,7 @@ async def mail_draft(
     body_type: str | None = None,
     cc: str | Sequence[str] = (),
     config: BlumkinConfig | None = None,
+    new_thread: bool = False,
     no_signature: bool = False,
 ) -> dict[str, Any]:
     to_addrs = _parse_addresses(to, flag="--to", required=True)
@@ -978,6 +989,13 @@ async def mail_draft(
         raise ValueError("--subject is required")
     cfg = config or load_config()
     validate_outbound_text(subject_clean, config=cfg, field_name="mail subject")
+    thread_notes = await guard_new_draft(
+        subject_clean,
+        [*to_addrs, *cc_addrs, *bcc_addrs],
+        config=cfg,
+        new_thread=new_thread,
+        search=lambda query: thread_candidates(query=query, config=cfg),
+    )
     # Read the files before touching Graph: a bad path should not leave a half-built draft.
     pending = [_read_attachment(path) for path in attach]
     content, body_type_label, graph_body_type = resolve_mail_body(
@@ -1015,6 +1033,7 @@ async def mail_draft(
             "id": created.id,
             "subject": created.subject,
             "to": _join_addresses(to_addrs),
+            **thread_notes,
         }
     }
 
@@ -1504,6 +1523,108 @@ async def mail_search(
     }
 
 
+#: Well-known folders whose messages never make a draft look like a reply: a deleted, draft or
+#: junk copy is not a conversation the author is answering. Resolved to ids, never matched by
+#: display name, which is localized.
+_THREAD_CHECK_SKIP_FOLDERS = ("deleteditems", "drafts", "junkemail")
+
+
+async def _thread_check_skip_ids(client: Any) -> set[str]:
+    """Ids of the folders the thread check ignores. A failed read propagates, so the caller's
+    fail-open handler reports it instead of silently matching deleted mail."""
+    ids: set[str] = set()
+    for name in _THREAD_CHECK_SKIP_FOLDERS:
+        folder = await client.me.mail_folders.by_mail_folder_id(name).get(
+            request_config(
+                MailFoldersRequestBuilder.MailFoldersRequestBuilderGetQueryParameters(select=["id"])
+            )
+        )
+        folder_id = getattr(folder, "id", None)
+        if folder_id:
+            ids.add(str(folder_id))
+    return ids
+
+
+async def _has_reply_headers(client: Any, message_id: str) -> bool:
+    """True when the draft carries ``In-Reply-To`` / ``References`` (a real reply or forward).
+
+    Best effort: a failed read answers ``False`` and the subject marker alone decides.
+    """
+    query = MessageItemRequestBuilder.MessageItemRequestBuilderGetQueryParameters(
+        select=["internetMessageHeaders"]
+    )
+    try:
+        msg = await client.me.messages.by_message_id(message_id).get(request_config(query))
+    except Exception:  # noqa: BLE001 - the subject marker still applies
+        return False
+    names = {entry["name"].lower() for entry in _internet_message_headers(msg)}
+    return bool(names & {"in-reply-to", "references"})
+
+
+async def thread_candidates(*, query: str, config: BlumkinConfig) -> list[dict[str, Any]]:
+    """Messages that could be the one a fresh draft is answering (issue #866).
+
+    Read-only: one page of ``LOOKUP_FETCH`` subject matches, of which the first ``LOOKUP_TOP``
+    eligible ones are kept (drafts and junk are dropped after the read, so the page is wider
+    than the list). Every sender and recipient (To, Cc and Bcc) of a
+    message other than the author counts as a participant; drafts and messages in Drafts,
+    Deleted Items and Junk Email are skipped (by folder id, so a localized mailbox works).
+    """
+    client = create_graph_client(config)
+    params = MessagesRequestBuilder.MessagesRequestBuilderGetQueryParameters(
+        top=LOOKUP_FETCH,
+        search=f'"subject:({query})"',
+        select=[
+            "id",
+            "subject",
+            "from",
+            "toRecipients",
+            "ccRecipients",
+            "bccRecipients",
+            "isDraft",
+            "parentFolderId",
+        ],
+    )
+    page = await client.me.messages.get(request_config(params))
+    found = [] if page is None else (page.value or [])
+    skip_ids = await _thread_check_skip_ids(client) if found else set()
+    # The author is on every message they sent or received, so counting their own address would
+    # make a draft that copies them match any mail with the same subject.
+    me = await client.me.get() if found else None
+    own = {
+        str(address).lower()
+        for address in (getattr(me, "mail", None), getattr(me, "user_principal_name", None))
+        if address
+    }
+    candidates: list[dict[str, Any]] = []
+    for msg in found:
+        if getattr(msg, "is_draft", False):
+            continue
+        if str(getattr(msg, "parent_folder_id", "") or "") in skip_ids:
+            continue
+        people = [
+            getattr(getattr(entry, "email_address", None), "address", None)
+            for entry in [getattr(msg, "from_", None)]
+            + list(getattr(msg, "to_recipients", None) or [])
+            + list(getattr(msg, "cc_recipients", None) or [])
+            + list(getattr(msg, "bcc_recipients", None) or [])
+        ]
+        if len(candidates) >= LOOKUP_TOP:
+            break
+        candidates.append(
+            {
+                "id": msg.id,
+                "subject": msg.subject,
+                "participants": [
+                    str(address)
+                    for address in people
+                    if address and str(address).lower() not in own
+                ],
+            }
+        )
+    return candidates
+
+
 async def mail_send_draft(
     *,
     draft_id: str,
@@ -1629,6 +1750,7 @@ async def mail_update_draft(
     body_type: str | None = None,
     cc: str | Sequence[str] | None = None,
     keep_quoted: bool = False,
+    new_thread: bool = False,
     no_signature: bool = False,
     to: str | Sequence[str] | None = None,
     config: BlumkinConfig | None = None,
@@ -1686,6 +1808,14 @@ async def mail_update_draft(
         raise MailDraftNotFoundError(f"message not found: {mid}")
     if not existing.is_draft:
         raise MailDraftNotFoundError(f"message is not a draft: {mid}")
+    if subject_clean is not None:
+        check_subject_change(
+            existing.subject,
+            subject_clean,
+            config=cfg,
+            new_thread=new_thread,
+            has_reply_headers=await _has_reply_headers(client, mid),
+        )
     # Validate field changes before any upload so a usage error cannot leave new
     # attachments behind (a retry would then silently duplicate them).
     if content is not None and keep_quoted:

@@ -2985,8 +2985,12 @@ is authored as Markdown by default and rendered to HTML on the wire, so the
 message keeps its structure in Gmail and Outlook; pass `--body-type text` for a
 literal plain-text body. `--to` / `--cc` / `--bcc` repeat or take comma-separated
 lists. Keep attachments under 2 MB each. Use ASCII hyphens in the body, not em
-dashes. See `docs/outbound-message-policy.md` for profile rules and signature
-behavior.
+dashes. To answer a message use `mail reply --id ...` (`--all` for reply-all) or
+`mail forward --id ...`: a fresh draft does not join the conversation, so one whose
+subject starts with `RE:` / `FW:` / `Fwd:`, or that matches a message in the mailbox
+to or from the same person, is refused. Pass `--new-thread` when you mean to start a
+new conversation (the lookup is read-only and skipped, with a note, if it fails). See
+`docs/outbound-message-policy.md` for profile rules and signature behavior.
 """
 
 MAIL_EPILOG = """

@@ -167,3 +167,22 @@ def _close_leaked_browser_drivers() -> Iterator[None]:
         return
     with closing_leaked_drivers():
         yield
+
+
+@pytest.fixture(autouse=True)
+def _no_mailbox_lookup_for_new_drafts(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep ``mail draft`` hermetic: its reply check searches the mailbox (issue #866).
+
+    Tests that exercise the lookup install their own search; every other draft test sees an
+    empty mailbox instead of reaching for Graph or Gmail.
+    """
+    if request.node.get_closest_marker("live") is not None:
+        return
+
+    async def _empty(**_kwargs: object) -> list[dict[str, object]]:
+        return []
+
+    monkeypatch.setattr("blumkin.skills.mail.thread_candidates", _empty)
+    monkeypatch.setattr("blumkin.providers.google.mail_writes.google_thread_candidates", _empty)

@@ -32,6 +32,7 @@ from blumkin.skills.mail import (
     MailFolderNotFoundError,
     MailMessageNotFoundError,
 )
+from blumkin.threaded_replies import LOOKUP_TOP
 
 MailBodyType = Literal["html", "text"]
 
@@ -437,6 +438,55 @@ async def mail_search(
     }
 
 
+async def thread_candidates(*, query: str, config: BlumkinConfig) -> list[dict[str, Any]]:
+    """Messages that could be the one a fresh draft is answering (issue #866).
+
+    Read-only and bounded to ``LOOKUP_TOP``. The sender and every To, Cc and Bcc recipient of
+    a message, other than the author, count as participants; drafts are left out by the query
+    itself so they cannot fill the result limit, and Gmail already leaves out trash and spam.
+    """
+    service = _gmail_service(config)
+    listing = execute(
+        service.users()
+        .messages()
+        .list(userId="me", maxResults=LOOKUP_TOP, q=f"subject:({query}) -in:drafts")
+    )
+    refs = listing.get("messages") or []
+    # The author is on every message they sent or received, so counting their own address would
+    # make a draft that copies them match any mail with the same subject.
+    profile = execute(service.users().getProfile(userId="me")) if refs else {}
+    own = str(profile.get("emailAddress") or "").lower()
+    candidates: list[dict[str, Any]] = []
+    for ref in refs:
+        mid = ref.get("id")
+        if not mid:
+            continue
+        msg = execute(
+            service.users()
+            .messages()
+            .get(userId="me", id=mid, format="metadata", metadataHeaders=_THREAD_HEADERS)
+        )
+        if set(msg.get("labelIds") or []) & {"DRAFT", "SPAM", "TRASH"}:
+            continue
+        headers = _header_map(msg)
+        _name, sender = _parse_from(headers.get("from"))
+        people = [sender] + [
+            entry["email"]
+            for key in ("to", "cc", "bcc")
+            for entry in _parse_address_list(headers.get(key))
+        ]
+        candidates.append(
+            {
+                "id": msg.get("id"),
+                "subject": _decode_header_value(headers.get("subject")),
+                "participants": [
+                    address for address in people if address and address.lower() != own
+                ],
+            }
+        )
+    return candidates
+
+
 async def mail_thread(
     *,
     message_id: str,
@@ -504,6 +554,7 @@ _FOLDER_LABELS = {
 
 _HISTORY_MAX_PAGES = 20
 _LIST_HEADERS = ["From", "Subject", "To", "Date"]
+_THREAD_HEADERS = ["From", "Subject", "To", "Cc", "Bcc"]
 
 _OUTBOUND_FOLDERS = frozenset({"drafts", "outbox", "sentitems"})
 

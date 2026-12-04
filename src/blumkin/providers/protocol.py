@@ -373,6 +373,7 @@ class WorkspaceProvider(Protocol):
         body_file: str | None = None,
         body_type: str | None = None,
         cc: str | Sequence[str] = (),
+        new_thread: bool = False,
         no_signature: bool = False,
     ) -> dict[str, Any]: ...
 
@@ -503,6 +504,7 @@ class WorkspaceProvider(Protocol):
         body_type: str | None = None,
         cc: str | Sequence[str] | None = None,
         keep_quoted: bool = False,
+        new_thread: bool = False,
         no_signature: bool = False,
         to: str | Sequence[str] | None = None,
     ) -> dict[str, Any]: ...

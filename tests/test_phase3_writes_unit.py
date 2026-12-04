@@ -1273,7 +1273,9 @@ def test_mail_update_draft_refetches_when_patch_returns_none(monkeypatch) -> Non
         to_recipients=existing.to_recipients,
     )
     client = MagicMock()
-    client.me.messages.by_message_id.return_value.get = AsyncMock(side_effect=[existing, after])
+    client.me.messages.by_message_id.return_value.get = AsyncMock(
+        side_effect=[existing, SimpleNamespace(internet_message_headers=[]), after]
+    )
     client.me.messages.by_message_id.return_value.patch = AsyncMock(return_value=None)
     client.me.messages.by_message_id.return_value.attachments.get = AsyncMock(
         return_value=SimpleNamespace(value=[])
@@ -1285,7 +1287,8 @@ def test_mail_update_draft_refetches_when_patch_returns_none(monkeypatch) -> Non
     )
     payload = asyncio.run(mail_update_draft(draft_id="draft-1", subject="New"))
     assert payload["draft"]["subject"] == "New"
-    assert client.me.messages.by_message_id.return_value.get.await_count == 2
+    # draft, its reply headers (a subject change checks the thread), then the post-PATCH refetch
+    assert client.me.messages.by_message_id.return_value.get.await_count == 3
 
 
 def test_mail_update_draft_errors_when_patch_and_refetch_empty(monkeypatch) -> None:
@@ -1297,7 +1300,9 @@ def test_mail_update_draft_errors_when_patch_and_refetch_empty(monkeypatch) -> N
         to_recipients=[],
     )
     client = MagicMock()
-    client.me.messages.by_message_id.return_value.get = AsyncMock(side_effect=[existing, None])
+    client.me.messages.by_message_id.return_value.get = AsyncMock(
+        side_effect=[existing, SimpleNamespace(internet_message_headers=[]), None]
+    )
     client.me.messages.by_message_id.return_value.patch = AsyncMock(return_value=None)
     client.me.messages.by_message_id.return_value.attachments.get = AsyncMock(
         return_value=SimpleNamespace(value=[])
