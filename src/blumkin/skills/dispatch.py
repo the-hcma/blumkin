@@ -191,7 +191,8 @@ _DRIVE_SCOPES_HINT = (
     "`blumkin auth login`. On a Google profile no toggle is needed."
 )
 _CHANNEL_SCOPES_MESSAGE = (
-    "channel list / channel last / team list need the Teams channel Graph scopes "
+    "channel list / last / thread / attachments and team list need the Teams channel Graph "
+    "scopes "
     "(Team.ReadBasic.All, Channel.ReadBasic.All, ChannelMessage.Read.All), which are off. "
     "ChannelMessage.Read.All needs tenant admin consent."
 )

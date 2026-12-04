@@ -301,10 +301,13 @@ from blumkin.skills.calendar_writes import (
     format_update_human,
 )
 from blumkin.skills.channel import (
+    format_channel_attachments_download_human,
+    format_channel_attachments_human,
     format_channel_draft_human,
     format_channel_last_human,
     format_channel_list_human,
     format_channel_send_human,
+    format_channel_thread_human,
     format_team_list_human,
 )
 from blumkin.skills.chat import (
@@ -8681,6 +8684,11 @@ def channel_send_cmd(ctx: click.Context, draft_id: str, yes: bool, as_json_flag:
 @click.option("--channel", "channel_name", required=True, help="Channel name or id.")
 @click.option("--n", "n", default=5, show_default=True, type=int, help="How many posts to show.")
 @click.option("--replies", is_flag=True, help="Include each post's thread replies.")
+@click.option(
+    "--before",
+    default=None,
+    help="Cursor: only posts older than the `next_before` of an earlier call.",
+)
 @click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
 @click.pass_context
 def channel_last_cmd(
@@ -8689,14 +8697,111 @@ def channel_last_cmd(
     channel_name: str,
     n: int,
     replies: bool,
+    before: str | None,
     as_json_flag: bool,
 ) -> None:
     """Show the latest posts of one channel, newest first."""
     _dispatch(
         ctx,
         "channel.last",
-        {"team": team, "channel": channel_name, "n": n, "replies": replies},
+        {"team": team, "channel": channel_name, "n": n, "replies": replies, "before": before},
         human=format_channel_last_human,
+        as_json_flag=as_json_flag,
+    )
+
+
+@channel.command("thread", epilog=help_text.CHANNEL_THREAD_EPILOG)
+@click.option("--team", required=True, help="Name or id of a team you belong to.")
+@click.option("--channel", "channel_name", required=True, help="Channel name or id.")
+@click.option("--message-id", required=True, help="Id of the post that starts the thread.")
+@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
+@click.pass_context
+def channel_thread_cmd(
+    ctx: click.Context,
+    team: str,
+    channel_name: str,
+    message_id: str,
+    as_json_flag: bool,
+) -> None:
+    """Show one post with all of its replies, in order."""
+    _dispatch(
+        ctx,
+        "channel.thread",
+        {"team": team, "channel": channel_name, "message_id": message_id},
+        human=format_channel_thread_human,
+        as_json_flag=as_json_flag,
+    )
+
+
+@channel.group(
+    "attachments", invoke_without_command=True, epilog=help_text.CHANNEL_ATTACHMENTS_EPILOG
+)
+@click.option("--team", default=None, help="Name or id of a team you belong to.")
+@click.option("--channel", "channel_name", default=None, help="Channel name or id.")
+@click.option("--message-id", default=None, help="Id of the post (from `channel last --json`).")
+@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
+@click.pass_context
+def channel_attachments_cmd(
+    ctx: click.Context,
+    team: str | None,
+    channel_name: str | None,
+    message_id: str | None,
+    as_json_flag: bool,
+) -> None:
+    """List the file attachments of one channel post (the default action here).
+
+    Use the `download` subcommand to fetch the bytes.
+    """
+    if ctx.invoked_subcommand is not None:
+        _as_json(ctx, as_json_flag)  # `channel attachments --json download ...` keeps its flag
+        return
+    if not (team and channel_name and message_id):
+        raise click.UsageError("--team, --channel and --message-id are required")
+    _dispatch(
+        ctx,
+        "channel.attachments",
+        {"team": team, "channel": channel_name, "message_id": message_id},
+        human=format_channel_attachments_human,
+        as_json_flag=as_json_flag,
+    )
+
+
+@channel_attachments_cmd.command("download", epilog=help_text.CHANNEL_ATTACHMENTS_DOWNLOAD_EPILOG)
+@click.option("--team", required=True, help="Name or id of a team you belong to.")
+@click.option("--channel", "channel_name", required=True, help="Channel name or id.")
+@click.option("--message-id", required=True, help="Id of the post (from `channel last --json`).")
+@click.option("--attachment-id", default=None, help="Attachment id (omit with --all).")
+@click.option("--all", "download_all", is_flag=True, help="Download every downloadable file.")
+@click.option("--out", required=True, type=click.Path(), help="Output file or directory.")
+@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
+@click.pass_context
+def channel_attachments_download_cmd(
+    ctx: click.Context,
+    team: str,
+    channel_name: str,
+    message_id: str,
+    attachment_id: str | None,
+    download_all: bool,
+    out: str,
+    as_json_flag: bool,
+) -> None:
+    """Download one (--attachment-id) or all (--all) files from a channel post.
+
+    Needs `files_scopes` as well as the channel read scopes. --out is a file path for one
+    attachment, or a directory with --all.
+    """
+    _dispatch(
+        ctx,
+        "channel.attachments.download",
+        {
+            "all": download_all,
+            "attachment_id": attachment_id,
+            "channel": channel_name,
+            "message_id": message_id,
+            "out": out,
+            "team": team,
+        },
+        human=format_channel_attachments_download_human,
         as_json_flag=as_json_flag,
     )
 

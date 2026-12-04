@@ -9,7 +9,9 @@ the same field names as ``chat last`` (``body_text``, ``body_html``, ``from_name
 from __future__ import annotations
 
 import asyncio
+import shlex
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -36,10 +38,12 @@ from blumkin.mentions import (
 from blumkin.message_policy import sanitize_chat_html, validate_outbound_text
 from blumkin.output import sanitize_terminal
 from blumkin.skills.chat import (
+    _attachment_to_dict,
     _compose_chat_body,
     _compose_with_mentions,
     _is_ordinary_message,
     _message_to_dict,
+    _save_attachments,
     mention_lines,
 )
 from blumkin.skills.errors import (
@@ -134,11 +138,27 @@ async def channel_last(
     channel: str,
     n: int = 5,
     replies: bool = False,
+    before: str | None = None,
     config: BlumkinConfig | None = None,
 ) -> dict[str, Any]:
-    """The latest ``n`` posts of one channel, newest first, optionally with thread replies."""
+    """The latest ``n`` posts of one channel, newest first, optionally with thread replies.
+
+    ``before`` is the ``next_before`` cursor of an earlier call (``CREATED|ID``): only posts
+    that sort after it (older, or created at the same instant with a smaller id) are returned,
+    so paging back never repeats a post. A post can be missed when later replies pushed its
+    thread past the scan window: Graph orders posts by last activity, not by creation, so each
+    call rescans the same newest pages (so every cursor comes from one candidate set), and when
+    the window is exhausted the result says so in ``notes`` instead of looking like the end.
+    """
     if n < 1:
         raise ValueError("--n must be >= 1")
+    cursor = (before or "").strip() or None
+    limit = _parse_cursor(cursor) if cursor is not None else None
+    if cursor is not None and limit is None:
+        raise ValueError(
+            "--before must be the `next_before` value of an earlier `channel last --json` "
+            "(CREATED|ID, an ISO 8601 timestamp and a post id)"
+        )
     cfg = config or load_config()
     client = create_graph_client(cfg)
     resolved_team = await _resolve_team(client, team)
@@ -153,8 +173,17 @@ async def channel_last(
             lambda link: builder.messages.with_url(link).get(),
             max_pages=_MAX_POST_PAGES,
         )
-        roots = [msg for msg in rows if _is_ordinary_message(msg)]
-        roots.sort(key=lambda msg: str(msg.created_date_time or ""), reverse=True)
+        seen: set[str] = set()
+        roots = []
+        for msg in rows:
+            if not _is_ordinary_message(msg) or str(msg.id) in seen:
+                continue
+            seen.add(str(msg.id))
+            if limit is not None and not _sorts_after(msg, limit):
+                continue
+            roots.append(msg)
+        roots.sort(key=_sort_key, reverse=True)
+        more = len(roots) > n
         items = []
         for msg in roots[:n]:
             item = _message_to_dict(msg)
@@ -166,11 +195,182 @@ async def channel_last(
         raise _translate(
             err, what=f"channel {resolved_channel['name']!r}", channel=resolved_channel
         ) from err
+    notes: list[str] = []
+    if not complete and not items and cursor is not None:
+        notes.append(
+            "No older post was found in the scanned window, but older posts may exist beyond "
+            "it; Graph lists channel posts by last activity, so this tool cannot page further."
+        )
     return {
         "channel": resolved_channel,
         "complete": complete,  # false: only the newest scanned pages were considered
         "items": items,
+        # Pass this as --before for the next older page; None when nothing older was seen.
+        "next_before": (
+            f"{items[-1]['created']}|{items[-1]['id']}"
+            if items and (more or not complete)
+            else None
+        ),
+        "notes": notes,
         "team": resolved_team,
+    }
+
+
+def _as_utc(value: Any) -> datetime | None:
+    if isinstance(value, str):
+        parsed = _parse_cursor(value)
+        when = parsed[0] if parsed else None
+    else:
+        when = value
+    if not isinstance(when, datetime):
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=UTC)
+
+
+def _parse_cursor(value: str) -> tuple[datetime, str] | None:
+    """``CREATED|ID`` (the id is optional for a hand-typed timestamp) as ``(when, id)``."""
+    if value.count("|") > 1:
+        return None
+    stamp, sep, post_id = value.partition("|")
+    if sep and not post_id.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(stamp.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)), post_id.strip()
+
+
+def _sort_key(msg: Any) -> tuple[datetime, str]:
+    return _as_utc(msg.created_date_time) or datetime.min.replace(tzinfo=UTC), str(msg.id)
+
+
+def _sorts_after(msg: Any, limit: tuple[datetime, str]) -> bool:
+    """True when ``msg`` is older than the cursor, or created at its instant with a smaller id."""
+    when = _as_utc(msg.created_date_time)
+    if when is None:
+        return False
+    if when != limit[0]:
+        return when < limit[0]
+    return bool(limit[1]) and str(msg.id) < limit[1]
+
+
+async def channel_thread(
+    *,
+    team: str,
+    channel: str,
+    message_id: str,
+    config: BlumkinConfig | None = None,
+) -> dict[str, Any]:
+    """One post and every reply to it, replies oldest first, each tied to the parent id."""
+    mid = message_id.strip()
+    if not mid:
+        raise ValueError("--message-id is required")
+    cfg = config or load_config()
+    client = create_graph_client(cfg)
+    resolved_team = await _resolve_team(client, team)
+    resolved_channel = await _resolve_channel(client, resolved_team, channel)
+    builder = client.teams.by_team_id(resolved_team["id"]).channels.by_channel_id(
+        resolved_channel["id"]
+    )
+    await _require_thread_root(client, resolved_team, resolved_channel, mid)
+    try:
+        root = await builder.messages.by_chat_message_id(mid).get()
+        found, complete = await _replies(builder, mid)
+    except ODataError as err:
+        raise _translate(err, what=f"message {mid!r}", channel=resolved_channel) from err
+    post = _message_to_dict(root)
+    for reply in found:
+        reply["parent_id"] = mid
+    return {
+        "channel": resolved_channel,
+        "complete": complete,
+        "message": post,
+        "replies": found,
+        "team": resolved_team,
+    }
+
+
+async def _attachment_target(
+    cfg: BlumkinConfig, team: str, channel: str, message_id: str
+) -> tuple[dict[str, Any], dict[str, Any], Any, str]:
+    mid = message_id.strip()
+    if not mid:
+        raise ValueError("--message-id is required")
+    client = create_graph_client(cfg)
+    resolved_team = await _resolve_team(client, team)
+    resolved_channel = await _resolve_channel(client, resolved_team, channel)
+    builder = client.teams.by_team_id(resolved_team["id"]).channels.by_channel_id(
+        resolved_channel["id"]
+    )
+    try:
+        message = await builder.messages.by_chat_message_id(mid).get()
+    except ODataError as err:
+        if getattr(err, "response_status_code", None) == 404:
+            raise LookupError(
+                f"no post {mid!r} in channel {resolved_channel['name']!r}; pass the id of a post "
+                "that starts a thread (from `channel last --json`), not a reply's id"
+            ) from err
+        raise _translate(err, what=f"message {mid!r}", channel=resolved_channel) from err
+    return resolved_team, resolved_channel, message, mid
+
+
+async def channel_attachments_list(
+    *,
+    team: str,
+    channel: str,
+    message_id: str,
+    config: BlumkinConfig | None = None,
+) -> dict[str, Any]:
+    """The attachments of one channel post (a post, not a reply: pass the post's id)."""
+    cfg = config or load_config()
+    resolved_team, resolved_channel, message, mid = await _attachment_target(
+        cfg, team, channel, message_id
+    )
+    return {
+        "attachments": [
+            _attachment_to_dict(att) for att in (getattr(message, "attachments", None) or [])
+        ],
+        "channel": resolved_channel,
+        "message_id": mid,
+        "team": resolved_team,
+    }
+
+
+async def channel_attachments_download(
+    *,
+    team: str,
+    channel: str,
+    message_id: str,
+    out: str,
+    attachment_id: str | None = None,
+    download_all: bool = False,
+    config: BlumkinConfig | None = None,
+) -> dict[str, Any]:
+    """Download the files attached to one channel post (needs ``files_scopes``)."""
+    if not out.strip():
+        raise ValueError("--out is required")
+    aid = (attachment_id or "").strip() or None
+    if bool(aid) == bool(download_all):
+        raise ValueError("provide exactly one of --attachment-id or --all")
+    cfg = config or load_config()
+    listed = await channel_attachments_list(
+        team=team, channel=channel, message_id=message_id, config=cfg
+    )
+    saved, skipped = await _save_attachments(
+        cfg,
+        listed["attachments"],
+        listed["message_id"],
+        out=out,
+        attachment_id=aid,
+        download_all=download_all,
+    )
+    return {
+        "channel": listed["channel"],
+        "message_id": listed["message_id"],
+        "saved": saved,
+        "skipped": skipped,
+        "team": listed["team"],
     }
 
 
@@ -373,8 +573,8 @@ async def _require_thread_root(
     except ODataError as err:
         if getattr(err, "response_status_code", None) == 404:
             raise LookupError(
-                f"no message {message_id!r} in channel {channel['name']!r}; pass the id of a "
-                "post from `channel last --json`"
+                f"no post {message_id!r} in channel {channel['name']!r}; pass the id of a post "
+                "that starts a thread (from `channel last --json`), not a reply's id"
             ) from err
         raise _translate(err, what=f"message {message_id!r}", channel=channel) from err
     if message is None:
@@ -673,4 +873,54 @@ def format_channel_last_human(payload: dict[str, Any]) -> list[str]:
             lines.append(f"      > {r_who}: {r_text}")
     if len(lines) == 1:
         lines.append("  (no posts)")
+    if payload.get("next_before"):
+        lines.append(f"  older posts: --before {shlex.quote(str(payload['next_before']))}")
+    lines.extend(f"  note: {note}" for note in payload.get("notes") or [])
+    return lines
+
+
+def format_channel_thread_human(payload: dict[str, Any]) -> list[str]:
+    team = sanitize_terminal(str((payload.get("team") or {}).get("name") or ""))
+    channel = sanitize_terminal(str((payload.get("channel") or {}).get("name") or ""))
+    post = payload.get("message") or {}
+    lines = [f"Thread in {team} / {channel}:"]
+    who = sanitize_terminal(str(post.get("from_name") or "?"))
+    text = sanitize_terminal(str(post.get("body_text") or "")).replace("\n", " ")
+    lines.append(f"  [{post.get('created')}] {who}: {text}")
+    if payload.get("complete") is False:
+        lines.append("      (warning: this thread has more replies than were read)")
+    for reply in payload.get("replies") or []:
+        r_who = sanitize_terminal(str(reply.get("from_name") or "?"))
+        r_text = sanitize_terminal(str(reply.get("body_text") or "")).replace("\n", " ")
+        lines.append(f"      > [{reply.get('created')}] {r_who}: {r_text}")
+    if not payload.get("replies"):
+        lines.append("      (no replies)")
+    return lines
+
+
+def format_channel_attachments_human(payload: dict[str, Any]) -> list[str]:
+    attachments = payload.get("attachments") or []
+    lines = [f"Attachments on channel post {payload.get('message_id')!r}: {len(attachments)}"]
+    if not attachments:
+        lines.append("  (none)")
+        return lines
+    for item in attachments:
+        name = sanitize_terminal(str(item.get("name") or item.get("id") or ""))
+        kind = sanitize_terminal(str(item.get("content_type") or "unknown"))
+        lines.append(f"  - {name!r} [{kind}] id={item.get('id')}")
+        if reason := item.get("skip_reason"):
+            lines.append(f"    not downloadable: {sanitize_terminal(str(reason))}")
+    return lines
+
+
+def format_channel_attachments_download_human(payload: dict[str, Any]) -> list[str]:
+    saved = payload.get("saved") or []
+    lines = [f"Saved {len(saved)} file(s) from channel post {payload.get('message_id')!r}"]
+    for item in saved:
+        name = sanitize_terminal(str(item.get("name") or ""))
+        path = sanitize_terminal(str(item.get("saved_path") or ""))
+        lines.append(f"  - {name!r} -> {path}")
+    for item in payload.get("skipped") or []:
+        name = sanitize_terminal(str(item.get("name") or item.get("id") or ""))
+        lines.append(f"  - skipped {name!r}: {sanitize_terminal(str(item.get('reason') or ''))}")
     return lines

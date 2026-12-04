@@ -114,14 +114,45 @@ async def chat_attachments_download(
         with_name=with_name,
         config=cfg,
     )
-    attachments = listed["attachments"]
+    saved, skipped = await _save_attachments(
+        cfg,
+        listed["attachments"],
+        listed["message_id"],
+        out=out,
+        attachment_id=aid,
+        download_all=download_all,
+    )
+    return {
+        "chat": listed["chat"],
+        "chat_id": listed["chat_id"],
+        "message_id": listed["message_id"],
+        "saved": saved,
+        "skipped": skipped,
+    }
+
+
+async def _save_attachments(
+    cfg: BlumkinConfig,
+    attachments: list[dict[str, Any]],
+    message_id: Any,
+    *,
+    out: str,
+    attachment_id: str | None,
+    download_all: bool,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Download the chosen attachments of one message; returns ``(saved, skipped)``.
+
+    Shared by the chat and channel download skills: names are sanitized, files are written
+    new and private, and a share Graph refuses is reported with its URL.
+    """
+    aid = attachment_id
     if download_all:
         targets = [item for item in attachments if item["downloadable"]]
         if not targets:
             # Exiting 0 with an empty directory would look like a successful download.
             raise ChatAttachmentNotFoundError(
-                f"no downloadable file attachments on message {listed['message_id']!r} "
-                f"({len(attachments)} attachment(s) present, none are chat files)"
+                f"no downloadable file attachments on message {message_id!r} "
+                f"({len(attachments)} attachment(s) present, none are downloadable files)"
             )
         out_path = prepare_download_directory(out)
     else:
@@ -175,13 +206,7 @@ async def chat_attachments_download(
                 "size": len(content),
             }
         )
-    return {
-        "chat": listed["chat"],
-        "chat_id": listed["chat_id"],
-        "message_id": listed["message_id"],
-        "saved": saved,
-        "skipped": skipped,
-    }
+    return saved, skipped
 
 
 async def chat_attachments_list(

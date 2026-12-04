@@ -2267,12 +2267,52 @@ Examples:
 \b
   blumkin channel last --team "Platform" --channel "General" --json
   blumkin channel last --team "Platform" --channel "General" --n 10 --replies --json
+  blumkin channel last --team "Platform" --channel "General" --before NEXT_BEFORE --json
 
 Shows the latest posts (default 5), newest first, with the same fields as `chat last`
 (`body_text`, `body_html`, `from_name`, `created`, `id`). `--replies` adds each post's
 thread replies, oldest first. `--team` and `--channel` take a name or an id; a name that
 matches several is refused with the ids to choose from. A private channel you are not a
-member of reads as "not a member".
+member of reads as "not a member". The JSON has a `next_before` cursor when older posts remain:
+pass it as `--before` to read the next older page, with no post repeated.
+"""
+
+CHANNEL_THREAD_EPILOG = """
+Example:
+
+\b
+  blumkin channel thread --team "Platform" --channel "General" --message-id POST_ID --json
+
+Shows one post and every reply to it, replies oldest first, each carrying `parent_id`. Use the
+id of the post that starts the thread (`channel last --json`); a reply's id is not found, because
+Graph addresses replies under their post. The output warns when the thread has more replies
+than were read.
+"""
+
+CHANNEL_ATTACHMENTS_EPILOG = """
+Example:
+
+\b
+  blumkin channel attachments --team "Platform" --channel "General" --message-id POST_ID --json
+
+Lists the files attached to one channel post (name, type, source, and whether it can be
+downloaded). Pass the id of a post from `channel last --json`. Use the `download` subcommand to
+fetch the bytes.
+"""
+
+CHANNEL_ATTACHMENTS_DOWNLOAD_EPILOG = """
+Examples:
+
+\b
+  blumkin channel attachments download --team "Platform" --channel "General" \\
+    --message-id POST_ID --attachment-id ATTACHMENT_ID --out ./report.pdf
+\b
+  blumkin channel attachments download --team "Platform" --channel "General" \\
+    --message-id POST_ID --all --out ./downloads/
+
+Channel files live in SharePoint, so download needs the `files_scopes` opt-in as well as the
+channel read scopes. Names are sanitized, files are written new and private, and a share Graph
+refuses (403) stops the download and the error carries its URL to open in a browser.
 """
 
 CHANNEL_LIST_EPILOG = """
