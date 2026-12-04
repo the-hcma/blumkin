@@ -26,7 +26,13 @@ from msgraph.generated.teams.item.channels.item.messages.messages_request_builde
 from blumkin.compose_state import claim_draft, composed_content, record_composed, release_claim
 from blumkin.config import BlumkinConfig, load_config
 from blumkin.graph import create_graph_client, request_config
-from blumkin.mentions import bare_at_warnings, graph_mentions, mention_names, notified
+from blumkin.mentions import (
+    bare_at_warnings,
+    graph_mentions,
+    is_markdown,
+    mention_names,
+    notified,
+)
 from blumkin.message_policy import sanitize_chat_html, validate_outbound_text
 from blumkin.output import sanitize_terminal
 from blumkin.skills.chat import (
@@ -195,9 +201,10 @@ async def channel_draft(
     cannot reply to a reply.
     """
     cfg = config or load_config()
-    has_mentions = bool(mention_names(text))
+    md = is_markdown(body_type)
+    has_mentions = bool(mention_names(text, md))
     mentions: list[dict[str, Any]] = []
-    warnings = bare_at_warnings(text)
+    warnings = bare_at_warnings(text, md)
     if not has_mentions:  # a plain body is validated before any Graph call
         body_text, kind = _compose_chat_body(text, body_type, config=cfg)
     client = create_graph_client(cfg)

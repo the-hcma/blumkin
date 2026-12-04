@@ -2246,7 +2246,7 @@ shows the audience (team, channel, channel type, and who will read it) so you se
 before `channel send --yes`. A reply
 needs the id of the post that starts the thread (`channel last --json`); Teams cannot reply to
 a reply. Needs `channel_write_scopes = true`; person mentions also need
-`wo1162425_scopes = true`. Text in backticks or a code block is never read as a mention.
+`wo1162425_scopes = true`. In a `--body-type markdown` body, text in backticks or a fenced code block is never read as a mention (in a text or HTML body backticks are ordinary text).
 """
 
 CHANNEL_SEND_EPILOG = """

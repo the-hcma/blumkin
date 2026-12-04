@@ -416,10 +416,10 @@ def test_a_bracket_after_a_word_is_not_a_mention() -> None:
 
 def test_mentions_in_code_are_literal_examples() -> None:
     text = "write `@[team]` or\n```\n@[channel]\n```\nthen @[Sam Rivera]"
-    assert mention_names(text) == ["Sam Rivera"]
+    assert mention_names(text, True) == ["Sam Rivera"]
     from blumkin.mentions import tokenize
 
-    tokenized, prefix = tokenize(text)
+    tokenized, prefix = tokenize(text, True)
     assert "`@[team]`" in tokenized and "@[channel]" in tokenized
     assert f"{prefix}0x" in tokenized and "@[Sam Rivera]" not in tokenized
 
@@ -428,7 +428,7 @@ def test_a_code_example_of_a_mass_mention_is_not_refused(
     cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _channel_client(monkeypatch)
-    payload = _draft(cfg, "type `@[team]` to notify the team")
+    payload = _draft(cfg, "type `@[team]` to notify the team", body_type="markdown")
     assert payload["draft"]["mentions"] == []
 
 
@@ -460,11 +460,16 @@ def test_a_mention_of_someone_outside_the_chat_warns_without_refusing(
         "```\n@[Sam]",
         "``use @[Sam] here``",
         "`wrapped\n@[Sam] code`",
-        "intro\n\n    @[Sam] indented\n",
     ],
 )
 def test_code_in_any_markdown_form_is_not_a_mention(text: str) -> None:
-    assert mention_names(text) == []
+    assert mention_names(text, True) == []
+
+
+@pytest.mark.parametrize("text", ["`@[Sam]`", "```\n@[Sam]\n```", "    @[Sam] review"])
+def test_in_a_text_body_backticks_and_indentation_do_not_hide_a_mention(text: str) -> None:
+    assert mention_names(text) == ["Sam"]
+    assert mention_names(text, False) == ["Sam"]
 
 
 def test_a_mention_of_a_member_is_accepted_and_unknown_membership_warns(

@@ -33,22 +33,22 @@ MENTION_RE = re.compile(r"(?<![\w.])@\[([^\[\]\r\n]{1,100})\]")
 # Fenced blocks and inline code spans show text literally, so a mention there is an example.
 _CODE_RE = re.compile(
     r"(?P<fence>```|~~~).*?(?:(?P=fence)|\Z)"  # fenced block, also when never closed
-    r"|(?P<ticks>`+)(?!`).+?(?<!`)(?P=ticks)(?!`)"  # inline span of any tick count, may wrap
-    r"|(?:^(?: {4}|\t).*(?:\n|\Z))+",  # indented code block
-    re.DOTALL | re.MULTILINE,
+    r"|(?P<ticks>`+)(?!`).+?(?<!`)(?P=ticks)(?!`)",  # inline span of any tick count, may wrap
+    re.DOTALL,
 )
 # A capitalised word after a bare "@" that is not part of an address or a bracketed mention:
 # almost certainly someone who meant to mention a person and will notify nobody.
 _BARE_AT_RE = re.compile(r"(?<![\w.@\[])@(?!\[)([A-Z][\w'-]+)")
 
 
-def _in_code(text: str) -> list[tuple[int, int]]:
-    return [match.span() for match in _CODE_RE.finditer(text)]
+def is_markdown(body_type: str | None) -> bool:
+    """Code spans exist only in a markdown body; in text or HTML the backticks are just text."""
+    return (body_type or "text").strip().lower() == "markdown"
 
 
-def _mention_matches(text: str) -> list[re.Match[str]]:
-    """The ``@[...]`` matches that are not inside a code span or fenced block."""
-    code = _in_code(text)
+def _mention_matches(text: str, markdown: bool = False) -> list[re.Match[str]]:
+    """The ``@[...]`` matches, leaving out those inside a markdown code span or fence."""
+    code = [match.span() for match in _CODE_RE.finditer(text)] if markdown else []
     return [
         m
         for m in MENTION_RE.finditer(text)
@@ -56,14 +56,14 @@ def _mention_matches(text: str) -> list[re.Match[str]]:
     ]
 
 
-def mention_names(text: str) -> list[str]:
+def mention_names(text: str, markdown: bool = False) -> list[str]:
     """The names inside ``@[...]`` in order of appearance, repeats included."""
-    return [m.group(1).strip() for m in _mention_matches(text)]
+    return [m.group(1).strip() for m in _mention_matches(text, markdown)]
 
 
-def bare_at_warnings(text: str) -> list[str]:
+def bare_at_warnings(text: str, markdown: bool = False) -> list[str]:
     """Warn about ``@Name`` typed without brackets, which notifies nobody."""
-    stripped = _CODE_RE.sub("", text)
+    stripped = _CODE_RE.sub("", text) if markdown else text
     stripped = MENTION_RE.sub("", stripped)
     found = []
     for match in _BARE_AT_RE.finditer(stripped):
@@ -82,6 +82,7 @@ async def resolve_mentions(
     config: BlumkinConfig,
     mass_targets: dict[str, dict[str, Any]] | None,
     allow_mass: bool,
+    markdown: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Resolve every distinct ``@[name]`` in ``text``; fail closed on anything uncertain.
 
@@ -89,7 +90,7 @@ async def resolve_mentions(
     ``None`` in a chat, where mass mentions do not exist.
     """
     resolved: dict[str, dict[str, Any]] = {}
-    for name in mention_names(text):
+    for name in mention_names(text, markdown):
         if name in resolved:
             continue
         if name.casefold() in MASS_NAMES:
@@ -161,12 +162,12 @@ async def _user_mention(name: str, config: BlumkinConfig) -> dict[str, Any]:
     }
 
 
-def tokenize(text: str) -> tuple[str, str]:
+def tokenize(text: str, markdown: bool = False) -> tuple[str, str]:
     """Replace each ``@[name]`` with a unique alphanumeric token; returns ``(text, prefix)``."""
     prefix = f"mntn{secrets.token_hex(6)}x"
     out: list[str] = []
     last = 0
-    for index, match in enumerate(_mention_matches(text)):
+    for index, match in enumerate(_mention_matches(text, markdown)):
         out.append(text[last : match.start()])
         out.append(f"{prefix}{index}x")
         last = match.end()

@@ -44,6 +44,7 @@ from blumkin.mentions import (
     bare_at_warnings,
     finish,
     graph_mentions,
+    is_markdown,
     mention_names,
     notified,
     resolve_mentions,
@@ -300,15 +301,16 @@ async def _compose_with_mentions(
     is HTML with an ``<at id="N">`` tag per mention, and the entities are returned to be sent
     with the message. Plain ``@Name`` is left alone and reported in ``warnings``.
     """
-    warnings = bare_at_warnings(text)
-    names = mention_names(text)
+    md = is_markdown(body_type)
+    warnings = bare_at_warnings(text, md)
+    names = mention_names(text, md)
     if not names:
         content, kind = _compose_chat_body(text, body_type, config=config)
         return content, kind, [], warnings
     resolved = await resolve_mentions(
-        text, config=config, mass_targets=mass_targets, allow_mass=allow_mass
+        text, config=config, mass_targets=mass_targets, allow_mass=allow_mass, markdown=md
     )
-    tokenized, prefix = tokenize(text)
+    tokenized, prefix = tokenize(text, md)
     content, kind = _compose_chat_body(tokenized, body_type, config=config)
     if kind == "text":
         content = html_lib.escape(content, quote=False).replace("\r\n", "\n").replace("\n", "<br>")
