@@ -8753,6 +8753,7 @@ def channel_attachments_cmd(
     Use the `download` subcommand to fetch the bytes.
     """
     if ctx.invoked_subcommand is not None:
+        _as_json(ctx, as_json_flag)  # `channel attachments --json download ...` keeps its flag
         return
     if not (team and channel_name and message_id):
         raise click.UsageError("--team, --channel and --message-id are required")

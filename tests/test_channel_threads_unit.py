@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -294,7 +295,7 @@ def test_posts_created_at_the_same_instant_are_neither_repeated_nor_skipped(
 def test_paging_past_the_scan_window_says_so_instead_of_ending_quietly(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("blumkin.skills.channel._MAX_BACK_PAGES", 1)
+    monkeypatch.setattr("blumkin.skills.channel._MAX_POST_PAGES", 1)
     client = _client(monkeypatch, posts=[_post("m5", "e", "2026-12-05T10:00:00Z")])
     chan = client.teams.by_team_id.return_value.channels.by_channel_id.return_value
     chan.messages.get = AsyncMock(
@@ -399,3 +400,64 @@ def test_a_bare_channel_attachments_command_is_a_usage_error() -> None:
     result = CliRunner().invoke(main, ["channel", "attachments"])
     assert result.exit_code == 2
     assert "--team, --channel and --message-id are required" in result.output
+
+
+@pytest.mark.parametrize(
+    "cursor", ["2026-12-03T10:00:00Z|m4|junk", "2026-12-03T10:00:00Z|", "nope|m1"]
+)
+def test_a_malformed_cursor_is_refused(cursor: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    _client(monkeypatch)
+    with pytest.raises(ValueError, match="--before"):
+        asyncio.run(channel_last(team="Platform", channel="General", before=cursor, config=_cfg()))
+
+
+def test_a_reply_id_that_graph_does_not_find_at_the_top_level_names_the_rule(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from msgraph.generated.models.o_data_errors.o_data_error import ODataError
+
+    client = _client(monkeypatch)
+    chan = client.teams.by_team_id.return_value.channels.by_channel_id.return_value
+    missing = ODataError()
+    missing.response_status_code = 404
+    chan.messages.by_chat_message_id.return_value.get = AsyncMock(side_effect=missing)
+    with pytest.raises(LookupError, match="not a reply's id"):
+        asyncio.run(
+            channel_thread(team="Platform", channel="General", message_id="r1", config=_cfg())
+        )
+
+
+def test_a_group_level_json_flag_reaches_the_download(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from click.testing import CliRunner
+
+    from blumkin.cli import main
+
+    seen: dict[str, Any] = {}
+
+    async def fake(skill: str, args: dict[str, Any], **_k: Any) -> dict[str, Any]:
+        seen["skill"] = skill
+        return {"channel": {}, "message_id": "m1", "saved": [], "skipped": [], "team": {}}
+
+    monkeypatch.setattr("blumkin.cli.run_skill", fake, raising=False)
+    result = CliRunner().invoke(
+        main,
+        [
+            "channel",
+            "attachments",
+            "--json",
+            "download",
+            "--team",
+            "t",
+            "--channel",
+            "c",
+            "--message-id",
+            "m1",
+            "--all",
+            "--out",
+            str(tmp_path),
+        ],
+    )
+    assert seen["skill"] == "channel.attachments.download"
+    assert json.loads(result.output)["message_id"] == "m1", result.output

@@ -76,7 +76,6 @@ _PAGE_SIZE = 50
 # (_PAGE_SIZE posts each) before choosing the newest `n`.
 _MAX_POST_PAGES = 10
 _MAX_LIST_PAGES = 20
-_MAX_BACK_PAGES = 50  # paging back with --before rescans from the newest page
 
 
 async def _collect(first: Any, next_page: Any, *, max_pages: int) -> tuple[list[Any], bool]:
@@ -148,8 +147,8 @@ async def channel_last(
     that sort after it (older, or created at the same instant with a smaller id) are returned,
     so paging back never repeats a post. A post can be missed when later replies pushed its
     thread past the scan window: Graph orders posts by last activity, not by creation, so each
-    call rescans the newest pages (more of them when paging back), and when the window is
-    exhausted the result says so in ``notes`` instead of looking like the end.
+    call rescans the same newest pages (so every cursor comes from one candidate set), and when
+    the window is exhausted the result says so in ``notes`` instead of looking like the end.
     """
     if n < 1:
         raise ValueError("--n must be >= 1")
@@ -172,7 +171,7 @@ async def channel_last(
         rows, complete = await _collect(
             await builder.messages.get(request_config(query)),
             lambda link: builder.messages.with_url(link).get(),
-            max_pages=_MAX_POST_PAGES if cursor is None else _MAX_BACK_PAGES,
+            max_pages=_MAX_POST_PAGES,
         )
         seen: set[str] = set()
         roots = []
@@ -230,7 +229,11 @@ def _as_utc(value: Any) -> datetime | None:
 
 def _parse_cursor(value: str) -> tuple[datetime, str] | None:
     """``CREATED|ID`` (the id is optional for a hand-typed timestamp) as ``(when, id)``."""
-    stamp, _, post_id = value.partition("|")
+    if value.count("|") > 1:
+        return None
+    stamp, sep, post_id = value.partition("|")
+    if sep and not post_id.strip():
+        return None
     try:
         parsed = datetime.fromisoformat(stamp.strip().replace("Z", "+00:00"))
     except ValueError:
@@ -305,8 +308,8 @@ async def _attachment_target(
     except ODataError as err:
         if getattr(err, "response_status_code", None) == 404:
             raise LookupError(
-                f"no message {mid!r} in channel {resolved_channel['name']!r}; pass the id of "
-                "a post from `channel last --json`"
+                f"no post {mid!r} in channel {resolved_channel['name']!r}; pass the id of a post "
+                "that starts a thread (from `channel last --json`), not a reply's id"
             ) from err
         raise _translate(err, what=f"message {mid!r}", channel=resolved_channel) from err
     return resolved_team, resolved_channel, message, mid
@@ -570,8 +573,8 @@ async def _require_thread_root(
     except ODataError as err:
         if getattr(err, "response_status_code", None) == 404:
             raise LookupError(
-                f"no message {message_id!r} in channel {channel['name']!r}; pass the id of a "
-                "post from `channel last --json`"
+                f"no post {message_id!r} in channel {channel['name']!r}; pass the id of a post "
+                "that starts a thread (from `channel last --json`), not a reply's id"
             ) from err
         raise _translate(err, what=f"message {message_id!r}", channel=channel) from err
     if message is None:

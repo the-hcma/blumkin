@@ -181,7 +181,7 @@ def test_replying_to_a_missing_post_is_not_found(
     cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _client(monkeypatch, root_error=_odata(404, "Not found"))
-    with pytest.raises(LookupError, match="no message 'zz'"):
+    with pytest.raises(LookupError, match="no post 'zz'"):
         _draft(cfg, reply_to="zz")
 
 
