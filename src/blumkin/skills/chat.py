@@ -152,7 +152,7 @@ async def _save_attachments(
             # Exiting 0 with an empty directory would look like a successful download.
             raise ChatAttachmentNotFoundError(
                 f"no downloadable file attachments on message {message_id!r} "
-                f"({len(attachments)} attachment(s) present, none are chat files)"
+                f"({len(attachments)} attachment(s) present, none are downloadable files)"
             )
         out_path = prepare_download_directory(out)
     else:

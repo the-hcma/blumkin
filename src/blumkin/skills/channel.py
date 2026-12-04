@@ -146,9 +146,10 @@ async def channel_last(
 
     ``before`` is the ``next_before`` cursor of an earlier call (``CREATED|ID``): only posts
     that sort after it (older, or created at the same instant with a smaller id) are returned,
-    so paging back never repeats or skips a post. Graph orders posts by last activity, not by
-    creation, so each call rescans the newest pages (more of them when paging back); when the
-    scan window is exhausted the result says so in ``notes`` instead of looking like the end.
+    so paging back never repeats a post. A post can be missed when later replies pushed its
+    thread past the scan window: Graph orders posts by last activity, not by creation, so each
+    call rescans the newest pages (more of them when paging back), and when the window is
+    exhausted the result says so in ``notes`` instead of looking like the end.
     """
     if n < 1:
         raise ValueError("--n must be >= 1")
