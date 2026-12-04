@@ -441,10 +441,9 @@ async def mail_search(
 async def thread_candidates(*, query: str, config: BlumkinConfig) -> list[dict[str, Any]]:
     """Messages that could be the one a fresh draft is answering (issue #866).
 
-    Read-only and bounded to ``LOOKUP_TOP``. Every sender and recipient (To and Cc) of a
-    message other than the author counts as a participant (To, Cc and Bcc); drafts are left out
-    by the query itself so they cannot fill the result limit, and Gmail already leaves out trash
-    and spam.
+    Read-only and bounded to ``LOOKUP_TOP``. The sender and every To, Cc and Bcc recipient of
+    a message, other than the author, count as participants; drafts are left out by the query
+    itself so they cannot fill the result limit, and Gmail already leaves out trash and spam.
     """
     service = _gmail_service(config)
     listing = execute(

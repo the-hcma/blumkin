@@ -495,3 +495,27 @@ def test_update_draft_treats_reply_headers_as_a_thread(monkeypatch: pytest.Monke
     assert asyncio.run(_has_reply_headers(client, "draft-1")) is False
     client.me.messages.by_message_id.return_value.get = AsyncMock(side_effect=RuntimeError("x"))
     assert asyncio.run(_has_reply_headers(client, "draft-1")) is False
+
+
+def test_microsoft_update_draft_passes_the_reply_headers_to_the_thread_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reply with no English marker (``Antwort:``/none) still cannot change its subject."""
+    client = _client(monkeypatch, existing_subject="Plan")
+    item = client.me.messages.by_message_id.return_value
+    full = item.get.return_value
+    headers = SimpleNamespace(
+        internet_message_headers=[SimpleNamespace(name="References", value="<a@b>")]
+    )
+
+    async def get(request_config: Any = None) -> Any:
+        return headers if request_config is not None else full
+
+    item.get = AsyncMock(side_effect=get)
+    with pytest.raises(ValueError, match="break the thread"):
+        asyncio.run(mail_update_draft(draft_id="draft-1", subject="Lunch", config=_cfg()))
+    item.patch.assert_not_called()
+    # Same text with those headers is fine, and without them a plain draft may be renamed.
+    asyncio.run(mail_update_draft(draft_id="draft-1", subject="plan", config=_cfg()))
+    headers.internet_message_headers = []
+    asyncio.run(mail_update_draft(draft_id="draft-1", subject="Lunch", config=_cfg()))
