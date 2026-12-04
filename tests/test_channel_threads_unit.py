@@ -16,6 +16,8 @@ from blumkin.skills.channel import (
     channel_attachments_list,
     channel_last,
     channel_thread,
+    format_channel_attachments_download_human,
+    format_channel_attachments_human,
     format_channel_last_human,
     format_channel_thread_human,
 )
@@ -344,3 +346,56 @@ def test_download_without_files_scopes_exits_with_the_share_url(
             )
         )
     assert url in str(err.value) and "files_scopes" in str(err.value)
+
+
+def test_thread_warns_when_it_has_more_replies_than_were_read() -> None:
+    text = "\n".join(
+        format_channel_thread_human(
+            {
+                "team": {"name": "Platform"},
+                "channel": {"name": "General"},
+                "message": {"created": "t", "from_name": "Sam", "body_text": "q"},
+                "replies": [],
+                "complete": False,
+            }
+        )
+    )
+    assert "more replies than were read" in text and "(no replies)" in text
+
+
+def test_attachment_formatters_show_files_skips_and_empty_results() -> None:
+    listed = "\n".join(
+        format_channel_attachments_human(
+            {
+                "message_id": "m1",
+                "attachments": [
+                    {"id": "a1", "name": "plan.pdf", "content_type": "reference"},
+                    {"id": "a2", "name": "card", "skip_reason": "adaptive card"},
+                ],
+            }
+        )
+    )
+    assert "plan.pdf" in listed and "not downloadable: adaptive card" in listed
+    assert "(none)" in "\n".join(
+        format_channel_attachments_human({"message_id": "m1", "attachments": []})
+    )
+    saved = "\n".join(
+        format_channel_attachments_download_human(
+            {
+                "message_id": "m1",
+                "saved": [{"name": "plan.pdf", "saved_path": "/tmp/plan.pdf"}],
+                "skipped": [{"name": "card", "reason": "adaptive card"}],
+            }
+        )
+    )
+    assert "Saved 1 file(s)" in saved and "skipped 'card'" in saved
+
+
+def test_a_bare_channel_attachments_command_is_a_usage_error() -> None:
+    from click.testing import CliRunner
+
+    from blumkin.cli import main
+
+    result = CliRunner().invoke(main, ["channel", "attachments"])
+    assert result.exit_code == 2
+    assert "--team, --channel and --message-id are required" in result.output

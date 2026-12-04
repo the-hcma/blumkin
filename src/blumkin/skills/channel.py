@@ -305,8 +305,8 @@ async def _attachment_target(
     except ODataError as err:
         if getattr(err, "response_status_code", None) == 404:
             raise LookupError(
-                f"no message {mid!r} in channel {resolved_channel['name']!r}; pass an id from "
-                "`channel last --json` or `channel thread --json`"
+                f"no message {mid!r} in channel {resolved_channel['name']!r}; pass the id of "
+                "a post from `channel last --json`"
             ) from err
         raise _translate(err, what=f"message {mid!r}", channel=resolved_channel) from err
     return resolved_team, resolved_channel, message, mid
