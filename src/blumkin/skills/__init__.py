@@ -2142,8 +2142,9 @@ SKILLS: list[SkillSpec] = [
                 "required": False,
                 "type": "flag",
                 "note": (
-                    "start a deliberate new conversation: skips the check that refuses a draft "
-                    "that looks like a reply (use mail.reply / mail.forward to answer a message)"
+                    "allow a subject change that breaks a reply/forward draft's thread, or a "
+                    "reply marker (RE:/FW:) on a draft that is not a reply: you mean to "
+                    "start a new conversation"
                 ),
             },
             {
