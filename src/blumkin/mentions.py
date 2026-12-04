@@ -28,20 +28,43 @@ from blumkin.config import BlumkinConfig
 from blumkin.skills.people import people_resolve
 
 MASS_NAMES = ("channel", "team")
-MENTION_RE = re.compile(r"@\[([^\[\]\r\n]{1,100})\]")
+# "@[" right after a word character or a dot is code or text such as `items@[0]`, not a mention.
+MENTION_RE = re.compile(r"(?<![\w.])@\[([^\[\]\r\n]{1,100})\]")
+# Fenced blocks and inline code spans show text literally, so a mention there is an example.
+_CODE_RE = re.compile(
+    r"(?P<fence>```|~~~).*?(?:(?P=fence)|\Z)"  # fenced block, also when never closed
+    r"|(?P<ticks>`+)(?!`).+?(?<!`)(?P=ticks)(?!`)"  # inline span of any tick count, may wrap
+    r"|(?:^(?: {4}|\t).*(?:\n|\Z))+",  # indented code block
+    re.DOTALL | re.MULTILINE,
+)
 # A capitalised word after a bare "@" that is not part of an address or a bracketed mention:
 # almost certainly someone who meant to mention a person and will notify nobody.
 _BARE_AT_RE = re.compile(r"(?<![\w.@\[])@(?!\[)([A-Z][\w'-]+)")
 
 
+def _in_code(text: str) -> list[tuple[int, int]]:
+    return [match.span() for match in _CODE_RE.finditer(text)]
+
+
+def _mention_matches(text: str) -> list[re.Match[str]]:
+    """The ``@[...]`` matches that are not inside a code span or fenced block."""
+    code = _in_code(text)
+    return [
+        m
+        for m in MENTION_RE.finditer(text)
+        if not any(start <= m.start() < end for start, end in code)
+    ]
+
+
 def mention_names(text: str) -> list[str]:
     """The names inside ``@[...]`` in order of appearance, repeats included."""
-    return [m.group(1).strip() for m in MENTION_RE.finditer(text)]
+    return [m.group(1).strip() for m in _mention_matches(text)]
 
 
 def bare_at_warnings(text: str) -> list[str]:
     """Warn about ``@Name`` typed without brackets, which notifies nobody."""
-    stripped = MENTION_RE.sub("", text)
+    stripped = _CODE_RE.sub("", text)
+    stripped = MENTION_RE.sub("", stripped)
     found = []
     for match in _BARE_AT_RE.finditer(stripped):
         if match.group(1).casefold() in MASS_NAMES:
@@ -141,8 +164,14 @@ async def _user_mention(name: str, config: BlumkinConfig) -> dict[str, Any]:
 def tokenize(text: str) -> tuple[str, str]:
     """Replace each ``@[name]`` with a unique alphanumeric token; returns ``(text, prefix)``."""
     prefix = f"mntn{secrets.token_hex(6)}x"
-    counter = iter(range(10_000))
-    return MENTION_RE.sub(lambda _m: f"{prefix}{next(counter)}x", text), prefix
+    out: list[str] = []
+    last = 0
+    for index, match in enumerate(_mention_matches(text)):
+        out.append(text[last : match.start()])
+        out.append(f"{prefix}{index}x")
+        last = match.end()
+    out.append(text[last:])
+    return "".join(out), prefix
 
 
 def finish(

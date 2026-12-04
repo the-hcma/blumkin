@@ -407,3 +407,88 @@ def test_verify_tags_refuses_a_tag_the_sanitizer_removed() -> None:
 
     with pytest.raises(ValueError, match="did not survive sanitizing"):
         verify_tags("<p>hi</p>", [{"id": 0, "display_name": "Sam"}])
+
+
+def test_a_bracket_after_a_word_is_not_a_mention() -> None:
+    assert mention_names("use items@[0] here") == []
+    assert mention_names("see x.@[y] and (@[Sam])") == ["Sam"]
+
+
+def test_mentions_in_code_are_literal_examples() -> None:
+    text = "write `@[team]` or\n```\n@[channel]\n```\nthen @[Sam Rivera]"
+    assert mention_names(text) == ["Sam Rivera"]
+    from blumkin.mentions import tokenize
+
+    tokenized, prefix = tokenize(text)
+    assert "`@[team]`" in tokenized and "@[channel]" in tokenized
+    assert f"{prefix}0x" in tokenized and "@[Sam Rivera]" not in tokenized
+
+
+def test_a_code_example_of_a_mass_mention_is_not_refused(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _channel_client(monkeypatch)
+    payload = _draft(cfg, "type `@[team]` to notify the team")
+    assert payload["draft"]["mentions"] == []
+
+
+def test_a_mention_of_someone_outside_the_chat_warns_without_refusing(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _chat_client(monkeypatch)
+    _people(monkeypatch)
+    monkeypatch.setattr(
+        "blumkin.skills.chat._resolve_chat_target",
+        AsyncMock(
+            return_value=(
+                {"chat_type": "oneOnOne", "id": "ch1", "members": ["Alex Doe", "Me"]},
+                "ch1",
+                False,
+                0,
+            )
+        ),
+    )
+    payload = asyncio.run(chat_draft(text="Hi @[Sam Rivera]", with_name="Alex", config=cfg))
+    assert any("does not appear among this chat's members" in w for w in payload["warnings"])
+    assert payload["draft"]["mentions"][0]["display_name"] == "Sam Rivera"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "~~~\n@[Sam]\n",
+        "```\n@[Sam]",
+        "``use @[Sam] here``",
+        "`wrapped\n@[Sam] code`",
+        "intro\n\n    @[Sam] indented\n",
+    ],
+)
+def test_code_in_any_markdown_form_is_not_a_mention(text: str) -> None:
+    assert mention_names(text) == []
+
+
+def test_a_mention_of_a_member_is_accepted_and_unknown_membership_warns(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _chat_client(monkeypatch)
+    _people(monkeypatch)
+    monkeypatch.setattr(
+        "blumkin.skills.chat._resolve_chat_target",
+        AsyncMock(
+            return_value=(
+                {"chat_type": "group", "id": "ch1", "members": ["Sam Rivera", "Me"]},
+                "ch1",
+                False,
+                0,
+            )
+        ),
+    )
+    ok = asyncio.run(chat_draft(text="Hi @[Sam Rivera]", with_name="Sam", config=cfg))
+    assert ok["draft"]["mentions"][0]["display_name"] == "Sam Rivera"
+    assert not any("members are not known" in w for w in ok["warnings"])
+    monkeypatch.setattr(
+        "blumkin.skills.chat._resolve_chat_target",
+        AsyncMock(return_value=({"chat_type": None, "id": "ch1", "members": []}, "ch1", False, 0)),
+    )
+    unknown = asyncio.run(chat_draft(text="Hi @[Sam Rivera]", chat_id="ch1", config=cfg))
+    assert any("members are not known" in w for w in unknown["warnings"])

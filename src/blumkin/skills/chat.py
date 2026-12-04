@@ -369,6 +369,7 @@ async def chat_draft(
         chat = {"chat_type": "oneOnOne", "id": None, "members": [person["display_name"]]}
         target_id, partial, skipped = None, False, 0
         new_chat = person
+    warnings = [*warnings, *_membership_problems(chat, mentions)]
     draft_id = f"chat-send-{uuid.uuid4().hex}"
     content: dict[str, Any] = {
         "body_type": kind,
@@ -399,6 +400,36 @@ async def chat_draft(
         "skipped": skipped,
         "warnings": warnings,
     }
+
+
+def _membership_problems(chat: dict[str, Any], mentions: list[dict[str, Any]]) -> list[str]:
+    """Warn when a mentioned person may not be in the chat (a mention notifies only a member).
+
+    Only a warning: blumkin knows chat members by display name alone, which can differ from the
+    directory name (guests, "Last, First") and omits the sender on a new chat, so a refusal
+    could be wrong. The draft says who may not be reached and the user decides.
+    """
+    if not mentions:
+        return []
+    members = {str(name).casefold() for name in chat.get("members") or []}
+    if not members:
+        return [
+            "chat members are not known for this target, so blumkin cannot confirm the "
+            "mentioned people are in it; a mention notifies only a member"
+        ]
+    outside = sorted(
+        {
+            str(m["display_name"])
+            for m in mentions
+            if str(m["display_name"]).casefold() not in members
+        }
+    )
+    if outside:
+        return [
+            f"{', '.join(outside)} does not appear among this chat's members, so the mention "
+            "may notify nobody; check the chat before sending"
+        ]
+    return []
 
 
 async def chat_edit(

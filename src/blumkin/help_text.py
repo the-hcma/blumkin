@@ -2173,7 +2173,7 @@ Examples:
     --text $'## Plan\\n\\n- step one\\n- step two'
 \b
   # Mention someone so Teams notifies them (plain @Name notifies nobody)
-  blumkin chat draft --with "Sam Rivera" --text "Adding @[Alex Chen] to this" --json
+  blumkin chat draft --with "Sam Rivera" --text "Thanks @[Sam Rivera], on it" --json
 
 Composes the message only; send it with `chat send --draft-id ... --yes`. No
 one is notified by this step. Needs `wo1162425_scopes = true`. If `--with` is
@@ -2245,7 +2245,8 @@ mention someone (plain `@Name` notifies nobody); the draft lists who will be not
 shows the audience (team, channel, channel type, and who will read it) so you see the reach
 before `channel send --yes`. A reply
 needs the id of the post that starts the thread (`channel last --json`); Teams cannot reply to
-a reply. Needs `channel_write_scopes = true`.
+a reply. Needs `channel_write_scopes = true`; person mentions also need
+`wo1162425_scopes = true`. Text in backticks or a code block is never read as a mention.
 """
 
 CHANNEL_SEND_EPILOG = """

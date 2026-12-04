@@ -78,6 +78,7 @@ async def people_resolve(
         select=[
             "companyName",
             "displayName",
+            "id",
             "jobTitle",
             "scoredEmailAddresses",
             "userPrincipalName",
