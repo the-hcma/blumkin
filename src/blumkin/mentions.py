@@ -111,7 +111,7 @@ async def _user_mention(name: str, config: BlumkinConfig) -> dict[str, Any]:
             "mentioning someone looks them up in the directory, which needs People.Read.",
             hint=(
                 "Set wo1162425_scopes = true in config.toml, delete the token cache and auth "
-                "record, then run `blumkin auth login`. Nothing was sent to Graph."
+                "record, then run `blumkin auth login`. No message was drafted or posted."
             ),
         )
     is_email = "@" in name
@@ -157,7 +157,15 @@ def finish(
         info = resolved[name]
         entities.append({"id": index, "text": info["display_name"], **info})
         tag = f'<at id="{index}">{html.escape(info["display_name"], quote=False)}</at>'
-        content = content.replace(f"{prefix}{index}x", tag, 1)
+        token = f"{prefix}{index}x"
+        if content.count(token) != 1:
+            raise ValueError(
+                f"@[{name}] did not survive formatting (it must sit in plain body text, "
+                "not in a link, script or style). No draft was saved."
+            )
+        content = content.replace(token, tag, 1)
+        if f'href="{tag}' in content or f'="{tag}' in content:
+            raise ValueError(f"@[{name}] cannot be placed inside an attribute. No draft was saved.")
     return content, entities
 
 

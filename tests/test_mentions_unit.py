@@ -375,3 +375,11 @@ def test_editing_a_message_refuses_the_mention_syntax(cfg: BlumkinConfig) -> Non
         asyncio.run(
             chat_edit_draft(chat_id="c", message_id="m", text="hi @[Sam Rivera]", config=cfg)
         )
+
+
+def test_finish_refuses_a_token_the_formatter_dropped() -> None:
+    from blumkin.mentions import finish
+
+    resolved = {"Sam": {"display_name": "Sam", "kind": "user", "user_id": "u1"}}
+    with pytest.raises(ValueError, match="did not survive formatting"):
+        finish("<p>hello</p>", "zz", ["Sam"], resolved)
