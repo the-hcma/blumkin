@@ -8570,7 +8570,9 @@ def channel() -> None:
 
     Reading (`list`, `last`) needs `channel_scopes = true` (ChannelMessage.Read.All needs
     tenant admin consent). Posting (`draft`, then `send --yes`) needs
-    `channel_write_scopes = true`. With a toggle off, the commands refuse before any Graph call.
+    `channel_write_scopes = true`. Editing and deleting your own posts (`edit-draft`, `edit`,
+    `delete`) needs `channel_edit_scopes = true` (ChannelMessage.ReadWrite, which needs tenant
+    admin consent). With a toggle off, the commands refuse before any Graph call.
     """
 
 

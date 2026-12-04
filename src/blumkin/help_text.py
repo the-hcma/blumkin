@@ -2225,9 +2225,11 @@ Common workflows:
 
 Reading needs `channel_scopes = true` in config.toml (Team.ReadBasic.All, Channel.ReadBasic.All
 and ChannelMessage.Read.All; the last needs tenant admin consent). Posting needs
-`channel_write_scopes = true` (ChannelMessage.Send, which also turns the read scopes on). After
-changing either, delete the token cache and auth record and run `blumkin auth login`. With a
-toggle off the commands refuse and make no Graph call. Microsoft Teams only.
+`channel_write_scopes = true` (ChannelMessage.Send, which also turns the read scopes on). Editing
+and deleting your own posts (`edit-draft`, `edit`, `delete`) needs `channel_edit_scopes = true`
+(ChannelMessage.ReadWrite, which needs tenant admin consent; `channel_write_scopes` alone is not
+enough). After changing any of them, delete the token cache and auth record and run `blumkin auth
+login`. With a toggle off the commands refuse and make no Graph call. Microsoft Teams only.
 """
 
 CHANNEL_DRAFT_EPILOG = """
