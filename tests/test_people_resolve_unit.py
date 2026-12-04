@@ -500,3 +500,23 @@ def test_cli_people_resolve_missing_exits_not_found(monkeypatch) -> None:
     result = CliRunner().invoke(main, ["people", "resolve", "--name", "Nobody", "--json"])
     assert result.exit_code == EXIT_NOT_FOUND
     assert '"error": "not_found"' in result.stderr
+
+
+def test_people_resolve_selects_the_directory_id_and_returns_it(monkeypatch) -> None:
+    person = SimpleNamespace(
+        company_name=None,
+        display_name="Ada Example",
+        id="uid-ada",
+        job_title=None,
+        scored_email_addresses=[SimpleNamespace(address="ada@example.com", relevance_score=5.0)],
+        user_principal_name="ada@example.com",
+    )
+    client = MagicMock()
+    client.me.people.get = AsyncMock(return_value=SimpleNamespace(value=[person]))
+    monkeypatch.setattr("blumkin.skills.people.create_graph_client", lambda _cfg: client)
+    monkeypatch.setattr("blumkin.skills.people.load_config", lambda: SimpleNamespace(client_id="x"))
+    payload = asyncio.run(people_resolve(name="Ada Example"))
+    await_args = client.me.people.get.await_args
+    assert await_args is not None
+    assert "id" in await_args.args[0].query_parameters.select
+    assert payload["person"]["id"] == "uid-ada"

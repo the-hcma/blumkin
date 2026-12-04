@@ -78,6 +78,7 @@ async def people_resolve(
         select=[
             "companyName",
             "displayName",
+            "id",
             "jobTitle",
             "scoredEmailAddresses",
             "userPrincipalName",
@@ -166,6 +167,7 @@ def _person_to_dict(person: Any) -> dict[str, Any]:
         "display_name": getattr(person, "display_name", None),
         "email": best,
         "emails": emails,
+        "id": getattr(person, "id", None),
         "job_title": getattr(person, "job_title", None),
         "user_principal_name": getattr(person, "user_principal_name", None),
     }

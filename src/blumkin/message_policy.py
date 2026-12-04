@@ -394,7 +394,7 @@ CHAT_BODY_TYPES = ("text", "markdown", "html")
 
 _CHAT_ALLOWED_TAGS = frozenset(
     {
-        "a", "b", "blockquote", "br", "code", "em", "h1", "h2", "h3", "h4", "h5", "h6", "i",
+        "a", "at", "b", "blockquote", "br", "code", "em", "h1", "h2", "h3", "h4", "h5", "h6", "i",
         "li", "ol", "p", "pre", "s", "strong", "table", "tbody", "td", "th", "thead", "tr",
         "u", "ul",
     }
@@ -410,8 +410,9 @@ _CHAT_INDENTED_RE = re.compile(r"^(?: {4}|\t)\s*\S")
 class _ChatHtmlSanitizer(HTMLParser):
     """Keep the Teams-supported subset of HTML: drop every other tag, keep its text."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, allow_mentions: bool = False) -> None:
         super().__init__(convert_charrefs=True)
+        self._allow_mentions = allow_mentions
         self.out: list[str] = []
         self._open: list[str] = []
         self._skip_depth = 0
@@ -425,12 +426,17 @@ class _ChatHtmlSanitizer(HTMLParser):
         if tag in _CHAT_DROP_WITH_CONTENT:
             self._skip_depth, self._skip_tag = 1, tag
             return
-        if tag not in _CHAT_ALLOWED_TAGS:
+        if tag not in _CHAT_ALLOWED_TAGS or (tag == "at" and not self._allow_mentions):
             return
         if tag in _CHAT_VOID_TAGS:
             self.out.append(f"<{tag}>")
             return
         extra = ""
+        if tag == "at":
+            ident = next((v for k, v in attrs if k == "id" and v), None)
+            if ident is None or not ident.strip().isdigit():
+                return  # an at tag without a numeric id cannot match a mention entity
+            extra = f' id="{ident.strip()}"'
         if tag == "a":
             href = next((v for k, v in attrs if k == "href" and v), None)
             if href and _CHAT_SAFE_HREF_RE.match(href.strip()):
@@ -465,15 +471,17 @@ class _ChatHtmlSanitizer(HTMLParser):
         return "".join(self.out).strip()
 
 
-def sanitize_chat_html(markup: str) -> str:
+def sanitize_chat_html(markup: str, *, allow_mentions: bool = False) -> str:
     """Reduce an HTML chat body to the subset Teams renders.
 
     Allowed: paragraphs, headings, lists, bold, italic, underline, strike, links
     (``http(s)`` and ``mailto`` only), ``pre``, ``code``, ``blockquote`` and ``br``. Any other
     tag is dropped but its text kept; ``script`` and ``style`` lose their content too; every
-    attribute except a safe ``href`` is removed.
+    attribute except a safe ``href`` is removed. ``<at id="N">`` mention tags are kept only with
+    ``allow_mentions``, which blumkin sets for a body it built itself next to a ``mentions``
+    entity; a hand-typed ``<at>`` in authored HTML is dropped like any other unknown tag.
     """
-    parser = _ChatHtmlSanitizer()
+    parser = _ChatHtmlSanitizer(allow_mentions=allow_mentions)
     parser.feed(markup)
     parser.close()
     return parser.result()

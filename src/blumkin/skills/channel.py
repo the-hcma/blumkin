@@ -26,12 +26,21 @@ from msgraph.generated.teams.item.channels.item.messages.messages_request_builde
 from blumkin.compose_state import claim_draft, composed_content, record_composed, release_claim
 from blumkin.config import BlumkinConfig, load_config
 from blumkin.graph import create_graph_client, request_config
+from blumkin.mentions import (
+    bare_at_warnings,
+    graph_mentions,
+    is_markdown,
+    mention_names,
+    notified,
+)
 from blumkin.message_policy import sanitize_chat_html, validate_outbound_text
 from blumkin.output import sanitize_terminal
 from blumkin.skills.chat import (
     _compose_chat_body,
+    _compose_with_mentions,
     _is_ordinary_message,
     _message_to_dict,
+    mention_lines,
 )
 from blumkin.skills.errors import (
     ChannelAccessError,
@@ -179,6 +188,7 @@ async def channel_draft(
     text: str,
     reply_to: str | None = None,
     body_type: str | None = None,
+    allow_mass_mention: bool = False,
     config: BlumkinConfig | None = None,
 ) -> dict[str, Any]:
     """Compose a channel post, or a reply in a thread, locally. Nothing is sent (issue #856).
@@ -191,10 +201,25 @@ async def channel_draft(
     cannot reply to a reply.
     """
     cfg = config or load_config()
-    body_text, kind = _compose_chat_body(text, body_type, config=cfg)
+    md = is_markdown(body_type)
+    has_mentions = bool(mention_names(text, md))
+    mentions: list[dict[str, Any]] = []
+    warnings = bare_at_warnings(text, md)
+    if not has_mentions:  # a plain body is validated before any Graph call
+        body_text, kind = _compose_chat_body(text, body_type, config=cfg)
     client = create_graph_client(cfg)
     resolved_team = await _resolve_team(client, team)
     resolved_channel = await _resolve_channel(client, resolved_team, channel, strict=True)
+    if has_mentions:
+        # Mentions are resolved against this team and channel (`@[channel]` and `@[team]` need
+        # them), so the body is composed once both are known; nothing is stored before then.
+        body_text, kind, mentions, warnings = await _compose_with_mentions(
+            text,
+            body_type,
+            config=cfg,
+            mass_targets={"channel": resolved_channel, "team": resolved_team},
+            allow_mass=allow_mass_mention,
+        )
     root_id = (reply_to or "").strip() or None
     if reply_to is not None and root_id is None:
         raise ValueError("--reply-to must be a message id")
@@ -208,6 +233,7 @@ async def channel_draft(
             "body_type": kind,
             "channel": resolved_channel,
             "kind": "channel-send",
+            "mentions": mentions,
             "reply_to": root_id,
             "team": resolved_team,
             "text": body_text,
@@ -226,10 +252,13 @@ async def channel_draft(
         "draft": {
             "body_type": kind,
             "id": draft_id,
+            "mentions": mentions,
             "reply_to": root_id,
             "text": body_text,
         },
+        "notifies": notified(mentions),
         "team": resolved_team,
+        "warnings": warnings,
     }
 
 
@@ -263,12 +292,15 @@ async def channel_send(
     target = (
         builder.messages.by_chat_message_id(str(reply_to)).replies if reply_to else builder.messages
     )
+    message = ChatMessage(body=body)
+    if draft.get("mentions"):
+        message.mentions = graph_mentions(draft["mentions"])
     try:
         # Bound the whole call (the Graph client's own timeouts are per phase and its retry
         # middleware can wait on Retry-After) well inside the claim, so the claim cannot lapse
         # while this post is still in flight; an overrun is an unknown outcome (claim kept).
         created = await asyncio.wait_for(
-            target.post(ChatMessage(body=body), request_configuration=_single_attempt()),
+            target.post(message, request_configuration=_single_attempt()),
             timeout=_POST_BUDGET_SECONDS,
         )
     except ODataError as err:
@@ -314,7 +346,7 @@ def _draft_body(cfg: BlumkinConfig, draft: dict[str, Any]) -> ItemBody:
     kind = str(draft.get("body_type") or "text")
     content = str(draft["text"])
     if kind != "text":
-        content = sanitize_chat_html(content)
+        content = sanitize_chat_html(content, allow_mentions=bool(draft.get("mentions")))
     validate_outbound_text(content, config=cfg, field_name="chat text")
     return ItemBody(
         content=content, content_type=BodyType.Html if kind != "text" else BodyType.Text
@@ -579,6 +611,7 @@ def format_channel_draft_human(payload: dict[str, Any]) -> list[str]:
         lines.insert(2, f"  in the thread of message {draft.get('reply_to')}")
     if draft.get("body_type", "text") != "text":
         lines.append(f"  body type: {draft.get('body_type')} (sent as HTML)")
+    lines.extend(mention_lines(payload.get("notifies"), payload.get("warnings")))
     return lines
 
 

@@ -730,6 +730,15 @@ SKILLS: list[SkillSpec] = [
         scopes=["Channel.ReadBasic.All", "ChannelMessage.Read.All", "Team.ReadBasic.All"],
         args=[
             {
+                "name": "--allow-mass-mention",
+                "required": False,
+                "type": "flag",
+                "note": (
+                    "let @[channel] / @[team] notify every member; refused by default "
+                    "(profile rule forbid_mass_mentions)"
+                ),
+            },
+            {
                 "name": "--body-type",
                 "required": False,
                 "type": "enum",
