@@ -1544,8 +1544,8 @@ async def thread_candidates(*, query: str, config: BlumkinConfig) -> list[dict[s
     """Messages that could be the one a fresh draft is answering (issue #866).
 
     Read-only and bounded to ``LOOKUP_TOP``. Every sender and recipient (To and Cc) of a
-    message counts as a participant; drafts and messages in Drafts, Deleted Items and Junk Email
-    are skipped (by folder id, so a localized mailbox works).
+    message other than the author counts as a participant; drafts and messages in Drafts,
+    Deleted Items and Junk Email are skipped (by folder id, so a localized mailbox works).
     """
     client = create_graph_client(config)
     params = MessagesRequestBuilder.MessagesRequestBuilderGetQueryParameters(
@@ -1564,6 +1564,14 @@ async def thread_candidates(*, query: str, config: BlumkinConfig) -> list[dict[s
     page = await client.me.messages.get(request_config(params))
     found = [] if page is None else (page.value or [])
     skip_ids = await _thread_check_skip_ids(client) if found else set()
+    # The author is on every message they sent or received, so counting their own address would
+    # make a draft that copies them match any mail with the same subject.
+    me = await client.me.get() if found else None
+    own = {
+        str(address).lower()
+        for address in (getattr(me, "mail", None), getattr(me, "user_principal_name", None))
+        if address
+    }
     candidates: list[dict[str, Any]] = []
     for msg in found:
         if getattr(msg, "is_draft", False):
@@ -1580,7 +1588,11 @@ async def thread_candidates(*, query: str, config: BlumkinConfig) -> list[dict[s
             {
                 "id": msg.id,
                 "subject": msg.subject,
-                "participants": [str(address) for address in people if address],
+                "participants": [
+                    str(address)
+                    for address in people
+                    if address and str(address).lower() not in own
+                ],
             }
         )
     return candidates

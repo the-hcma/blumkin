@@ -349,6 +349,9 @@ def test_microsoft_candidates_skip_drafts_and_deleted_items_and_list_every_parti
     )
     client = MagicMock()
     client.me.messages.get = AsyncMock(return_value=page)
+    client.me.get = AsyncMock(
+        return_value=SimpleNamespace(mail="Me@X.com", user_principal_name="me@x.onmicrosoft.com")
+    )
     monkeypatch.setattr("blumkin.skills.mail.create_graph_client", lambda _cfg: client)
     ids = {"deleteditems": "gone", "drafts": "drafts", "junkemail": "junk"}
     client.me.mail_folders.by_mail_folder_id.side_effect = lambda name: SimpleNamespace(
@@ -359,7 +362,7 @@ def test_microsoft_candidates_skip_drafts_and_deleted_items_and_list_every_parti
         {
             "id": "1",
             "subject": "Plan",
-            "participants": ["a@b.com", "me@x.com", "b@b.com", "c@b.com"],
+            "participants": ["a@b.com", "b@b.com", "c@b.com"],
         }
     ]
     call = client.me.messages.get.await_args
@@ -394,3 +397,26 @@ def test_a_failed_folder_lookup_reaches_the_fail_open_handler(
     client.me.messages.by_message_id = _client_for_draft.me.messages.by_message_id
     payload = asyncio.run(mail_draft(to="a@b.com", subject="Plan", body="x", config=_cfg()))
     assert "mailbox lookup failed" in payload["draft"]["thread_check"]
+
+
+def test_copying_yourself_never_matches_unrelated_mail(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Microsoft candidates drop the author, so a self-Cc cannot match any same-subject mail."""
+    page = SimpleNamespace(
+        value=[_graph_message("1", "Plan", "inbox", sender="news@list.com", to=["me@x.com"])]
+    )
+    client = MagicMock()
+    client.me.messages.get = AsyncMock(return_value=page)
+    client.me.get = AsyncMock(
+        return_value=SimpleNamespace(mail="me@x.com", user_principal_name=None)
+    )
+    client.me.mail_folders.by_mail_folder_id.side_effect = lambda _name: SimpleNamespace(
+        get=AsyncMock(return_value=SimpleNamespace(id="other"))
+    )
+    monkeypatch.setattr("blumkin.skills.mail.create_graph_client", lambda _cfg: client)
+    candidates = asyncio.run(microsoft_thread_candidates(query="plan", config=_cfg()))
+    match, _note = asyncio.run(
+        find_replied_to(
+            "Plan", ["me@x.com", "other@y.com"], search=AsyncMock(return_value=candidates)
+        )
+    )
+    assert match is None

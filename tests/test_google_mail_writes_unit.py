@@ -1480,6 +1480,9 @@ def _thread_service(messages: dict[str, dict[str, Any]]) -> MagicMock:
         return call
 
     users.get.side_effect = get
+    service.users.return_value.getProfile.return_value.execute.return_value = {
+        "emailAddress": "Me@Example.com"
+    }
     return service
 
 
@@ -1527,7 +1530,7 @@ def test_google_candidates_list_every_participant_and_skip_drafts_trash_and_spam
         {
             "id": "1",
             "subject": "Plan",
-            "participants": ["ada@example.com", "me@example.com", "b@example.com", "c@example.com"],
+            "participants": ["ada@example.com", "b@example.com", "c@example.com"],
         }
     ]
     listed = service.users.return_value.messages.return_value.list.call_args.kwargs

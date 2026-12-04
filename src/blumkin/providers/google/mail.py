@@ -442,14 +442,19 @@ async def thread_candidates(*, query: str, config: BlumkinConfig) -> list[dict[s
     """Messages that could be the one a fresh draft is answering (issue #866).
 
     Read-only and bounded to ``LOOKUP_TOP``. Every sender and recipient (To and Cc) of a
-    message counts as a participant; drafts, trash and spam are skipped.
+    message other than the author counts as a participant; drafts, trash and spam are skipped.
     """
     service = _gmail_service(config)
     listing = execute(
         service.users().messages().list(userId="me", maxResults=LOOKUP_TOP, q=f"subject:({query})")
     )
+    refs = listing.get("messages") or []
+    # The author is on every message they sent or received, so counting their own address would
+    # make a draft that copies them match any mail with the same subject.
+    profile = execute(service.users().getProfile(userId="me")) if refs else {}
+    own = str(profile.get("emailAddress") or "").lower()
     candidates: list[dict[str, Any]] = []
-    for ref in listing.get("messages") or []:
+    for ref in refs:
         mid = ref.get("id")
         if not mid:
             continue
@@ -471,7 +476,9 @@ async def thread_candidates(*, query: str, config: BlumkinConfig) -> list[dict[s
             {
                 "id": msg.get("id"),
                 "subject": _decode_header_value(headers.get("subject")),
-                "participants": [address for address in people if address],
+                "participants": [
+                    address for address in people if address and address.lower() != own
+                ],
             }
         )
     return candidates
