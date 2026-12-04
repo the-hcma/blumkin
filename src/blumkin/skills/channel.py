@@ -534,7 +534,8 @@ def _message_builder(
     """The Graph builder for a post, or for a reply when ``reply_to`` names its thread's post."""
     posts = client.teams.by_team_id(team["id"]).channels.by_channel_id(channel["id"]).messages
     if reply_to:
-        return posts.by_chat_message_id(reply_to).replies.by_chat_message_id(message_id)
+        # the generated SDK names the reply lookup `by_chat_message_id1`
+        return posts.by_chat_message_id(reply_to).replies.by_chat_message_id1(message_id)
     return posts.by_chat_message_id(message_id)
 
 
@@ -544,6 +545,9 @@ async def _own_message(
     channel: dict[str, Any],
     message_id: str,
     reply_to: str | None,
+    *,
+    verb: str = "edit",
+    for_edit: bool = False,
 ) -> Any:
     """Read one post or reply and refuse unless the signed-in user wrote it (and it is live).
 
@@ -560,7 +564,9 @@ async def _own_message(
                 f"{channel['name']!r}; pass the id from `channel last --json` "
                 "(for a reply, also --reply-to with the id of the post that starts the thread)"
             ) from err
-        raise _translate(err, what=f"message {message_id!r}", channel=channel, write=True) from err
+        raise _translate(
+            err, what=f"message {message_id!r}", channel=channel, write=True, verb=verb
+        ) from err
     if message is None or not message.id:
         raise LookupError(f"no message {message_id!r} in channel {channel['name']!r}")
     if me is None or not me.id:
@@ -573,6 +579,12 @@ async def _own_message(
         )
     if getattr(message, "deleted_date_time", None):
         raise ValueError(f"message {message_id!r} is already deleted")
+    if for_edit and getattr(message, "mentions", None):
+        raise ValueError(
+            f"message {message_id!r} mentions someone, and an edit replaces the whole body, so "
+            "the mention would turn into plain text and notify nobody. Delete it and post a "
+            "new message instead. Nothing was changed."
+        )
     return message
 
 
@@ -598,16 +610,17 @@ async def channel_edit_draft(
     cfg = config or load_config()
     if mention_names(text, is_markdown(body_type)):
         raise ValueError(
-            "@[name] mentions are not supported when editing a post yet. An edit replaces the "
-            "whole body, so any mention already in the post would become plain text; post a "
-            "new message to mention someone"
+            "@[name] mentions are not supported when editing a post yet; post a new message "
+            "to mention someone"
         )
     body_text, kind = _compose_chat_body(text, body_type, config=cfg)
     parent = (reply_to or "").strip() or None
     client = create_graph_client(cfg)
     resolved_team = await _resolve_team(client, team)
     resolved_channel = await _resolve_channel(client, resolved_team, channel, strict=True)
-    current = await _own_message(client, resolved_team, resolved_channel, mid, parent)
+    current = await _own_message(
+        client, resolved_team, resolved_channel, mid, parent, for_edit=True
+    )
     draft_id = f"channel-edit-{uuid.uuid4().hex}"
     record_composed(
         cfg,
@@ -659,21 +672,34 @@ async def channel_edit(
     mid, parent = str(draft["message_id"]), draft.get("reply_to")
     client = create_graph_client(cfg)
     try:
-        await _own_message(client, team, channel, mid, parent)
+        await _own_message(client, team, channel, mid, parent, for_edit=True)
         target = _message_builder(client, team, channel, mid, parent)
         await asyncio.wait_for(
             target.patch(ChatMessage(body=body), request_configuration=_single_attempt()),
             timeout=_POST_BUDGET_SECONDS,
         )
-        updated = await target.get()
     except ODataError as err:
         release_claim(cfg, draft_id)
-        raise _translate(err, what=f"editing message {mid!r}", channel=channel, write=True) from err
+        raise _translate(
+            err, what=f"editing message {mid!r}", channel=channel, write=True, verb="edit"
+        ) from err
     except BaseException:
         release_claim(cfg, draft_id)
         raise
+    # The edit has happened; the claim stays so the draft cannot be applied again over a later
+    # edit. Reading the result back is only for the report, so its failure is not an edit failure.
+    try:
+        updated = await target.get()
+    except Exception:
+        updated = None
     if updated is None:
-        raise RuntimeError("channel message edit returned no message")
+        return {
+            "channel": channel,
+            "edited": mid,
+            "message": None,
+            "reply_to": parent,
+            "team": team,
+        }
     return {
         "channel": channel,
         "message": _message_to_dict(updated),
@@ -708,7 +734,9 @@ async def channel_delete(
     client = create_graph_client(cfg)
     resolved_team = await _resolve_team(client, team)
     resolved_channel = await _resolve_channel(client, resolved_team, channel, strict=True)
-    current = await _own_message(client, resolved_team, resolved_channel, mid, parent)
+    current = await _own_message(
+        client, resolved_team, resolved_channel, mid, parent, verb="delete"
+    )
     actual = str(_message_to_dict(current)["body_text"]).strip()
     if actual != want:
         raise ValueError(
@@ -721,7 +749,11 @@ async def channel_delete(
         ).soft_delete.post()
     except ODataError as err:
         raise _translate(
-            err, what=f"deleting message {mid!r}", channel=resolved_channel, write=True
+            err,
+            what=f"deleting message {mid!r}",
+            channel=resolved_channel,
+            write=True,
+            verb="delete",
         ) from err
     return {"channel": resolved_channel, "deleted": mid, "reply_to": parent, "team": resolved_team}
 
@@ -970,6 +1002,7 @@ def _translate(
     what: str,
     channel: dict[str, Any] | None = None,
     write: bool = False,
+    verb: str = "post",
 ) -> Exception:
     """Turn a Graph refusal into one that says what to do, never a bare 403.
 
@@ -983,13 +1016,13 @@ def _translate(
     if status == 403 and "scope" in message.lower():
         return ScopeAddonDisabledError(
             f"Graph refused {what}: the sign-in does not hold the channel "
-            f"{'post' if write else ''} scopes ({message}).".replace("  ", " "),
+            f"{verb if write else ''} scopes ({message}).".replace("  ", " "),
             hint=_CHANNEL_WRITE_SCOPES_HINT if write else _CHANNEL_SCOPES_HINT,
         )
     if status in (403, 404) and channel is not None and channel.get("type") == "private":
         return ChannelAccessError(
             f"you are not a member of the private channel {channel['name']!r}, so Teams does "
-            f"not let you {'post to' if write else 'read'} it"
+            f"not let you {(verb + (' to' if verb == 'post' else '')) if write else 'read'} it"
         )
     if status == 403:
         return ChannelAccessError(
@@ -1143,7 +1176,7 @@ def format_channel_edit_draft_human(payload: dict[str, Any]) -> list[str]:
 
 def format_channel_edit_human(payload: dict[str, Any]) -> list[str]:
     message = payload.get("message") or {}
-    return [f"Channel post edited: {message.get('id')!r}"]
+    return [f"Channel post edited: {(message.get('id') or payload.get('edited'))!r}"]
 
 
 def format_channel_delete_human(payload: dict[str, Any]) -> list[str]:

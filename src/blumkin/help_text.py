@@ -2271,9 +2271,9 @@ Example:
 Composes a replacement body for one of your own posts and shows the current and the new text.
 Nothing changes until `channel edit --draft-id ... --yes`. For one of your replies also pass
 `--reply-to` with the id of the post that starts the thread. Another person's post is refused
-before a draft exists. `@[name]` mentions are not supported in an edit (an edit replaces the
-whole body, so a mention already in the post would turn into plain text). Needs
-`channel_write_scopes = true`.
+before a draft exists. A post that already mentions someone cannot be edited (an edit replaces
+the whole body, so the mention would turn into plain text), and `@[name]` is not supported in
+the new text; delete it and post again instead. Needs `channel_write_scopes = true`.
 """
 
 CHANNEL_EDIT_EPILOG = """

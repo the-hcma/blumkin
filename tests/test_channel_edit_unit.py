@@ -64,7 +64,7 @@ def _client(monkeypatch: pytest.MonkeyPatch, post: SimpleNamespace | None = None
     message.get = AsyncMock(return_value=post or _post("m1", "old text"))
     message.patch = AsyncMock(return_value=None)
     message.soft_delete.post = AsyncMock(return_value=None)
-    reply = message.replies.by_chat_message_id.return_value
+    reply = message.replies.by_chat_message_id1.return_value
     reply.get = AsyncMock(return_value=_post("r1", "my reply"))
     reply.soft_delete.post = AsyncMock(return_value=None)
     monkeypatch.setattr("blumkin.skills.channel.create_graph_client", lambda _cfg: client)
@@ -117,6 +117,9 @@ def test_edit_replaces_the_body_and_the_draft_cannot_be_reused(
     sent = _message(client).patch.await_args.args[0]
     assert sent.body.content == "new text"
     assert "Channel post edited" in "\n".join(format_channel_edit_human(payload))
+    with pytest.raises(ValueError, match="already being applied"):
+        asyncio.run(channel_edit(draft_id=draft_id, config=cfg))
+    _message(client).patch.assert_awaited_once()
 
 
 def test_edit_rechecks_ownership_right_before_the_write(
@@ -183,7 +186,7 @@ def test_a_reply_is_edited_through_its_thread(
     cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client = _client(monkeypatch)
-    reply = _message(client).replies.by_chat_message_id.return_value
+    reply = _message(client).replies.by_chat_message_id1.return_value
     reply.patch = AsyncMock(return_value=None)
     draft_id = _edit_draft(cfg, message_id="r1", reply_to="m1")["draft"]["id"]
     asyncio.run(channel_edit(draft_id=draft_id, config=cfg))
@@ -240,7 +243,7 @@ def test_delete_of_a_reply_goes_through_its_thread(
     cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client = _client(monkeypatch)
-    reply = _message(client).replies.by_chat_message_id.return_value
+    reply = _message(client).replies.by_chat_message_id1.return_value
     _delete(cfg, message_id="r1", reply_to="m1", expected_text="my reply")
     reply.soft_delete.post.assert_awaited_once()
 
@@ -264,3 +267,57 @@ def test_a_missing_post_says_which_id_to_pass(
     )
     with pytest.raises(LookupError, match="--reply-to"):
         _delete(cfg, message_id="zz")
+
+
+def test_the_sdk_names_the_reply_lookup_the_way_the_code_calls_it() -> None:
+    from msgraph.generated.teams.item.channels.item.messages.item.replies.replies_request_builder import (  # noqa: E501
+        RepliesRequestBuilder,
+    )
+
+    assert hasattr(RepliesRequestBuilder, "by_chat_message_id1")
+
+
+def test_a_post_that_already_mentions_someone_cannot_be_edited(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mentioned = _post("m1", "hi Sam")
+    mentioned.mentions = [SimpleNamespace(id=0)]
+    client = _client(monkeypatch, mentioned)
+    with pytest.raises(ValueError, match="mentions someone"):
+        _edit_draft(cfg)
+    _message(client).patch.assert_not_called()
+
+
+def test_an_edit_that_landed_is_reported_even_when_the_read_back_fails(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _client(monkeypatch)
+    draft_id = _edit_draft(cfg)["draft"]["id"]
+    message = _message(client)
+    calls = {"n": 0}
+
+    async def flaky_get() -> Any:
+        calls["n"] += 1
+        if calls["n"] <= 1:  # the ownership recheck before the write
+            return _post("m1", "old text")
+        raise RuntimeError("read back failed")
+
+    message.get = flaky_get
+    payload = asyncio.run(channel_edit(draft_id=draft_id, config=cfg))
+    assert payload["edited"] == "m1" and payload["message"] is None
+    assert "m1" in "\n".join(format_channel_edit_human(payload))
+    with pytest.raises(ValueError, match="already being applied"):
+        asyncio.run(channel_edit(draft_id=draft_id, config=cfg))
+
+
+def test_edit_and_delete_refusals_say_edit_and_delete_not_post(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _client(monkeypatch)
+    forbidden = ODataError(
+        response_status_code=403, error=MainError(message="Missing scope permissions")
+    )
+    _message(client).soft_delete.post = AsyncMock(side_effect=forbidden)
+    with pytest.raises(ScopeAddonDisabledError) as err:
+        _delete(cfg)
+    assert "delete scopes" in str(err.value) and "post scopes" not in str(err.value)
