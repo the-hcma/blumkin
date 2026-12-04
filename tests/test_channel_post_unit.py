@@ -259,7 +259,7 @@ def test_a_missing_scope_on_post_names_the_toggle(
     with pytest.raises(ScopeAddonDisabledError) as err:
         asyncio.run(channel_send(draft_id=draft_id, config=cfg))
     assert "channel_write_scopes = true" in str(err.value.hint)
-    assert "write scopes" in str(err.value) or "post scopes" in str(err.value)
+    assert "post scopes" in str(err.value)
 
 
 def _toggle_off_config(*, read: bool) -> Any:

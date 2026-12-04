@@ -64,9 +64,12 @@ _CHANNELS_NOTE = (
     "shared channels are listed with type 'shared' (shared_in marks ones hosted elsewhere)."
 )
 _CHANNEL_WRITE_SCOPES_HINT = (
-    "Set channel_write_scopes = true in config.toml (ChannelMessage.Send needs no admin "
-    "consent, but the read scopes do), then delete the token cache and auth record and run "
-    "`blumkin auth login`."
+    "Set channel_write_scopes = true in config.toml (it requests ChannelMessage.Send and "
+    "ChannelMessage.Edit; neither is documented as needing admin consent, but the read scopes "
+    "do), then delete the token cache and auth record and run `blumkin auth login`. A profile "
+    "that had the toggle before ChannelMessage.Edit was added must sign in again. If Graph "
+    "still refuses an edit or delete, it may want ChannelMessage.ReadWrite, which needs "
+    "tenant admin consent."
 )
 _CLAIM_SECONDS = 600
 _POST_BUDGET_SECONDS = 300  # well inside the claim, so it cannot lapse mid-post
