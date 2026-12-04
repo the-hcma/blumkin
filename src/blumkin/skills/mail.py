@@ -1518,16 +1518,34 @@ async def mail_search(
     }
 
 
-#: Folders whose messages never make a draft look like a reply: a deleted or draft copy is not
-#: a conversation the author is answering.
-_THREAD_CHECK_SKIP_FOLDERS = frozenset({"deleted items", "drafts"})
+#: Well-known folders whose messages never make a draft look like a reply: a deleted, draft or
+#: junk copy is not a conversation the author is answering. Resolved to ids, never matched by
+#: display name, which is localized.
+_THREAD_CHECK_SKIP_FOLDERS = ("deleteditems", "drafts", "junkemail")
+
+
+async def _thread_check_skip_ids(client: Any) -> set[str]:
+    """Ids of the folders the thread check ignores. A failed read propagates, so the caller's
+    fail-open handler reports it instead of silently matching deleted mail."""
+    ids: set[str] = set()
+    for name in _THREAD_CHECK_SKIP_FOLDERS:
+        folder = await client.me.mail_folders.by_mail_folder_id(name).get(
+            request_config(
+                MailFoldersRequestBuilder.MailFoldersRequestBuilderGetQueryParameters(select=["id"])
+            )
+        )
+        folder_id = getattr(folder, "id", None)
+        if folder_id:
+            ids.add(str(folder_id))
+    return ids
 
 
 async def thread_candidates(*, query: str, config: BlumkinConfig) -> list[dict[str, Any]]:
     """Messages that could be the one a fresh draft is answering (issue #866).
 
     Read-only and bounded to ``LOOKUP_TOP``. Every sender and recipient (To and Cc) of a
-    message counts as a participant, drafts and Deleted Items are skipped.
+    message counts as a participant; drafts and messages in Drafts, Deleted Items and Junk Email
+    are skipped (by folder id, so a localized mailbox works).
     """
     client = create_graph_client(config)
     params = MessagesRequestBuilder.MessagesRequestBuilderGetQueryParameters(
@@ -1544,15 +1562,13 @@ async def thread_candidates(*, query: str, config: BlumkinConfig) -> list[dict[s
         ],
     )
     page = await client.me.messages.get(request_config(params))
-    folder_names: dict[str, str] = {}
+    found = [] if page is None else (page.value or [])
+    skip_ids = await _thread_check_skip_ids(client) if found else set()
     candidates: list[dict[str, Any]] = []
-    for msg in [] if page is None else (page.value or []):
+    for msg in found:
         if getattr(msg, "is_draft", False):
             continue
-        fid = getattr(msg, "parent_folder_id", None)
-        if fid and fid not in folder_names:
-            folder_names[fid] = (await _folder_display_name(client, str(fid)) or "").lower()
-        if folder_names.get(fid or "") in _THREAD_CHECK_SKIP_FOLDERS:
+        if str(getattr(msg, "parent_folder_id", "") or "") in skip_ids:
             continue
         people = [
             getattr(getattr(entry, "email_address", None), "address", None)

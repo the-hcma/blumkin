@@ -344,14 +344,15 @@ def test_microsoft_candidates_skip_drafts_and_deleted_items_and_list_every_parti
             _graph_message("2", "Plan", "gone", sender="a@b.com", to=["me@x.com"]),
             _graph_message("3", "Plan", "inbox", sender="me@x.com", to=["a@b.com"], draft=True),
             _graph_message("4", "Plan", "drafts", sender="me@x.com", to=["a@b.com"]),
+            _graph_message("5", "Plan", "junk", sender="a@b.com", to=["me@x.com"]),
         ]
     )
     client = MagicMock()
     client.me.messages.get = AsyncMock(return_value=page)
     monkeypatch.setattr("blumkin.skills.mail.create_graph_client", lambda _cfg: client)
-    names = {"inbox": "Inbox", "gone": "Deleted Items", "drafts": "Drafts"}
-    monkeypatch.setattr(
-        "blumkin.skills.mail._folder_display_name", AsyncMock(side_effect=lambda _c, f: names[f])
+    ids = {"deleteditems": "gone", "drafts": "drafts", "junkemail": "junk"}
+    client.me.mail_folders.by_mail_folder_id.side_effect = lambda name: SimpleNamespace(
+        get=AsyncMock(return_value=SimpleNamespace(id=ids[name]))
     )
     found = asyncio.run(microsoft_thread_candidates(query="plan", config=_cfg()))
     assert found == [
@@ -372,3 +373,24 @@ def test_microsoft_candidates_survive_an_empty_page(monkeypatch: pytest.MonkeyPa
     client.me.messages.get = AsyncMock(return_value=None)
     monkeypatch.setattr("blumkin.skills.mail.create_graph_client", lambda _cfg: client)
     assert asyncio.run(microsoft_thread_candidates(query="plan", config=_cfg())) == []
+
+
+def test_a_failed_folder_lookup_reaches_the_fail_open_handler(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page = SimpleNamespace(
+        value=[_graph_message("1", "Plan", "inbox", sender="a@b.com", to=["me@x.com"])]
+    )
+    client = MagicMock()
+    client.me.messages.get = AsyncMock(return_value=page)
+    client.me.mail_folders.by_mail_folder_id.side_effect = lambda _name: SimpleNamespace(
+        get=AsyncMock(side_effect=RuntimeError("folders down"))
+    )
+    monkeypatch.setattr("blumkin.skills.mail.create_graph_client", lambda _cfg: client)
+    monkeypatch.setattr("blumkin.skills.mail.thread_candidates", microsoft_thread_candidates)
+    _client_for_draft = _client(monkeypatch)
+    monkeypatch.setattr("blumkin.skills.mail.create_graph_client", lambda _cfg: client)
+    client.me.messages.post = _client_for_draft.me.messages.post
+    client.me.messages.by_message_id = _client_for_draft.me.messages.by_message_id
+    payload = asyncio.run(mail_draft(to="a@b.com", subject="Plan", body="x", config=_cfg()))
+    assert "mailbox lookup failed" in payload["draft"]["thread_check"]
