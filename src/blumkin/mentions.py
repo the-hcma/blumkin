@@ -163,10 +163,27 @@ def finish(
                 f"@[{name}] did not survive formatting (it must sit in plain body text, "
                 "not in a link, script or style). No draft was saved."
             )
+        if _inside_markup(content, content.index(token)):
+            raise ValueError(
+                f"@[{name}] cannot sit inside a link or other HTML attribute. No draft was saved."
+            )
         content = content.replace(token, tag, 1)
-        if f'href="{tag}' in content or f'="{tag}' in content:
-            raise ValueError(f"@[{name}] cannot be placed inside an attribute. No draft was saved.")
     return content, entities
+
+
+def _inside_markup(content: str, position: int) -> bool:
+    """True when ``position`` falls between a ``<`` and its ``>`` (a tag or attribute)."""
+    return content.rfind("<", 0, position) > content.rfind(">", 0, position)
+
+
+def verify_tags(content: str, entities: list[dict[str, Any]]) -> None:
+    """Fail closed unless the final HTML still holds exactly one ``<at>`` tag per entity."""
+    for entity in entities:
+        if content.count(f'<at id="{entity["id"]}">') != 1:
+            raise ValueError(
+                f"the mention of {entity['display_name']!r} did not survive sanitizing the "
+                "body. No draft was saved."
+            )
 
 
 def graph_mentions(entities: list[dict[str, Any]]) -> list[ChatMessageMention]:

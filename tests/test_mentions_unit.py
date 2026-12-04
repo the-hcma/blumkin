@@ -383,3 +383,27 @@ def test_finish_refuses_a_token_the_formatter_dropped() -> None:
     resolved = {"Sam": {"display_name": "Sam", "kind": "user", "user_id": "u1"}}
     with pytest.raises(ValueError, match="did not survive formatting"):
         finish("<p>hello</p>", "zz", ["Sam"], resolved)
+
+
+def test_finish_refuses_a_token_inside_an_attribute_value() -> None:
+    from blumkin.mentions import finish
+
+    resolved = {"Sam": {"display_name": "Sam", "kind": "user", "user_id": "u1"}}
+    with pytest.raises(ValueError, match="inside a link"):
+        finish('<a href="https://x/zz0x?q=1">go</a>', "zz", ["Sam"], resolved)
+
+
+def test_a_mention_inside_a_markdown_link_url_fails_closed(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _channel_client(monkeypatch)
+    _people(monkeypatch)
+    with pytest.raises(ValueError, match="No draft was saved"):
+        _draft(cfg, "see [docs](https://example.com/@[Sam]) now", body_type="markdown")
+
+
+def test_verify_tags_refuses_a_tag_the_sanitizer_removed() -> None:
+    from blumkin.mentions import verify_tags
+
+    with pytest.raises(ValueError, match="did not survive sanitizing"):
+        verify_tags("<p>hi</p>", [{"id": 0, "display_name": "Sam"}])

@@ -48,6 +48,7 @@ from blumkin.mentions import (
     notified,
     resolve_mentions,
     tokenize,
+    verify_tags,
 )
 from blumkin.message_policy import (
     CHAT_BODY_TYPES,
@@ -314,6 +315,7 @@ async def _compose_with_mentions(
         kind = "html"
     content, entities = finish(content, prefix, names, resolved)
     content = sanitize_chat_html(content, allow_mentions=True)
+    verify_tags(content, entities)
     validate_outbound_text(content, config=config, field_name="chat text")
     return content, kind, entities, warnings
 
@@ -439,8 +441,9 @@ async def chat_edit_draft(
     cfg = config or load_config()
     if mention_names(text):
         raise ValueError(
-            "@[name] mentions are not supported when editing a message yet; edit without "
-            "the brackets (the original mentions stay as Teams keeps them) or send a new message"
+            "@[name] mentions are not supported when editing a message yet. An edit replaces the "
+            "whole body, so any mention already in the message would become plain text; send a "
+            "new message to mention someone"
         )
     body_text, kind = _compose_chat_body(text, body_type, config=cfg)
     draft_id = f"chat-edit-{uuid.uuid4().hex}"
