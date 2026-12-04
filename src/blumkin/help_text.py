@@ -2171,6 +2171,9 @@ Examples:
   # Sections, lists or code: write Markdown, sent to Teams as HTML
   blumkin chat draft --with "Sam Rivera" --body-type markdown --json \\
     --text $'## Plan\\n\\n- step one\\n- step two'
+\b
+  # Mention someone so Teams notifies them (plain @Name notifies nobody)
+  blumkin chat draft --with "Sam Rivera" --text "Adding @[Alex Chen] to this" --json
 
 Composes the message only; send it with `chat send --draft-id ... --yes`. No
 one is notified by this step. Needs `wo1162425_scopes = true`. If `--with` is
@@ -2233,10 +2236,14 @@ Examples:
 \b
   blumkin channel draft --team "Platform" --channel "General" --text "Deploy is done" --json
   blumkin channel draft --team "Platform" --channel "General" --reply-to POST_ID --text "Thanks"
+  blumkin channel draft --team "Platform" --channel "General" --text "Thanks @[Sam Rivera]"
   blumkin channel send --draft-id channel-send-... --yes
 
-Composes the post locally and sends nothing. The result shows the audience (team, channel,
-channel type, and who will read it) so you see the reach before `channel send --yes`. A reply
+Composes the post locally and sends nothing. Write `@[Full Name]` or `@[person@example.com]` to
+mention someone (plain `@Name` notifies nobody); the draft lists who will be notified.
+`@[channel]` and `@[team]` notify every member and need `--allow-mass-mention`. The result
+shows the audience (team, channel, channel type, and who will read it) so you see the reach
+before `channel send --yes`. A reply
 needs the id of the post that starts the thread (`channel last --json`); Teams cannot reply to
 a reply. Needs `channel_write_scopes = true`.
 """

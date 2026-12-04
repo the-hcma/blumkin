@@ -1,0 +1,203 @@
+"""Real Teams @mentions for channel posts and chat messages (issue #857).
+
+Graph notifies someone only when the message body carries ``<at id="N">Name</at>`` and the
+message has a matching ``mentions`` entity. Typing ``@Name`` is plain text and notifies nobody.
+Drafts therefore use an explicit syntax, ``@[Display Name]`` (or ``@[user@example.com]``),
+resolved to a directory user at draft time; ``@[channel]`` and ``@[team]`` are mass mentions,
+refused unless allowed.
+"""
+
+from __future__ import annotations
+
+import html
+import re
+import secrets
+from typing import Any
+
+from msgraph.generated.models.chat_message_mention import ChatMessageMention
+from msgraph.generated.models.chat_message_mentioned_identity_set import (
+    ChatMessageMentionedIdentitySet,
+)
+from msgraph.generated.models.identity import Identity
+from msgraph.generated.models.teamwork_conversation_identity import TeamworkConversationIdentity
+from msgraph.generated.models.teamwork_conversation_identity_type import (
+    TeamworkConversationIdentityType,
+)
+
+from blumkin.config import BlumkinConfig
+from blumkin.skills.people import people_resolve
+
+MASS_NAMES = ("channel", "team")
+MENTION_RE = re.compile(r"@\[([^\[\]\r\n]{1,100})\]")
+# A capitalised word after a bare "@" that is not part of an address or a bracketed mention:
+# almost certainly someone who meant to mention a person and will notify nobody.
+_BARE_AT_RE = re.compile(r"(?<![\w.@\[])@(?!\[)([A-Z][\w'-]+)")
+
+
+def mention_names(text: str) -> list[str]:
+    """The names inside ``@[...]`` in order of appearance, repeats included."""
+    return [m.group(1).strip() for m in MENTION_RE.finditer(text)]
+
+
+def bare_at_warnings(text: str) -> list[str]:
+    """Warn about ``@Name`` typed without brackets, which notifies nobody."""
+    stripped = MENTION_RE.sub("", text)
+    found = []
+    for match in _BARE_AT_RE.finditer(stripped):
+        if match.group(1).casefold() in MASS_NAMES:
+            continue
+        found.append(
+            f"'@{match.group(1)}' is plain text and notifies nobody; write @[{match.group(1)}] "
+            "(a full name or an email) to mention them"
+        )
+    return found
+
+
+async def resolve_mentions(
+    text: str,
+    *,
+    config: BlumkinConfig,
+    mass_targets: dict[str, dict[str, Any]] | None,
+    allow_mass: bool,
+) -> dict[str, dict[str, Any]]:
+    """Resolve every distinct ``@[name]`` in ``text``; fail closed on anything uncertain.
+
+    ``mass_targets`` maps ``channel`` / ``team`` to ``{"id", "name"}`` for a channel post and is
+    ``None`` in a chat, where mass mentions do not exist.
+    """
+    resolved: dict[str, dict[str, Any]] = {}
+    for name in mention_names(text):
+        if name in resolved:
+            continue
+        if name.casefold() in MASS_NAMES:
+            resolved[name] = _mass_mention(name, mass_targets, allow_mass, config)
+        else:
+            resolved[name] = await _user_mention(name, config)
+    return resolved
+
+
+def _mass_mention(
+    name: str,
+    mass_targets: dict[str, dict[str, Any]] | None,
+    allow_mass: bool,
+    config: BlumkinConfig,
+) -> dict[str, Any]:
+    kind = name.casefold()
+    if mass_targets is None:
+        raise ValueError(
+            f"@[{name}] mentions everyone in a channel or team and does not exist in a chat; "
+            "mention people by name"
+        )
+    if not allow_mass and config.message_policy.forbid_mass_mentions:
+        raise ValueError(
+            f"@[{name}] would notify every member of the {kind}; pass --allow-mass-mention to "
+            "mean it, or set forbid_mass_mentions = false in the profile's [message_policy]"
+        )
+    target = mass_targets[kind]
+    return {
+        "conversation_id": str(target["id"]),
+        "display_name": str(target["name"]),
+        "kind": kind,
+    }
+
+
+async def _user_mention(name: str, config: BlumkinConfig) -> dict[str, Any]:
+    from blumkin.skills.errors import (
+        ScopeAddonDisabledError,
+    )  # errors imports chat, which imports us
+
+    if not config.wo1162425_scopes:
+        raise ScopeAddonDisabledError(
+            "mentioning someone looks them up in the directory, which needs People.Read.",
+            hint=(
+                "Set wo1162425_scopes = true in config.toml, delete the token cache and auth "
+                "record, then run `blumkin auth login`. Nothing was sent to Graph."
+            ),
+        )
+    is_email = "@" in name
+    found = await people_resolve(
+        name=None if is_email else name, email=name if is_email else None, config=config
+    )
+    if found["ambiguous"]:
+        listed = ", ".join(f"{p.get('display_name')} <{p.get('email')}>" for p in found["matches"])
+        raise ValueError(
+            f"@[{name}] matches {len(found['matches'])} people; use the exact email, as in "
+            f"@[address@example.com], of one of: {listed}"
+        )
+    person = found["person"]
+    if not person.get("user_principal_name") or not person.get("id"):
+        raise ValueError(
+            f"@[{name}] is not a directory account ({person.get('display_name') or name}), and "
+            "Teams can only mention people in the directory"
+        )
+    return {
+        "display_name": str(person.get("display_name") or name),
+        "email": person.get("email"),
+        "kind": "user",
+        "user_id": str(person["id"]),
+    }
+
+
+def tokenize(text: str) -> tuple[str, str]:
+    """Replace each ``@[name]`` with a unique alphanumeric token; returns ``(text, prefix)``."""
+    prefix = f"mntn{secrets.token_hex(6)}x"
+    counter = iter(range(10_000))
+    return MENTION_RE.sub(lambda _m: f"{prefix}{next(counter)}x", text), prefix
+
+
+def finish(
+    content: str,
+    prefix: str,
+    names: list[str],
+    resolved: dict[str, dict[str, Any]],
+) -> tuple[str, list[dict[str, Any]]]:
+    """Swap the tokens in composed HTML for ``<at>`` tags; return the HTML and the entities."""
+    entities: list[dict[str, Any]] = []
+    for index, name in enumerate(names):
+        info = resolved[name]
+        entities.append({"id": index, "text": info["display_name"], **info})
+        tag = f'<at id="{index}">{html.escape(info["display_name"], quote=False)}</at>'
+        content = content.replace(f"{prefix}{index}x", tag, 1)
+    return content, entities
+
+
+def graph_mentions(entities: list[dict[str, Any]]) -> list[ChatMessageMention]:
+    """The Graph ``mentions`` collection for stored mention entities."""
+    out = []
+    for entity in entities:
+        if entity["kind"] == "user":
+            who = ChatMessageMentionedIdentitySet(
+                user=Identity(
+                    id=entity["user_id"],
+                    display_name=entity["display_name"],
+                    additional_data={"userIdentityType": "aadUser"},
+                )
+            )
+        else:
+            kind = (
+                TeamworkConversationIdentityType.Channel
+                if entity["kind"] == "channel"
+                else TeamworkConversationIdentityType.Team
+            )
+            who = ChatMessageMentionedIdentitySet(
+                conversation=TeamworkConversationIdentity(
+                    id=entity["conversation_id"],
+                    display_name=entity["display_name"],
+                    conversation_identity_type=kind,
+                )
+            )
+        out.append(
+            ChatMessageMention(id=entity["id"], mention_text=entity["display_name"], mentioned=who)
+        )
+    return out
+
+
+def notified(entities: list[dict[str, Any]]) -> dict[str, Any]:
+    """Who a draft will notify, for the author to see before confirming."""
+    people = [
+        {"display_name": e["display_name"], "email": e.get("email"), "kind": "user"}
+        for e in entities
+        if e["kind"] == "user"
+    ]
+    mass = [e["kind"] for e in entities if e["kind"] != "user"]
+    return {"mass": sorted(set(mass)), "people": people}

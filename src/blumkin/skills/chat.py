@@ -40,6 +40,15 @@ from blumkin.chat_match import partial_message, skip_reasons, skipped_summary
 from blumkin.compose_state import composed_content, record_composed
 from blumkin.config import BlumkinConfig, load_config
 from blumkin.graph import create_graph_client, request_config
+from blumkin.mentions import (
+    bare_at_warnings,
+    finish,
+    graph_mentions,
+    mention_names,
+    notified,
+    resolve_mentions,
+    tokenize,
+)
 from blumkin.message_policy import (
     CHAT_BODY_TYPES,
     chat_html_has_visible_text,
@@ -274,6 +283,41 @@ def _compose_chat_body(
     return content, kind
 
 
+async def _compose_with_mentions(
+    text: str,
+    body_type: str | None,
+    *,
+    config: BlumkinConfig,
+    mass_targets: dict[str, dict[str, Any]] | None,
+    allow_mass: bool = False,
+) -> tuple[str, str, list[dict[str, Any]], list[str]]:
+    """Compose a body that may carry ``@[name]`` mentions (issue #857).
+
+    Returns ``(wire_content, body_type, mention_entities, warnings)``. A body with no mention
+    is composed exactly as before. With mentions, each is resolved to a directory user (or, in
+    a channel, a refused-by-default mass mention) before anything is stored, the composed body
+    is HTML with an ``<at id="N">`` tag per mention, and the entities are returned to be sent
+    with the message. Plain ``@Name`` is left alone and reported in ``warnings``.
+    """
+    warnings = bare_at_warnings(text)
+    names = mention_names(text)
+    if not names:
+        content, kind = _compose_chat_body(text, body_type, config=config)
+        return content, kind, [], warnings
+    resolved = await resolve_mentions(
+        text, config=config, mass_targets=mass_targets, allow_mass=allow_mass
+    )
+    tokenized, prefix = tokenize(text)
+    content, kind = _compose_chat_body(tokenized, body_type, config=config)
+    if kind == "text":
+        content = html_lib.escape(content, quote=False).replace("\r\n", "\n").replace("\n", "<br>")
+        kind = "html"
+    content, entities = finish(content, prefix, names, resolved)
+    content = sanitize_chat_html(content, allow_mentions=True)
+    validate_outbound_text(content, config=config, field_name="chat text")
+    return content, kind, entities, warnings
+
+
 def _chat_item_body(draft: dict[str, Any], *, config: BlumkinConfig) -> ItemBody:
     """The Graph body for a stored draft, revalidated: HTML for a formatted one.
 
@@ -283,7 +327,7 @@ def _chat_item_body(draft: dict[str, Any], *, config: BlumkinConfig) -> ItemBody
     kind = str(draft.get("body_type") or "text")
     content = str(draft["text"])
     if kind != "text":
-        content = sanitize_chat_html(content)
+        content = sanitize_chat_html(content, allow_mentions=bool(draft.get("mentions")))
     validate_outbound_text(content, config=config, field_name="chat text")
     return ItemBody(
         content=content, content_type=BodyType.Html if kind != "text" else BodyType.Text
@@ -310,7 +354,9 @@ async def chat_draft(
     compose time, not re-resolved at send time.
     """
     cfg = config or load_config()
-    body_text, kind = _compose_chat_body(text, body_type, config=cfg)
+    body_text, kind, mentions, warnings = await _compose_with_mentions(
+        text, body_type, config=cfg, mass_targets=None
+    )
     new_chat: dict[str, Any] | None = None
     try:
         chat, target_id, partial, skipped = await _resolve_chat_target(
@@ -326,6 +372,7 @@ async def chat_draft(
         "body_type": kind,
         "chat_id": target_id,
         "kind": "send",
+        "mentions": mentions,
         "text": body_text,
     }
     if new_chat is not None:
@@ -335,6 +382,7 @@ async def chat_draft(
         "body_type": kind,
         "chat_id": target_id,
         "id": draft_id,
+        "mentions": mentions,
         "text": body_text,
     }
     if new_chat is not None:
@@ -343,9 +391,11 @@ async def chat_draft(
     return {
         "chat": chat,
         "draft": draft,
+        "notifies": notified(mentions),
         "partial": partial,
         "query": (with_name or "").strip() or None,
         "skipped": skipped,
+        "warnings": warnings,
     }
 
 
@@ -387,6 +437,11 @@ async def chat_edit_draft(
     if not cid or not mid:
         raise ValueError("--chat-id and --message-id are required")
     cfg = config or load_config()
+    if mention_names(text):
+        raise ValueError(
+            "@[name] mentions are not supported when editing a message yet; edit without "
+            "the brackets (the original mentions stay as Teams keeps them) or send a new message"
+        )
     body_text, kind = _compose_chat_body(text, body_type, config=cfg)
     draft_id = f"chat-edit-{uuid.uuid4().hex}"
     record_composed(
@@ -614,6 +669,8 @@ async def chat_send(
     else:
         target_id = str(draft["chat_id"])
     message = ChatMessage(body=item_body)
+    if draft.get("mentions"):
+        message.mentions = graph_mentions(draft["mentions"])
     created = await client.me.chats.by_chat_id(target_id).messages.post(message)
     if created is None:
         raise RuntimeError("chat message create returned empty response")
@@ -664,6 +721,20 @@ def format_delete_human(payload: dict[str, Any]) -> list[str]:
     return [f"Chat message soft-deleted: {deleted!r} (chat={chat_id!r})"]
 
 
+def mention_lines(notifies: Any, warnings: Any) -> list[str]:
+    """Human lines naming who a mention notifies, and any bare ``@Name`` warnings."""
+    lines: list[str] = []
+    info = notifies if isinstance(notifies, dict) else {}
+    for person in info.get("people") or []:
+        who = sanitize_terminal(str(person.get("display_name") or ""))
+        email = sanitize_terminal(str(person.get("email") or ""))
+        lines.append(f"  will notify: {who} <{email}>")
+    for kind in info.get("mass") or []:
+        lines.append(f"  will notify EVERYONE in the {kind} (mass mention)")
+    lines.extend(f"  warning: {sanitize_terminal(str(w))}" for w in warnings or [])
+    return lines
+
+
 def format_draft_human(payload: dict[str, Any]) -> list[str]:
     draft = payload.get("draft") or {}
     text = sanitize_terminal(str(draft.get("text") or ""))
@@ -673,6 +744,7 @@ def format_draft_human(payload: dict[str, Any]) -> list[str]:
     ]
     if draft.get("body_type", "text") != "text":
         lines.insert(1, f"  body type: {draft.get('body_type')} (sent as HTML)")
+    lines.extend(mention_lines(payload.get("notifies"), payload.get("warnings")))
     new_chat = draft.get("new_chat")
     if draft.get("creates_chat") and isinstance(new_chat, dict):
         who = sanitize_terminal(str(new_chat.get("display_name") or ""))

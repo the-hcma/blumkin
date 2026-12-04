@@ -355,6 +355,7 @@ class GoogleWorkspaceProvider:
         text: str,
         reply_to: str | None = None,
         body_type: str | None = None,
+        allow_mass_mention: bool = False,
     ) -> dict[str, Any]:
         return self._channels_unsupported("channel draft")
 

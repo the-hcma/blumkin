@@ -8617,6 +8617,12 @@ def team_list_cmd(ctx: click.Context, as_json_flag: bool) -> None:
         "html is reduced to what Teams supports. A structured text body is refused."
     ),
 )
+@click.option(
+    "--allow-mass-mention",
+    "allow_mass_mention",
+    is_flag=True,
+    help="Let @[channel] / @[team] notify every member (refused by default).",
+)
 @click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
 @click.pass_context
 def channel_draft_cmd(
@@ -8626,6 +8632,7 @@ def channel_draft_cmd(
     text: str,
     reply_to: str | None,
     body_type: str,
+    allow_mass_mention: bool,
     as_json_flag: bool,
 ) -> None:
     """Compose a channel post or thread reply locally. Does not post.
@@ -8642,6 +8649,7 @@ def channel_draft_cmd(
             "text": text,
             "reply_to": reply_to,
             "body_type": body_type,
+            "allow_mass_mention": allow_mass_mention,
         },
         human=format_channel_draft_human,
         as_json_flag=as_json_flag,

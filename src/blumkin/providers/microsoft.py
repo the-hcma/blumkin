@@ -416,6 +416,7 @@ class MicrosoftWorkspaceProvider:
         text: str,
         reply_to: str | None = None,
         body_type: str | None = None,
+        allow_mass_mention: bool = False,
     ) -> dict[str, Any]:
         return await channel_draft(
             team=team,
@@ -423,6 +424,7 @@ class MicrosoftWorkspaceProvider:
             text=text,
             reply_to=reply_to,
             body_type=body_type,
+            allow_mass_mention=allow_mass_mention,
             config=self._config,
         )
 

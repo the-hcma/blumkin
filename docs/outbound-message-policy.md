@@ -9,6 +9,7 @@ Rules are configured under `[profiles.<name>.message_policy]` in `config.toml`:
 ```toml
 [profiles.work.message_policy]
 forbid_double_signature = true
+forbid_mass_mentions = true
 forbid_unicode_dashes = true
 honor_client_signature_suppression = true
 require_consistent_mail_format = true
@@ -16,7 +17,9 @@ require_formatting_for_structured_chat = true
 require_teams_link = true
 ```
 
-Every rule defaults to `true`; set one to `false` to disable it for the profile. The full set is `forbid_double_signature`, `forbid_unicode_dashes`, `honor_client_signature_suppression`, `require_consistent_mail_format`, `require_formatting_for_structured_chat` and `require_teams_link`.
+Every rule defaults to `true`; set one to `false` to disable it for the profile. The full set is `forbid_double_signature`, `forbid_mass_mentions`, `forbid_unicode_dashes`, `honor_client_signature_suppression`, `require_consistent_mail_format`, `require_formatting_for_structured_chat` and `require_teams_link`.
+
+`forbid_mass_mentions` refuses `@[channel]` and `@[team]` in a `channel draft`, because they notify every member. Pass `--allow-mass-mention` on that one draft to mean it, or set the rule to `false` to allow them for the profile. The draft then lists the mass mention among who will be notified. Mass mentions do not exist in chats and are always refused there.
 
 `forbid_unicode_dashes` rejects `—`, `–`, `&mdash;`, `&ndash;`, and numeric HTML references for those characters; use the ASCII hyphen (`-`) instead.
 

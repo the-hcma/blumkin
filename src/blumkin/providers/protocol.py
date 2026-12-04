@@ -200,6 +200,7 @@ class WorkspaceProvider(Protocol):
         text: str,
         reply_to: str | None = None,
         body_type: str | None = None,
+        allow_mass_mention: bool = False,
     ) -> dict[str, Any]: ...
 
     async def channel_list(self, *, team: str) -> dict[str, Any]: ...
