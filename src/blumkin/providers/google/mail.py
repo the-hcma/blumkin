@@ -445,7 +445,9 @@ async def thread_candidates(*, query: str, config: BlumkinConfig) -> list[dict[s
     message counts as a participant; drafts, trash and spam are skipped.
     """
     service = _gmail_service(config)
-    listing = execute(service.users().messages().list(userId="me", maxResults=LOOKUP_TOP, q=query))
+    listing = execute(
+        service.users().messages().list(userId="me", maxResults=LOOKUP_TOP, q=f"subject:({query})")
+    )
     candidates: list[dict[str, Any]] = []
     for ref in listing.get("messages") or []:
         mid = ref.get("id")

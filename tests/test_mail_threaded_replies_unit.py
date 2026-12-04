@@ -365,7 +365,7 @@ def test_microsoft_candidates_skip_drafts_and_deleted_items_and_list_every_parti
     call = client.me.messages.get.await_args
     assert call is not None
     params = call.args[0].query_parameters
-    assert params.search == '"plan"' and params.top == 10
+    assert params.search == '"subject:(plan)"' and params.top == 10
 
 
 def test_microsoft_candidates_survive_an_empty_page(monkeypatch: pytest.MonkeyPatch) -> None:

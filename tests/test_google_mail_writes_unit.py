@@ -1531,7 +1531,7 @@ def test_google_candidates_list_every_participant_and_skip_drafts_trash_and_spam
         }
     ]
     listed = service.users.return_value.messages.return_value.list.call_args.kwargs
-    assert listed["q"] == "plan" and listed["maxResults"] == 10
+    assert listed["q"] == "subject:(plan)" and listed["maxResults"] == 10
 
 
 def test_google_mail_draft_refuses_a_reply_subject(tmp_path: Path) -> None:

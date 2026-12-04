@@ -1550,7 +1550,7 @@ async def thread_candidates(*, query: str, config: BlumkinConfig) -> list[dict[s
     client = create_graph_client(config)
     params = MessagesRequestBuilder.MessagesRequestBuilderGetQueryParameters(
         top=LOOKUP_TOP,
-        search=f'"{query}"',
+        search=f'"subject:({query})"',
         select=[
             "id",
             "subject",
