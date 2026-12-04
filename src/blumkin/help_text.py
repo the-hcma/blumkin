@@ -2311,7 +2311,7 @@ Examples:
 
 Channel files live in SharePoint, so download needs the `files_scopes` opt-in as well as the
 channel read scopes. Names are sanitized, files are written new and private, and a share Graph
-refuses is reported with its URL instead of failing the whole batch.
+refuses (403) stops the download and the error carries its URL to open in a browser.
 """
 
 CHANNEL_LIST_EPILOG = """
