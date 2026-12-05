@@ -50,6 +50,7 @@ from blumkin.skills.chat import (
     _is_ordinary_message,
     _message_to_dict,
     _reacted_text,
+    _require_expected_text,
     _save_attachments,
     format_react_human,
     mention_lines,
@@ -780,15 +781,18 @@ async def channel_react(
     channel: str,
     message_id: str,
     reaction: str,
+    expected_text: str,
     remove: bool = False,
     reply_to: str | None = None,
     config: BlumkinConfig | None = None,
 ) -> dict[str, Any]:
     """React to (or, with ``remove``, take back a reaction from) a channel post or reply.
 
-    The message is read first, so a wrong id or a deleted message fails before any write; it may
-    be anyone's, since Teams lets every member react. Setting the same reaction twice is
-    harmless, and ``remove`` is its undo.
+    ``--expected-text`` must match the post's current body (after trimming), a fresh ``channel
+    last`` / ``channel thread`` read standing in for the compose step, as ``channel delete`` does;
+    an empty value matches a post with no text. The message is read first, so a wrong id, a
+    deleted message or stale text fails before any write. It may be anyone's, since Teams lets
+    every member react. Setting the same reaction twice is harmless, and ``remove`` is its undo.
     """
     mid = message_id.strip()
     if not mid:
@@ -818,6 +822,7 @@ async def channel_react(
         raise LookupError(f"no message {mid!r} in channel {resolved_channel['name']!r}")
     if getattr(message, "deleted_date_time", None):
         raise ValueError(f"message {mid!r} is deleted, so it cannot be reacted to")
+    _require_expected_text(message, expected_text)
     try:
         if remove:
             await builder.unset_reaction.post(

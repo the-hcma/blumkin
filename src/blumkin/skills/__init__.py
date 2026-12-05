@@ -1035,6 +1035,12 @@ SKILLS: list[SkillSpec] = [
         args=[
             {"name": "--channel", "required": True, "type": "string", "note": "name or id"},
             {
+                "name": "--expected-text",
+                "required": True,
+                "type": "string",
+                "note": "must match the current body exactly (after trimming), or be empty",
+            },
+            {
                 "name": "--message-id",
                 "required": True,
                 "type": "string",
@@ -1366,6 +1372,12 @@ SKILLS: list[SkillSpec] = [
         scopes=["Chat.ReadWrite"],
         args=[
             {"name": "--chat-id", "required": True, "type": "string"},
+            {
+                "name": "--expected-text",
+                "required": True,
+                "type": "string",
+                "note": "must match the current body exactly (after trimming), or be empty",
+            },
             {"name": "--message-id", "required": True, "type": "string"},
             {
                 "name": "--reaction",

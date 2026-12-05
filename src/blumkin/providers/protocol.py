@@ -189,7 +189,13 @@ class WorkspaceProvider(Protocol):
     ) -> dict[str, Any]: ...
 
     async def chat_react(
-        self, *, chat_id: str, message_id: str, reaction: str, remove: bool = False
+        self,
+        *,
+        chat_id: str,
+        message_id: str,
+        reaction: str,
+        expected_text: str,
+        remove: bool = False,
     ) -> dict[str, Any]: ...
 
     async def channel_last(
@@ -264,6 +270,7 @@ class WorkspaceProvider(Protocol):
         channel: str,
         message_id: str,
         reaction: str,
+        expected_text: str,
         remove: bool = False,
         reply_to: str | None = None,
     ) -> dict[str, Any]: ...

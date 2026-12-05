@@ -8826,6 +8826,11 @@ def channel_delete_cmd(
     required=True,
     help="angry, heart, laugh, like, sad or surprised (or the emoji itself).",
 )
+@click.option(
+    "--expected-text",
+    required=True,
+    help="The message's current body text, exactly (from a fresh read; empty if it has none).",
+)
 @click.option("--remove", is_flag=True, help="Take the reaction back instead of setting it.")
 @click.option("--yes", is_flag=True, help="Confirm the reaction (required).")
 @click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
@@ -8837,6 +8842,7 @@ def channel_react_cmd(
     message_id: str,
     reply_to: str | None,
     reaction: str,
+    expected_text: str,
     remove: bool,
     yes: bool,
     as_json_flag: bool,
@@ -8856,6 +8862,7 @@ def channel_react_cmd(
             "message_id": message_id,
             "reply_to": reply_to,
             "reaction": reaction,
+            "expected_text": expected_text,
             "remove": remove,
             "yes": yes,
         },
@@ -9127,6 +9134,11 @@ def chat_delete_cmd(
     required=True,
     help="angry, heart, laugh, like, sad or surprised (or the emoji itself).",
 )
+@click.option(
+    "--expected-text",
+    required=True,
+    help="The message's current body text, exactly (from a fresh read; empty if it has none).",
+)
 @click.option("--remove", is_flag=True, help="Take the reaction back instead of setting it.")
 @click.option("--yes", is_flag=True, help="Confirm the reaction (required).")
 @click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
@@ -9136,6 +9148,7 @@ def chat_react_cmd(
     chat_id: str,
     message_id: str,
     reaction: str,
+    expected_text: str,
     remove: bool,
     yes: bool,
     as_json_flag: bool,
@@ -9153,6 +9166,7 @@ def chat_react_cmd(
             "chat_id": chat_id,
             "message_id": message_id,
             "reaction": reaction,
+            "expected_text": expected_text,
             "remove": remove,
             "yes": yes,
         },

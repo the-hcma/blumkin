@@ -90,6 +90,7 @@ def _react(cfg: BlumkinConfig, **kwargs: Any) -> dict[str, Any]:
         "channel": "General",
         "message_id": "m1",
         "reaction": "like",
+        "expected_text": "ship it",
     }
     args.update(kwargs)
     return asyncio.run(channel_react(config=cfg, **args))
@@ -129,7 +130,9 @@ def test_chat_react_sets_the_reaction_after_reading_the_message(
     cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client = _chat_client(monkeypatch)
-    payload = asyncio.run(chat_react(chat_id="c", message_id="m1", reaction="👍", config=cfg))
+    payload = asyncio.run(
+        chat_react(expected_text="ship it", chat_id="c", message_id="m1", reaction="👍", config=cfg)
+    )
     target = _chat_target(client)
     target.get.assert_awaited_once()
     assert _body(target.set_reaction.post).reaction_type == "👍"
@@ -142,7 +145,14 @@ def test_chat_react_sets_the_reaction_after_reading_the_message(
 def test_chat_react_remove_unsets_it(cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch) -> None:
     client = _chat_client(monkeypatch)
     payload = asyncio.run(
-        chat_react(chat_id="c", message_id="m1", reaction="heart", remove=True, config=cfg)
+        chat_react(
+            expected_text="ship it",
+            chat_id="c",
+            message_id="m1",
+            reaction="heart",
+            remove=True,
+            config=cfg,
+        )
     )
     target = _chat_target(client)
     assert _body(target.unset_reaction.post).reaction_type == "❤️"
@@ -155,7 +165,11 @@ def test_chat_react_refuses_a_deleted_message_without_writing(
 ) -> None:
     client = _chat_client(monkeypatch, _message(deleted="2026-12-03T23:00:00Z"))
     with pytest.raises(ValueError, match="is deleted"):
-        asyncio.run(chat_react(chat_id="c", message_id="m1", reaction="like", config=cfg))
+        asyncio.run(
+            chat_react(
+                expected_text="ship it", chat_id="c", message_id="m1", reaction="like", config=cfg
+            )
+        )
     _chat_target(client).set_reaction.post.assert_not_called()
 
 
@@ -164,21 +178,37 @@ def test_chat_react_refuses_a_bad_reaction_before_any_call(
 ) -> None:
     client = _chat_client(monkeypatch)
     with pytest.raises(ValueError, match="--reaction"):
-        asyncio.run(chat_react(chat_id="c", message_id="m1", reaction="nope", config=cfg))
+        asyncio.run(
+            chat_react(
+                expected_text="ship it", chat_id="c", message_id="m1", reaction="nope", config=cfg
+            )
+        )
     _chat_target(client).get.assert_not_called()
 
 
 def test_chat_react_needs_both_ids(cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch) -> None:
     _chat_client(monkeypatch)
     with pytest.raises(ValueError, match="--chat-id and --message-id"):
-        asyncio.run(chat_react(chat_id=" ", message_id="m1", reaction="like", config=cfg))
+        asyncio.run(
+            chat_react(
+                expected_text="ship it", chat_id=" ", message_id="m1", reaction="like", config=cfg
+            )
+        )
 
 
 def test_the_message_text_shown_is_one_trimmed_line(
     cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _chat_client(monkeypatch, _message(text="x" * 300 + "\nsecond line"))
-    payload = asyncio.run(chat_react(chat_id="c", message_id="m1", reaction="like", config=cfg))
+    payload = asyncio.run(
+        chat_react(
+            expected_text="x" * 300 + "\nsecond line",
+            chat_id="c",
+            message_id="m1",
+            reaction="like",
+            config=cfg,
+        )
+    )
     assert len(payload["message_text"]) == 120 and payload["message_text"].endswith("...")
 
 
@@ -205,7 +235,7 @@ def test_channel_react_reaches_a_reply_through_its_thread(
     cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client = _channel_client(monkeypatch)
-    _react(cfg, message_id="r1", reply_to="m1")
+    _react(cfg, message_id="r1", reply_to="m1", expected_text="a reply")
     reply = _post(client).replies.by_chat_message_id1.return_value
     reply.set_reaction.post.assert_awaited_once()
     _post(client).set_reaction.post.assert_not_called()
@@ -270,8 +300,21 @@ def _gate_config(**overrides: Any) -> Any:
     return SimpleNamespace(**base)
 
 
-_CHAT_ARGS = {"chat_id": "c", "message_id": "m", "reaction": "like", "yes": True}
-_CHANNEL_ARGS = {"team": "P", "channel": "G", "message_id": "m", "reaction": "like", "yes": True}
+_CHAT_ARGS = {
+    "chat_id": "c",
+    "message_id": "m",
+    "reaction": "like",
+    "expected_text": "x",
+    "yes": True,
+}
+_CHANNEL_ARGS = {
+    "team": "P",
+    "channel": "G",
+    "message_id": "m",
+    "reaction": "like",
+    "expected_text": "x",
+    "yes": True,
+}
 
 
 def test_each_react_skill_refuses_without_yes_before_any_call(
@@ -331,9 +374,17 @@ def test_google_fails_closed_on_both_react_commands(tmp_path: Path) -> None:
     cfg = SimpleNamespace(provider=ProviderKind.GOOGLE, config_dir=tmp_path)
     provider = GoogleWorkspaceProvider(cast(Any, cfg))
     with pytest.raises(ValueError, match="chat react is Microsoft Teams only"):
-        asyncio.run(provider.chat_react(chat_id="c", message_id="m", reaction="like"))
+        asyncio.run(
+            provider.chat_react(
+                expected_text="ship it", chat_id="c", message_id="m", reaction="like"
+            )
+        )
     with pytest.raises(ValueError, match="channel react is Microsoft Teams only"):
-        asyncio.run(provider.channel_react(team="t", channel="c", message_id="m", reaction="like"))
+        asyncio.run(
+            provider.channel_react(
+                team="t", channel="c", message_id="m", reaction="like", expected_text="x"
+            )
+        )
 
 
 def test_a_private_channel_refusal_says_react_to_it(
@@ -368,3 +419,39 @@ def test_a_missing_read_scope_on_the_pre_read_names_the_read_scopes(
     assert "channel_scopes = true" in str(raised.value.hint)
     assert "ChannelMessage.Read.All" in str(raised.value.hint)
     _post(client).set_reaction.post.assert_not_called()
+
+
+def test_chat_react_refuses_stale_expected_text_without_writing(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _chat_client(monkeypatch)
+    with pytest.raises(ValueError, match="does not match"):
+        asyncio.run(
+            chat_react(
+                chat_id="c", message_id="m1", reaction="like", expected_text="old", config=cfg
+            )
+        )
+    _chat_target(client).set_reaction.post.assert_not_called()
+
+
+def test_channel_react_refuses_stale_expected_text_without_writing(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _channel_client(monkeypatch)
+    with pytest.raises(ValueError, match="does not match"):
+        _react(cfg, expected_text="old")
+    _post(client).set_reaction.post.assert_not_called()
+    _post(client).unset_reaction.post.assert_not_called()
+
+
+def test_expected_text_is_compared_after_trimming_and_empty_matches_no_text(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _chat_client(monkeypatch, _message(text="  \n"))
+    asyncio.run(
+        chat_react(chat_id="c", message_id="m1", reaction="like", expected_text="", config=cfg)
+    )
+    _chat_target(client).set_reaction.post.assert_awaited_once()
+    client = _channel_client(monkeypatch, _message(text=" ship it "))
+    _react(cfg, expected_text="ship it")
+    _post(client).set_reaction.post.assert_awaited_once()

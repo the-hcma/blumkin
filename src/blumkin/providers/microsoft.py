@@ -410,12 +410,19 @@ class MicrosoftWorkspaceProvider:
         )
 
     async def chat_react(
-        self, *, chat_id: str, message_id: str, reaction: str, remove: bool = False
+        self,
+        *,
+        chat_id: str,
+        message_id: str,
+        reaction: str,
+        expected_text: str,
+        remove: bool = False,
     ) -> dict[str, Any]:
         return await chat_react(
             chat_id=chat_id,
             message_id=message_id,
             reaction=reaction,
+            expected_text=expected_text,
             remove=remove,
             config=self._config,
         )
@@ -427,6 +434,7 @@ class MicrosoftWorkspaceProvider:
         channel: str,
         message_id: str,
         reaction: str,
+        expected_text: str,
         remove: bool = False,
         reply_to: str | None = None,
     ) -> dict[str, Any]:
@@ -435,6 +443,7 @@ class MicrosoftWorkspaceProvider:
             channel=channel,
             message_id=message_id,
             reaction=reaction,
+            expected_text=expected_text,
             remove=remove,
             reply_to=reply_to,
             config=self._config,
