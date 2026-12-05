@@ -42,7 +42,7 @@ from blumkin.mentions import (
 )
 from blumkin.message_policy import sanitize_chat_html, validate_outbound_text
 from blumkin.output import sanitize_terminal
-from blumkin.reactions import normalize_reaction
+from blumkin.reactions import normalize_reaction, wire_reaction
 from blumkin.skills.chat import (
     _attachment_to_dict,
     _compose_chat_body,
@@ -808,11 +808,11 @@ async def channel_react(
             raise ValueError(f"message {mid!r} is deleted, so it cannot be reacted to")
         if remove:
             await builder.unset_reaction.post(
-                _unset_body.UnsetReactionPostRequestBody(reaction_type=kind)
+                _unset_body.UnsetReactionPostRequestBody(reaction_type=wire_reaction(kind))
             )
         else:
             await builder.set_reaction.post(
-                _set_body.SetReactionPostRequestBody(reaction_type=kind)
+                _set_body.SetReactionPostRequestBody(reaction_type=wire_reaction(kind))
             )
     except ODataError as err:
         if getattr(err, "response_status_code", None) == 404:
@@ -1097,9 +1097,10 @@ def _translate(
             hint=_CHANNEL_WRITE_SCOPES_HINT if write else _CHANNEL_SCOPES_HINT,
         )
     if status in (403, 404) and channel is not None and channel.get("type") == "private":
+        action = (verb + (" to" if verb in ("post", "react") else "")) if write else "read"
         return ChannelAccessError(
             f"you are not a member of the private channel {channel['name']!r}, so Teams does "
-            f"not let you {(verb + (' to' if verb == 'post' else '')) if write else 'read'} it"
+            f"not let you {action} it"
         )
     if status == 403:
         return ChannelAccessError(

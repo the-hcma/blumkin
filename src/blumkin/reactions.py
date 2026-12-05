@@ -19,6 +19,15 @@ REACTION_EMOJI: dict[str, str] = {
 REACTION_TYPES: tuple[str, ...] = tuple(sorted(REACTION_EMOJI))
 
 
+def wire_reaction(name: str) -> str:
+    """What Graph's ``reactionType`` carries for ``name``: the emoji, which its actions document.
+
+    The reaction resource also lists legacy names, but ``setReaction`` / ``unsetReaction`` ask
+    for Unicode, so that is what is sent.
+    """
+    return REACTION_EMOJI[name]
+
+
 def normalize_reaction(value: str | None) -> str:
     """The Graph reaction name for ``value`` (a name, or the emoji itself); refuse the rest."""
     text = (value or "").strip()

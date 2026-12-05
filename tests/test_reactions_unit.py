@@ -124,7 +124,7 @@ def test_chat_react_sets_the_reaction_after_reading_the_message(
     payload = asyncio.run(chat_react(chat_id="c", message_id="m1", reaction="👍", config=cfg))
     target = _chat_target(client)
     target.get.assert_awaited_once()
-    assert _body(target.set_reaction.post).reaction_type == "like"
+    assert _body(target.set_reaction.post).reaction_type == "👍"
     target.unset_reaction.post.assert_not_called()
     assert payload["reaction"] == "like" and payload["removed"] is False
     assert payload["message_text"] == "ship it"
@@ -137,7 +137,7 @@ def test_chat_react_remove_unsets_it(cfg: BlumkinConfig, monkeypatch: pytest.Mon
         chat_react(chat_id="c", message_id="m1", reaction="heart", remove=True, config=cfg)
     )
     target = _chat_target(client)
-    assert _body(target.unset_reaction.post).reaction_type == "heart"
+    assert _body(target.unset_reaction.post).reaction_type == "❤️"
     target.set_reaction.post.assert_not_called()
     assert "Removed heart" in "\n".join(format_react_human(payload))
 
@@ -179,7 +179,7 @@ def test_channel_react_sets_a_reaction_on_a_post(
 ) -> None:
     client = _channel_client(monkeypatch)
     payload = _react(cfg, reaction="laugh")
-    assert _body(_post(client).set_reaction.post).reaction_type == "laugh"
+    assert _body(_post(client).set_reaction.post).reaction_type == "😆"
     assert payload["team"]["id"] == "t1" and payload["reply_to"] is None
     assert "Reacted laugh" in "\n".join(format_channel_react_human(payload))
 
@@ -189,7 +189,7 @@ def test_channel_react_can_remove_a_reaction(
 ) -> None:
     client = _channel_client(monkeypatch)
     _react(cfg, remove=True)
-    assert _body(_post(client).unset_reaction.post).reaction_type == "like"
+    assert _body(_post(client).unset_reaction.post).reaction_type == "👍"
     _post(client).set_reaction.post.assert_not_called()
 
 
@@ -326,3 +326,21 @@ def test_google_fails_closed_on_both_react_commands(tmp_path: Path) -> None:
         asyncio.run(provider.chat_react(chat_id="c", message_id="m", reaction="like"))
     with pytest.raises(ValueError, match="channel react is Microsoft Teams only"):
         asyncio.run(provider.channel_react(team="t", channel="c", message_id="m", reaction="like"))
+
+
+def test_a_private_channel_refusal_says_react_to_it(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _channel_client(monkeypatch)
+    monkeypatch.setattr(_CHANNEL.membership_type, "value", "private")
+    _post(client).set_reaction.post = AsyncMock(
+        side_effect=ODataError(response_status_code=403, error=MainError(message="Forbidden"))
+    )
+    with pytest.raises(Exception, match="react to it"):
+        _react(cfg)
+
+
+def test_the_wire_value_is_the_emoji_graph_documents() -> None:
+    from blumkin.reactions import wire_reaction
+
+    assert [wire_reaction(name) for name in REACTION_TYPES] == ["😠", "❤️", "😆", "👍", "🙁", "😮"]

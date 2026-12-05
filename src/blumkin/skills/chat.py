@@ -72,7 +72,7 @@ from blumkin.message_policy import (
     validate_structured_chat_has_formatting,
 )
 from blumkin.output import sanitize_terminal
-from blumkin.reactions import REACTION_EMOJI, normalize_reaction
+from blumkin.reactions import REACTION_EMOJI, normalize_reaction, wire_reaction
 from blumkin.skills.docs import parse_body as _parse_doc_body
 from blumkin.skills.docs import render_email_html as _render_html
 from blumkin.skills.people import people_resolve
@@ -782,10 +782,12 @@ async def chat_react(
     target = client.me.chats.by_chat_id(cid).messages.by_chat_message_id(mid)
     if remove:
         await target.unset_reaction.post(
-            _unset_body.UnsetReactionPostRequestBody(reaction_type=kind)
+            _unset_body.UnsetReactionPostRequestBody(reaction_type=wire_reaction(kind))
         )
     else:
-        await target.set_reaction.post(_set_body.SetReactionPostRequestBody(reaction_type=kind))
+        await target.set_reaction.post(
+            _set_body.SetReactionPostRequestBody(reaction_type=wire_reaction(kind))
+        )
     return {
         "chat_id": cid,
         "message_id": mid,
