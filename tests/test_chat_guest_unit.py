@@ -103,20 +103,81 @@ def test_a_guest_one_on_one_binds_the_object_id_with_the_guest_role(
     assert "#" not in "".join(binds)
 
 
-def test_a_member_keeps_the_owner_role_and_needs_no_directory_lookup(
+def test_a_member_keeps_the_owner_role_and_the_upn_bind(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _no_chat(monkeypatch)
     _people(monkeypatch, {"Sam Rivera": _SAM})
-    lookup = AsyncMock(side_effect=AssertionError("members are not looked up"))
-    client = _client(lookup=lookup)
+    client = _client(
+        lookup=AsyncMock(return_value=SimpleNamespace(id="sam-oid", user_type="Member"))
+    )
     _use(monkeypatch, client)
     cfg = _cfg(tmp_path)
     draft = asyncio.run(chat_draft(with_name="Sam Rivera", text="hi", config=cfg))
     asyncio.run(chat_send(draft_id=draft["draft"]["id"], config=cfg))
     created = cast(Any, client.chats.post.await_args).args[0]
     assert [m.roles for m in created.members] == [["owner"], ["owner"]]
-    lookup.assert_not_called()
+    assert (
+        created.members[1].additional_data["user@odata.bind"].endswith("('sam.rivera@example.com')")
+    )
+
+
+def test_a_converted_member_with_an_ext_upn_is_an_owner_not_a_guest(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _no_chat(monkeypatch)
+    _people(monkeypatch, {"Gus": _GUEST})
+    client = _client(
+        lookup=AsyncMock(return_value=SimpleNamespace(id="gus-oid", user_type="Member"))
+    )
+    _use(monkeypatch, client)
+    cfg = _cfg(tmp_path)
+    draft = asyncio.run(chat_draft(with_name="Gus", text="hi", config=cfg))
+    asyncio.run(chat_send(draft_id=draft["draft"]["id"], config=cfg))
+    created = cast(Any, client.chats.post.await_args).args[0]
+    assert [m.roles for m in created.members] == [["owner"], ["owner"]]
+
+
+def test_a_guest_with_a_custom_upn_is_found_by_user_type(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _no_chat(monkeypatch)
+    _people(monkeypatch, {"Gus": {**_GUEST, "user_principal_name": "gus@contoso.com"}})
+    client = _client(
+        lookup=AsyncMock(return_value=SimpleNamespace(id="gus-oid", user_type="Guest"))
+    )
+    _use(monkeypatch, client)
+    cfg = _cfg(tmp_path)
+    draft = asyncio.run(chat_draft(with_name="Gus", text="hi", config=cfg))
+    asyncio.run(chat_send(draft_id=draft["draft"]["id"], config=cfg))
+    created = cast(Any, client.chats.post.await_args).args[0]
+    assert [m.roles for m in created.members] == [["owner"], ["guest"]]
+    assert created.members[1].additional_data["user@odata.bind"].endswith("('gus-oid')")
+
+
+def test_a_refused_user_type_select_retries_with_the_id_alone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _no_chat(monkeypatch)
+    _people(monkeypatch, {"Gus": _GUEST})
+    lookup = AsyncMock(side_effect=[ODataError(response_status_code=403), SimpleNamespace(id="g1")])
+    _use(monkeypatch, _client(lookup=lookup))
+    draft = asyncio.run(chat_draft(with_name="Gus", text="hi", config=_cfg(tmp_path)))
+    assert draft["draft"]["id"]
+    selects = [
+        c.kwargs["request_configuration"].query_parameters.select for c in lookup.await_args_list
+    ]
+    assert selects == [["id", "userType"], ["id"]]
+
+
+def test_a_members_lookup_failure_does_not_block_the_draft(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _no_chat(monkeypatch)
+    _people(monkeypatch, {"Sam Rivera": _SAM})
+    _use(monkeypatch, _client(lookup=AsyncMock(side_effect=ODataError(response_status_code=503))))
+    draft = asyncio.run(chat_draft(with_name="Sam Rivera", text="hi", config=_cfg(tmp_path)))
+    assert draft["draft"]["id"]
 
 
 def test_a_guest_in_a_group_gets_the_guest_role(
@@ -165,7 +226,7 @@ def test_a_service_failure_in_the_guest_lookup_keeps_its_reason(
         asyncio.run(chat_draft(with_name="Gus", text="hi", config=_cfg(tmp_path)))
 
 
-def test_the_guest_lookup_selects_only_the_id_and_passes_the_upn_as_is(
+def test_the_guest_lookup_passes_the_upn_as_is(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _no_chat(monkeypatch)
@@ -177,7 +238,7 @@ def test_the_guest_lookup_selects_only_the_id_and_passes_the_upn_as_is(
     asyncio.run(chat_draft(with_name="Gus", text="hi", config=_cfg(tmp_path)))
     client.users.by_user_id.assert_called_once_with(upn)
     asked = cast(Any, lookup.await_args).kwargs["request_configuration"]
-    assert asked.query_parameters.select == ["id"]
+    assert asked.query_parameters.select == ["id", "userType"]
 
 
 def test_an_expired_session_in_the_guest_lookup_stays_an_auth_error(

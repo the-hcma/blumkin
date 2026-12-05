@@ -1259,12 +1259,23 @@ async def _person_for_new_chat(
     if not user:
         raise cause
     role = "owner"
-    if "#EXT#" in str(user).upper():
+    ext = "#EXT#" in str(user).upper()
+    entry: tuple[str, str | None] | None = None
+    if _can_read_directory(config):
+        try:
+            entry = await _directory_entry(user, config=config)
+        except ODataError as err:
+            # A guest needs the lookup, so its failure keeps the real reason; a member does not.
+            if ext or _is_reauth_error(err):
+                raise
+    # The directory's userType decides, not the UPN shape: a converted B2B member keeps its
+    # `#EXT#` UPN, and a guest can have a custom one. The UPN shape is only the fallback when
+    # the directory did not say (User.ReadBasic.All may omit userType).
+    user_type = (entry[1] or "").lower() if entry else ""
+    is_guest = user_type == "guest" if user_type else ext
+    if is_guest:
         who = person.get("display_name") or name
-        object_id = (
-            await _guest_object_id(user, config=config) if _can_read_directory(config) else None
-        )
-        if not object_id:
+        if entry is None:
             # Binding a guest needs the `guest` role and the directory object id (the UPN holds
             # a `#`, which a bind key cannot carry); both come from the directory lookup.
             hint = (
@@ -1283,7 +1294,7 @@ async def _person_for_new_chat(
                 f"{cause} ({who} is a guest account, so blumkin cannot start the chat yet: "
                 f"{hint}. Or start it once in Teams, then draft with --with again)"
             )
-        user, role = object_id, "guest"
+        user, role = entry[0], "guest"
     return {
         "display_name": person.get("display_name") or name,
         "email": person.get("email"),
@@ -1296,28 +1307,33 @@ def _can_read_directory(config: BlumkinConfig) -> bool:
     return bool(getattr(config, "directory_scopes", False))
 
 
-async def _guest_object_id(upn: str, *, config: BlumkinConfig) -> str | None:
-    """The directory object id of a guest, or None when the directory refuses or lacks them.
+async def _directory_entry(upn: str, *, config: BlumkinConfig) -> tuple[str, str | None] | None:
+    """``(object id, userType)`` for ``upn``, or None when the directory refuses or lacks them.
 
-    A read only (``GET /users/{upn}``, selecting just ``id``, which User.ReadBasic.All covers).
-    Only a refusal (400, 403, 404) is "no object id"; an expired session, a throttle or a
+    A read only (``GET /users/{upn}``). ``userType`` is asked for but may come back empty (or be
+    refused) under User.ReadBasic.All; the id is selected alone on a refusal so a guest still
+    resolves. Only a refusal (400, 403, 404) is "no entry"; an expired session, a throttle or a
     service failure propagates so the real reason is kept. The UPN goes in the URL path, which
     the SDK percent-encodes, so it is passed as is (no OData quote doubling).
     """
     client = create_graph_client(config)
-    try:
-        found = await client.users.by_user_id(str(upn)).get(
-            request_configuration=request_config(
-                UserItemRequestBuilder.UserItemRequestBuilderGetQueryParameters(select=["id"])
+    found = None
+    for select in (["id", "userType"], ["id"]):
+        try:
+            found = await client.users.by_user_id(str(upn)).get(
+                request_configuration=request_config(
+                    UserItemRequestBuilder.UserItemRequestBuilderGetQueryParameters(select=select)
+                )
             )
-        )
-    except ODataError as err:
-        if getattr(err, "response_status_code", None) in (400, 403, 404):
-            return None
-        raise
+            break
+        except ODataError as err:
+            if getattr(err, "response_status_code", None) in (400, 403, 404):
+                continue
+            raise
     if found is None or not getattr(found, "id", None):
         return None
-    return str(found.id)
+    user_type = getattr(found, "user_type", None)
+    return str(found.id), (str(user_type) if user_type else None)
 
 
 #: Graph caps a chat topic at 250 characters.
