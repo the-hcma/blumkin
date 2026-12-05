@@ -878,12 +878,13 @@ async def chat_send(
 
     def settle(err: BaseException, *, may_have_posted: bool) -> None:
         """Release the claim when a retry is safe; a message that may have gone out keeps it."""
-        retry_safe = not may_have_posted or _provably_unsent(err)
+        unsent = _provably_unsent(err, local_refusal=not may_have_posted)
+        retry_safe = not may_have_posted or unsent
         if isinstance(new_group, dict):
             if not remembered:
                 outcome = (
                     "may or may not have been posted (check `chat find` first)"
-                    if may_have_posted and not _provably_unsent(err)
+                    if may_have_posted and not unsent
                     else "was not posted"
                 )
                 raise RuntimeError(
@@ -1567,12 +1568,16 @@ async def _claimed_group_chat(
         raise
 
 
-def _provably_unsent(err: BaseException) -> bool:
+def _provably_unsent(err: BaseException, *, local_refusal: bool = True) -> bool:
     """True when ``err`` shows the request never took effect (a local refusal, a Graph 4xx, or a
-    failure before anything was sent); any other failure may have gone through."""
+    failure before anything was sent); any other failure may have gone through.
+
+    ``local_refusal`` is false for a request that was sent: a ``ValueError`` then may be an
+    unreadable answer to a request that took effect, so it proves nothing.
+    """
     status = getattr(err, "response_status_code", None)
     refused = isinstance(err, ODataError) and status is not None and 400 <= int(status) < 500
-    return isinstance(err, ValueError) or refused or failed_before_send(err)
+    return (local_refusal and isinstance(err, ValueError)) or refused or failed_before_send(err)
 
 
 async def _create_group_chat(
