@@ -472,6 +472,50 @@ def test_when_the_chat_cannot_be_remembered_and_the_post_fails_the_error_names_t
     assert claim_draft(cfg, draft_id, ttl_seconds=600) is False
 
 
+def test_an_unremembered_group_with_an_unknown_post_outcome_says_so_and_keeps_the_claim(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from blumkin.compose_state import claim_draft
+
+    _two(monkeypatch)
+    cfg = _cfg(tmp_path)
+    draft_id = _draft(cfg)["draft"]["id"]
+    _send_client(monkeypatch, post_ok=False, post_error=TimeoutError("no answer"))
+    _failing_record(monkeypatch)
+    with pytest.raises(RuntimeError, match=r"may or may not have been posted.*chat find"):
+        asyncio.run(chat_send(draft_id=draft_id, config=cfg))
+    assert claim_draft(cfg, draft_id, ttl_seconds=600) is False
+
+
+def test_an_unremembered_group_with_a_refused_post_says_it_was_not_posted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _two(monkeypatch)
+    cfg = _cfg(tmp_path)
+    draft_id = _draft(cfg)["draft"]["id"]
+    refused = ODataError(response_status_code=403, error=MainError(message="no"))
+    _send_client(monkeypatch, post_ok=False, post_error=refused)
+    _failing_record(monkeypatch)
+    with pytest.raises(RuntimeError, match=r"the message was not posted"):
+        asyncio.run(chat_send(draft_id=draft_id, config=cfg))
+
+
+def test_the_message_is_posted_as_one_attempt_without_graph_retries(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from kiota_http.middleware.options import RetryHandlerOption
+
+    _two(monkeypatch)
+    cfg = _cfg(tmp_path)
+    draft_id = _draft(cfg)["draft"]["id"]
+    client = _send_client(monkeypatch)
+    asyncio.run(chat_send(draft_id=draft_id, config=cfg))
+    post = client.me.chats.by_chat_id.return_value.messages.post
+    options = cast(Any, post.await_args).kwargs["request_configuration"].options
+    retry = next(o for o in options if isinstance(o, RetryHandlerOption))
+    assert retry.max_retry == 0 and retry.should_retry is False
+
+
 def test_a_second_send_of_a_claimed_draft_is_refused_and_creates_nothing(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

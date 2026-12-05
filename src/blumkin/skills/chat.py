@@ -881,8 +881,13 @@ async def chat_send(
         retry_safe = not may_have_posted or _provably_unsent(err)
         if isinstance(new_group, dict):
             if not remembered:
+                outcome = (
+                    "may or may not have been posted (check `chat find` first)"
+                    if may_have_posted and not _provably_unsent(err)
+                    else "was not posted"
+                )
                 raise RuntimeError(
-                    f"the group chat {target_id!r} was created but the message was not posted, "
+                    f"the group chat {target_id!r} was created but the message {outcome}, "
                     "and blumkin could not remember the chat. Do not send this draft again (it "
                     "would create a second group): send to the existing chat with "
                     f"`chat draft --chat-id {target_id}`"
@@ -900,7 +905,11 @@ async def chat_send(
         settle(err, may_have_posted=False)  # nothing has been posted yet
         raise
     try:
-        created = await client.me.chats.by_chat_id(target_id).messages.post(message)
+        # One attempt: the client's automatic retry would re-send a message that may have gone
+        # out, and then a final 4xx would look like "nothing was posted".
+        created = await client.me.chats.by_chat_id(target_id).messages.post(
+            message, request_configuration=single_attempt()
+        )
     except BaseException as err:
         settle(err, may_have_posted=True)
         raise

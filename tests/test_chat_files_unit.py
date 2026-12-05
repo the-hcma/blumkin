@@ -133,7 +133,7 @@ def _client(calls: list[str], members: Any = None) -> MagicMock:
         return_value=members or _members("me-id", "sam-id")
     )
 
-    async def post(message: Any) -> Any:
+    async def post(message: Any, **_kwargs: Any) -> Any:
         calls.append("post message")
         return SimpleNamespace(
             id="m1",
