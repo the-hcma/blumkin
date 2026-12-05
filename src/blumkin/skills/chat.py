@@ -22,6 +22,12 @@ from msgraph.generated.models.chat_type import ChatType
 from msgraph.generated.models.conversation_member import ConversationMember
 from msgraph.generated.models.item_body import ItemBody
 from msgraph.generated.models.o_data_errors.o_data_error import ODataError
+from msgraph.generated.users.item.chats.item.messages.item.set_reaction import (
+    set_reaction_post_request_body as _set_body,
+)
+from msgraph.generated.users.item.chats.item.messages.item.unset_reaction import (
+    unset_reaction_post_request_body as _unset_body,
+)
 from msgraph.generated.users.item.chats.item.messages.messages_request_builder import (
     MessagesRequestBuilder,
 )
@@ -66,6 +72,7 @@ from blumkin.message_policy import (
     validate_structured_chat_has_formatting,
 )
 from blumkin.output import sanitize_terminal
+from blumkin.reactions import REACTION_EMOJI, normalize_reaction, wire_reaction
 from blumkin.skills.docs import parse_body as _parse_doc_body
 from blumkin.skills.docs import render_email_html as _render_html
 from blumkin.skills.people import people_resolve
@@ -748,6 +755,52 @@ async def chat_last(
     }
 
 
+async def chat_react(
+    *,
+    chat_id: str,
+    message_id: str,
+    reaction: str,
+    expected_text: str,
+    remove: bool = False,
+    config: BlumkinConfig | None = None,
+) -> dict[str, Any]:
+    """React to (or, with ``remove``, take back a reaction from) one chat message.
+
+    ``--expected-text`` must match the message's current body (after trimming), a fresh
+    ``chat last`` / ``chat find`` read standing in for the compose step, exactly as ``chat delete``
+    does; an empty value matches a message with no text. The message is read first, so a wrong id,
+    a deleted message or stale text fails before any write. Setting the same reaction twice is
+    harmless in Teams, and ``remove`` is its undo.
+    """
+    cid = chat_id.strip()
+    mid = message_id.strip()
+    if not cid or not mid:
+        raise ValueError("--chat-id and --message-id are required")
+    kind = normalize_reaction(reaction)
+    cfg = config or load_config()
+    client = create_graph_client(cfg)
+    message = await _require_chat_message(client, cid, mid)
+    if getattr(message, "deleted_date_time", None):
+        raise ValueError(f"message {mid!r} is deleted, so it cannot be reacted to")
+    _require_expected_text(message, expected_text)
+    target = client.me.chats.by_chat_id(cid).messages.by_chat_message_id(mid)
+    if remove:
+        await target.unset_reaction.post(
+            _unset_body.UnsetReactionPostRequestBody(reaction_type=wire_reaction(kind))
+        )
+    else:
+        await target.set_reaction.post(
+            _set_body.SetReactionPostRequestBody(reaction_type=wire_reaction(kind))
+        )
+    return {
+        "chat_id": cid,
+        "message_id": mid,
+        "message_text": _reacted_text(message),
+        "reaction": kind,
+        "removed": remove,
+    }
+
+
 async def chat_send(
     *,
     draft_id: str,
@@ -949,6 +1002,19 @@ def format_last_human(payload: dict[str, Any]) -> list[str]:
         who = sanitize_terminal(str(item.get("from_name") or "(unknown)"))
         text = sanitize_terminal(str(item.get("body_text") or ""))
         lines.append(f"  • {item.get('created')} {who}: {text}")
+    return lines
+
+
+def format_react_human(payload: dict[str, Any]) -> list[str]:
+    verb = "Removed" if payload.get("removed") else "Reacted"
+    emoji = REACTION_EMOJI.get(str(payload.get("reaction")), "")
+    prep = "from" if payload.get("removed") else "to"
+    lines = [
+        f"{verb} {payload.get('reaction')} {emoji} {prep} message {payload.get('message_id')!r}"
+    ]
+    text = sanitize_terminal(str(payload.get("message_text") or ""))
+    if text:
+        lines.append(f"  message: {text}")
     return lines
 
 
@@ -1198,6 +1264,24 @@ async def _require_chat_message(client: Any, chat_id: str, message_id: str) -> A
     if message is None or not message.id:
         raise ChatMessageNotFoundError(f"chat message not found: {message_id}")
     return message
+
+
+def _require_expected_text(message: Any, expected_text: str) -> None:
+    """Refuse unless the caller's last read of the message still matches its body."""
+    actual = str(_message_to_dict(message)["body_text"]).strip()
+    if actual != (expected_text or "").strip():
+        raise ValueError(
+            "--expected-text does not match the current message body; re-read it with "
+            "`chat last` / `chat find` (or `channel last` / `channel thread`) first to confirm "
+            "you are reacting to the right message"
+        )
+
+
+def _reacted_text(message: Any) -> str:
+    """The first line of the message text, trimmed, so a reply shows what was reacted to."""
+    text = str(_message_to_dict(message)["body_text"]).strip()
+    first = text.splitlines()[0] if text else ""
+    return first if len(first) <= 120 else first[:117] + "..."
 
 
 def _require_files_scope(config: BlumkinConfig, content_url: str) -> None:

@@ -309,6 +309,7 @@ from blumkin.skills.channel import (
     format_channel_edit_human,
     format_channel_last_human,
     format_channel_list_human,
+    format_channel_react_human,
     format_channel_send_human,
     format_channel_thread_human,
     format_team_list_human,
@@ -333,6 +334,9 @@ from blumkin.skills.chat import (
     format_find_human,
     format_last_human,
     format_send_human,
+)
+from blumkin.skills.chat import (
+    format_react_human as format_chat_react_human,
 )
 from blumkin.skills.dispatch import run_skill
 from blumkin.skills.docs import format_docs_create_human, format_docs_update_human
@@ -8808,6 +8812,65 @@ def channel_delete_cmd(
     )
 
 
+@channel.command("react", epilog=help_text.CHANNEL_REACT_EPILOG)
+@click.option("--team", required=True, help="Name or id of a team you belong to.")
+@click.option("--channel", "channel_name", required=True, help="Channel name or id.")
+@click.option("--message-id", required=True, help="Id of the post (from `channel last --json`).")
+@click.option(
+    "--reply-to",
+    default=None,
+    help="Id of the post that starts the thread, when --message-id is a reply.",
+)
+@click.option(
+    "--reaction",
+    required=True,
+    help="angry, heart, laugh, like, sad or surprised (or the emoji itself).",
+)
+@click.option(
+    "--expected-text",
+    required=True,
+    help="The message's current body text, exactly (from a fresh read; empty if it has none).",
+)
+@click.option("--remove", is_flag=True, help="Take the reaction back instead of setting it.")
+@click.option("--yes", is_flag=True, help="Confirm the reaction (required).")
+@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
+@click.pass_context
+def channel_react_cmd(
+    ctx: click.Context,
+    team: str,
+    channel_name: str,
+    message_id: str,
+    reply_to: str | None,
+    reaction: str,
+    expected_text: str,
+    remove: bool,
+    yes: bool,
+    as_json_flag: bool,
+) -> None:
+    """React to a channel post or reply, or take your reaction back. Requires --yes.
+
+    Anyone in the channel can see the reaction, and the author may be notified. The message is
+    read first, so a wrong id or a deleted message fails before anything is sent. Needs
+    `channel_write_scopes = true`.
+    """
+    _dispatch(
+        ctx,
+        "channel.react",
+        {
+            "team": team,
+            "channel": channel_name,
+            "message_id": message_id,
+            "reply_to": reply_to,
+            "reaction": reaction,
+            "expected_text": expected_text,
+            "remove": remove,
+            "yes": yes,
+        },
+        human=format_channel_react_human,
+        as_json_flag=as_json_flag,
+    )
+
+
 @channel.command("last", epilog=help_text.CHANNEL_LAST_EPILOG)
 @click.option("--team", required=True, help="Name or id of a team you belong to.")
 @click.option("--channel", "channel_name", required=True, help="Channel name or id.")
@@ -9059,6 +9122,55 @@ def chat_delete_cmd(
             "yes": yes,
         },
         human=format_chat_delete_human,
+        as_json_flag=as_json_flag,
+    )
+
+
+@chat.command("react", epilog=help_text.CHAT_REACT_EPILOG)
+@click.option("--chat-id", required=True, help="Teams chat id (from `chat find`).")
+@click.option("--message-id", required=True, help="Chat message id to react to.")
+@click.option(
+    "--reaction",
+    required=True,
+    help="angry, heart, laugh, like, sad or surprised (or the emoji itself).",
+)
+@click.option(
+    "--expected-text",
+    required=True,
+    help="The message's current body text, exactly (from a fresh read; empty if it has none).",
+)
+@click.option("--remove", is_flag=True, help="Take the reaction back instead of setting it.")
+@click.option("--yes", is_flag=True, help="Confirm the reaction (required).")
+@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
+@click.pass_context
+def chat_react_cmd(
+    ctx: click.Context,
+    chat_id: str,
+    message_id: str,
+    reaction: str,
+    expected_text: str,
+    remove: bool,
+    yes: bool,
+    as_json_flag: bool,
+) -> None:
+    """React to a chat message, or take your reaction back. Requires --yes.
+
+    The other people in the chat see the reaction and the author may be notified. The message is
+    read first, so a wrong id or a deleted message fails before anything is sent. Needs
+    `wo1162425_scopes = true` (Chat.ReadWrite).
+    """
+    _dispatch(
+        ctx,
+        "chat.react",
+        {
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "reaction": reaction,
+            "expected_text": expected_text,
+            "remove": remove,
+            "yes": yes,
+        },
+        human=format_chat_react_human,
         as_json_flag=as_json_flag,
     )
 

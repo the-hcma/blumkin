@@ -40,6 +40,7 @@ from blumkin.skills.channel import (
     channel_edit_draft,
     channel_last,
     channel_list,
+    channel_react,
     channel_send,
     channel_thread,
     team_list,
@@ -53,6 +54,7 @@ from blumkin.skills.chat import (
     chat_edit_draft,
     chat_find,
     chat_last,
+    chat_react,
     chat_send,
 )
 from blumkin.skills.mail import (
@@ -404,6 +406,46 @@ class MicrosoftWorkspaceProvider:
             chat_id=chat_id,
             expected_text=expected_text,
             message_id=message_id,
+            config=self._config,
+        )
+
+    async def chat_react(
+        self,
+        *,
+        chat_id: str,
+        message_id: str,
+        reaction: str,
+        expected_text: str,
+        remove: bool = False,
+    ) -> dict[str, Any]:
+        return await chat_react(
+            chat_id=chat_id,
+            message_id=message_id,
+            reaction=reaction,
+            expected_text=expected_text,
+            remove=remove,
+            config=self._config,
+        )
+
+    async def channel_react(
+        self,
+        *,
+        team: str,
+        channel: str,
+        message_id: str,
+        reaction: str,
+        expected_text: str,
+        remove: bool = False,
+        reply_to: str | None = None,
+    ) -> dict[str, Any]:
+        return await channel_react(
+            team=team,
+            channel=channel,
+            message_id=message_id,
+            reaction=reaction,
+            expected_text=expected_text,
+            remove=remove,
+            reply_to=reply_to,
             config=self._config,
         )
 

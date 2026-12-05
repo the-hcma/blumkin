@@ -18,6 +18,12 @@ from msgraph.generated.models.body_type import BodyType
 from msgraph.generated.models.chat_message import ChatMessage
 from msgraph.generated.models.item_body import ItemBody
 from msgraph.generated.models.o_data_errors.o_data_error import ODataError
+from msgraph.generated.teams.item.channels.item.messages.item.set_reaction import (
+    set_reaction_post_request_body as _set_body,
+)
+from msgraph.generated.teams.item.channels.item.messages.item.unset_reaction import (
+    unset_reaction_post_request_body as _unset_body,
+)
 from msgraph.generated.teams.item.channels.item.messages.messages_request_builder import (
     MessagesRequestBuilder,
 )
@@ -36,13 +42,17 @@ from blumkin.mentions import (
 )
 from blumkin.message_policy import sanitize_chat_html, validate_outbound_text
 from blumkin.output import sanitize_terminal
+from blumkin.reactions import normalize_reaction, wire_reaction
 from blumkin.skills.chat import (
     _attachment_to_dict,
     _compose_chat_body,
     _compose_with_mentions,
     _is_ordinary_message,
     _message_to_dict,
+    _reacted_text,
+    _require_expected_text,
     _save_attachments,
+    format_react_human,
     mention_lines,
 )
 from blumkin.skills.errors import (
@@ -765,6 +775,82 @@ async def channel_delete(
     return {"channel": resolved_channel, "deleted": mid, "reply_to": parent, "team": resolved_team}
 
 
+async def channel_react(
+    *,
+    team: str,
+    channel: str,
+    message_id: str,
+    reaction: str,
+    expected_text: str,
+    remove: bool = False,
+    reply_to: str | None = None,
+    config: BlumkinConfig | None = None,
+) -> dict[str, Any]:
+    """React to (or, with ``remove``, take back a reaction from) a channel post or reply.
+
+    ``--expected-text`` must match the post's current body (after trimming), a fresh ``channel
+    last`` / ``channel thread`` read standing in for the compose step, as ``channel delete`` does;
+    an empty value matches a post with no text. The message is read first, so a wrong id, a
+    deleted message or stale text fails before any write. It may be anyone's, since Teams lets
+    every member react. Setting the same reaction twice is harmless, and ``remove`` is its undo.
+    """
+    mid = message_id.strip()
+    if not mid:
+        raise ValueError("--message-id is required")
+    kind = normalize_reaction(reaction)
+    cfg = config or load_config()
+    parent = (reply_to or "").strip() or None
+    client = create_graph_client(cfg)
+    resolved_team = await _resolve_team(client, team)
+    resolved_channel = await _resolve_channel(client, resolved_team, channel, strict=True)
+    builder = _message_builder(client, resolved_team, resolved_channel, mid, parent)
+    # The read-first check needs the read scopes (channel_scopes, admin consent), which the write
+    # toggle also turns on; a refusal here names those, not the write toggle that is already on.
+    try:
+        message = await builder.get()
+    except ODataError as err:
+        if getattr(err, "response_status_code", None) == 404:
+            raise LookupError(
+                f"no {'reply' if parent else 'post'} {mid!r} in channel "
+                f"{resolved_channel['name']!r}; pass the id from `channel last --json` "
+                "(for a reply, also --reply-to with the id of the post that starts the thread)"
+            ) from err
+        raise _translate(
+            err, what=f"reading message {mid!r}", channel=resolved_channel, verb="react"
+        ) from err
+    if message is None or not message.id:
+        raise LookupError(f"no message {mid!r} in channel {resolved_channel['name']!r}")
+    if getattr(message, "deleted_date_time", None):
+        raise ValueError(f"message {mid!r} is deleted, so it cannot be reacted to")
+    _require_expected_text(message, expected_text)
+    try:
+        if remove:
+            await builder.unset_reaction.post(
+                _unset_body.UnsetReactionPostRequestBody(reaction_type=wire_reaction(kind))
+            )
+        else:
+            await builder.set_reaction.post(
+                _set_body.SetReactionPostRequestBody(reaction_type=wire_reaction(kind))
+            )
+    except ODataError as err:
+        raise _translate(
+            err,
+            what=f"reacting to message {mid!r}",
+            channel=resolved_channel,
+            write=True,
+            verb="react",
+        ) from err
+    return {
+        "channel": resolved_channel,
+        "message_id": mid,
+        "message_text": _reacted_text(message),
+        "reaction": kind,
+        "removed": remove,
+        "reply_to": parent,
+        "team": resolved_team,
+    }
+
+
 def _draft_body(cfg: BlumkinConfig, draft: dict[str, Any]) -> ItemBody:
     """The Graph body for a stored draft, revalidated against the outbound policy."""
     kind = str(draft.get("body_type") or "text")
@@ -1023,9 +1109,10 @@ def _translate(
             hint=_CHANNEL_WRITE_SCOPES_HINT if write else _CHANNEL_SCOPES_HINT,
         )
     if status in (403, 404) and channel is not None and channel.get("type") == "private":
+        action = (verb + (" to" if verb in ("post", "react") else "")) if write else "read"
         return ChannelAccessError(
             f"you are not a member of the private channel {channel['name']!r}, so Teams does "
-            f"not let you {(verb + (' to' if verb == 'post' else '')) if write else 'read'} it"
+            f"not let you {action} it"
         )
     if status == 403:
         return ChannelAccessError(
@@ -1180,6 +1267,10 @@ def format_channel_edit_draft_human(payload: dict[str, Any]) -> list[str]:
 def format_channel_edit_human(payload: dict[str, Any]) -> list[str]:
     message = payload.get("message") or {}
     return [f"Channel post edited: {(message.get('id') or payload.get('edited'))!r}"]
+
+
+def format_channel_react_human(payload: dict[str, Any]) -> list[str]:
+    return format_react_human(payload)
 
 
 def format_channel_delete_human(payload: dict[str, Any]) -> list[str]:
