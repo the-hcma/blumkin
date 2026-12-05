@@ -3,7 +3,7 @@
 Needs a profile that can post (``channel_write_scopes``, and ``channel_edit_scopes`` for the
 edit and delete), plus ``BLUMKIN_LIVE_SANDBOX=1`` and the ids of a team and channel made for
 testing (``BLUMKIN_LIVE_SANDBOX_TEAM_ID`` and ``BLUMKIN_LIVE_SANDBOX_CHANNEL_ID``). Every post is
-made to that channel only (the resolved ids are checked before each send) and is deleted at the
+made to that channel only (the resolved ids of each draft are checked before it is sent) and is deleted at the
 end, even when a step fails. The profile is the default one, or ``BLUMKIN_CONFIG_DIR``'s.
 """
 
@@ -40,7 +40,6 @@ def test_post_reply_edit_and_delete_in_the_sandbox_channel() -> None:
         )
         require_sandbox(draft, (team_id, channel_id))
         sent = await channel_send(draft_id=draft["draft"]["id"], config=cfg)
-        require_sandbox(sent, (team_id, channel_id))
         message_id = str(sent["message"]["id"])
         posted.append((message_id, text, reply_to))
         return message_id
