@@ -112,6 +112,7 @@ def test_the_reaction_list_is_fixed_and_sorted() -> None:
         ("❤", "heart"),
         ("😆", "laugh"),
         ("😢", "sad"),
+        ("🙁", "sad"),
     ],
 )
 def test_a_reaction_is_a_name_or_its_emoji(given: str, want: str) -> None:
@@ -347,7 +348,7 @@ def test_a_private_channel_refusal_says_react_to_it(
         _react(cfg)
 
 
-def test_the_wire_value_is_the_emoji_graph_documents() -> None:
+def test_the_wire_value_is_the_emoji_for_each_name() -> None:
     from blumkin.reactions import wire_reaction
 
-    assert [wire_reaction(name) for name in REACTION_TYPES] == ["😠", "❤️", "😆", "👍", "🙁", "😮"]
+    assert [wire_reaction(name) for name in REACTION_TYPES] == ["😠", "❤️", "😆", "👍", "😢", "😮"]
