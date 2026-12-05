@@ -1294,7 +1294,10 @@ async def _person_for_new_chat(
                 f"{cause} ({who} is a guest account, so blumkin cannot start the chat yet: "
                 f"{hint}. Or start it once in Teams, then draft with --with again)"
             )
-        user, role = entry[0], "guest"
+        role = "guest"
+    if entry is not None:
+        # The object id is always a valid bind key; a converted member's `#EXT#` UPN is not.
+        user = entry[0]
     return {
         "display_name": person.get("display_name") or name,
         "email": person.get("email"),

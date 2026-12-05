@@ -103,7 +103,7 @@ def test_a_guest_one_on_one_binds_the_object_id_with_the_guest_role(
     assert "#" not in "".join(binds)
 
 
-def test_a_member_keeps_the_owner_role_and_the_upn_bind(
+def test_a_member_keeps_the_owner_role_and_binds_by_object_id(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _no_chat(monkeypatch)
@@ -117,9 +117,7 @@ def test_a_member_keeps_the_owner_role_and_the_upn_bind(
     asyncio.run(chat_send(draft_id=draft["draft"]["id"], config=cfg))
     created = cast(Any, client.chats.post.await_args).args[0]
     assert [m.roles for m in created.members] == [["owner"], ["owner"]]
-    assert (
-        created.members[1].additional_data["user@odata.bind"].endswith("('sam.rivera@example.com')")
-    )
+    assert created.members[1].additional_data["user@odata.bind"].endswith("('sam-oid')")
 
 
 def test_a_converted_member_with_an_ext_upn_is_an_owner_not_a_guest(
@@ -136,6 +134,7 @@ def test_a_converted_member_with_an_ext_upn_is_an_owner_not_a_guest(
     asyncio.run(chat_send(draft_id=draft["draft"]["id"], config=cfg))
     created = cast(Any, client.chats.post.await_args).args[0]
     assert [m.roles for m in created.members] == [["owner"], ["owner"]]
+    assert created.members[1].additional_data["user@odata.bind"].endswith("('gus-oid')")
 
 
 def test_a_guest_with_a_custom_upn_is_found_by_user_type(
@@ -184,7 +183,9 @@ def test_a_guest_in_a_group_gets_the_guest_role(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _people(monkeypatch, {"Sam Rivera": _SAM, "Gus": _GUEST})
-    client = _client(lookup=AsyncMock(return_value=SimpleNamespace(id="gus-oid")))
+    client = _client(
+        lookup=AsyncMock(side_effect=[SimpleNamespace(id="sam-oid"), SimpleNamespace(id="gus-oid")])
+    )
     _use(monkeypatch, client)
     cfg = _cfg(tmp_path)
     draft = asyncio.run(chat_draft(with_name=["Sam Rivera", "Gus"], text="hi", config=cfg))
