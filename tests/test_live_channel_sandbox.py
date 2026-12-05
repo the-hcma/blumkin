@@ -2,9 +2,12 @@
 
 Needs a profile that can post (``channel_write_scopes``, and ``channel_edit_scopes`` for the
 edit and delete), plus ``BLUMKIN_LIVE_SANDBOX=1`` and the ids of a team and channel made for
-testing (``BLUMKIN_LIVE_SANDBOX_TEAM_ID`` and ``BLUMKIN_LIVE_SANDBOX_CHANNEL_ID``). Every post is
-made to that channel only (the resolved ids of each draft are checked before it is sent) and is deleted at the
-end, even when a step fails. The profile is the default one, or ``BLUMKIN_CONFIG_DIR``'s.
+testing (``BLUMKIN_LIVE_SANDBOX_TEAM_ID`` and ``BLUMKIN_LIVE_SANDBOX_CHANNEL_ID``). Every
+post is made to that channel only (the resolved ids of each draft are checked before it is
+sent). Each post the test saw succeed is deleted at the end, even when a later step fails. A send
+that raises (a timeout, say) may still have posted: its error names the run's tag so the
+leftover can be found and removed by hand. The profile is the default one, or
+``BLUMKIN_CONFIG_DIR``'s.
 """
 
 from __future__ import annotations
@@ -39,7 +42,13 @@ def test_post_reply_edit_and_delete_in_the_sandbox_channel() -> None:
             team=team_id, channel=channel_id, text=text, reply_to=reply_to, config=cfg
         )
         require_sandbox(draft, (team_id, channel_id))
-        sent = await channel_send(draft_id=draft["draft"]["id"], config=cfg)
+        try:
+            sent = await channel_send(draft_id=draft["draft"]["id"], config=cfg)
+        except Exception as err:
+            raise AssertionError(
+                f"the send failed ({err!r}); a post whose text starts with "
+                f"'blumkin live test {tag}' may be in the sandbox channel: delete it by hand"
+            ) from err
         message_id = str(sent["message"]["id"])
         posted.append((message_id, text, reply_to))
         return message_id
