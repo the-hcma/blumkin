@@ -287,6 +287,7 @@ class WorkspaceProvider(Protocol):
         chat_id: str | None = None,
         body_type: str | None = None,
         topic: str | None = None,
+        attach: Sequence[str] | None = None,
     ) -> dict[str, Any]: ...
 
     async def chat_edit(self, *, draft_id: str) -> dict[str, Any]: ...

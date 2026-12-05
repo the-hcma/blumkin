@@ -400,6 +400,7 @@ def _odata_error(status: int) -> Exception:
 
 def _ms_item(item_id: str, name: str, *, folder: bool) -> SimpleNamespace:
     return SimpleNamespace(
+        e_tag=None,
         id=item_id,
         name=name,
         web_url="u",

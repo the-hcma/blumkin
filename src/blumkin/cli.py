@@ -9192,6 +9192,16 @@ def chat_react_cmd(
     help="Name of the new group chat (only with two or more --with; at most 250 characters).",
 )
 @click.option(
+    "--attach",
+    "attach",
+    multiple=True,
+    type=click.Path(dir_okay=False, path_type=str),
+    help=(
+        "Local file to attach (repeat for several, at most 10; Microsoft Teams only). Uploaded to "
+        "your OneDrive and shared read-only with the chat's members when `chat send` runs."
+    ),
+)
+@click.option(
     "--chat-id",
     "chat_id",
     default=None,
@@ -9216,6 +9226,7 @@ def chat_draft_cmd(
     ctx: click.Context,
     with_names: tuple[str, ...],
     topic: str | None,
+    attach: tuple[str, ...],
     chat_id: str | None,
     text: str,
     body_type: str,
@@ -9234,6 +9245,7 @@ def chat_draft_cmd(
         {
             "with": with_names or None,
             "topic": topic,
+            "attach": attach or None,
             "chat_id": chat_id,
             "text": text,
             "body_type": body_type,

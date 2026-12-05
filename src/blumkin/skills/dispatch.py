@@ -424,7 +424,7 @@ def _zone(tz_name: str | None, config: BlumkinConfig) -> ZoneInfo:
     return ZoneInfo(tz_name or config.default_tz)
 
 
-def _as_list(value: Any, *, split_commas: bool = True) -> list[str]:
+def _as_list(value: Any, *, split_commas: bool = True, strip: bool = True) -> list[str]:
     """Normalize a CLI-repeated or MCP-array arg value into a flat list of strings.
 
     Click's ``multiple=True`` never splits on commas itself, so a single
@@ -444,7 +444,7 @@ def _as_list(value: Any, *, split_commas: bool = True) -> list[str]:
         # treated as "no attachment" - an empty shell variable in
         # `--attach "$maybe_unset"` should error, not silently send with nothing
         # attached.
-        return [part.strip() for part in parts]
+        return [part.strip() if strip else part for part in parts]
     result: list[str] = []
     for part in parts:
         result.extend(piece.strip() for piece in part.split(",") if piece.strip())
@@ -482,7 +482,8 @@ def _coerce(value: Any, *, arg: dict[str, Any], tz_name: str | None, config: Blu
         # only reached by a `multiple` arg with no such override (`--attach`, and
         # `chat.draft`'s `--with`), where a bare string is one whole value and a literal
         # comma in it (a filename, a "Last, First" display name) must not be a separator.
-        return _as_list(value, split_commas=False)
+        # An arg marked `keep_whitespace` (a file path) is passed through untrimmed.
+        return _as_list(value, split_commas=False, strip=not arg.get("keep_whitespace"))
     if arg_type == "email" and isinstance(value, str) and "," in value:
         return _as_list(value)
     if arg_type == "flag":

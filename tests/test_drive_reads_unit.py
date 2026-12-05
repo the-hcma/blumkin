@@ -298,6 +298,7 @@ def _ms_item(
     ext = name.rsplit(".", 1)
     mime = "application/octet-stream" if len(ext) == 2 and not folder else None
     return SimpleNamespace(
+        e_tag=None,
         id=item_id,
         name=name,
         size=10,

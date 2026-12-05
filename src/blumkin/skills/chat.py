@@ -43,6 +43,13 @@ from blumkin.attachments import (
     write_new_private_file,
 )
 from blumkin.auth import effective_scopes
+from blumkin.chat_files import (
+    attachment_lines,
+    attachment_plan,
+    message_with_files,
+    share_with_members,
+    upload_files,
+)
 from blumkin.chat_match import partial_message, skip_reasons, skipped_summary
 from blumkin.compose_state import (
     claim_draft,
@@ -383,6 +390,7 @@ async def chat_draft(
     chat_id: str | None = None,
     body_type: str | None = None,
     topic: str | None = None,
+    attach: Sequence[str] | None = None,
     config: BlumkinConfig | None = None,
 ) -> dict[str, Any]:
     """Compose a new chat message locally, without sending it (issue #365).
@@ -399,8 +407,12 @@ async def chat_draft(
     Two or more ``--with`` start a group chat (issue #861): every person is looked up as for a
     one-on-one chat, any ambiguous, unknown or guest one is refused, and the draft only lists the
     members. Nothing is created until ``chat.send``.
+
+    ``attach`` lists local files (issue #863): each is checked and listed now, and uploaded to
+    OneDrive and shared read-only with the chat's members only when the draft is sent.
     """
     cfg = config or load_config()
+    files = attachment_plan(attach, config=cfg)
     names = _with_names(with_name)
     group = len(names) > 1
     if group and (chat_id or "").strip():
@@ -446,6 +458,8 @@ async def chat_draft(
         content["new_chat"] = new_chat
     if new_group is not None:
         content["new_group"] = new_group
+    if files:
+        content["attachments"] = files
     record_composed(cfg, draft_id, content=content)
     draft: dict[str, Any] = {
         "body_type": kind,
@@ -460,6 +474,8 @@ async def chat_draft(
     if new_group is not None:
         draft["creates_chat"] = True
         draft["new_group"] = new_group
+    if files:
+        draft["attachments"] = [{"name": item["name"], "size": item["size"]} for item in files]
     return {
         "chat": chat,
         "draft": draft,
@@ -809,33 +825,102 @@ async def chat_send(
     cfg = config or load_config()
     draft = _require_chat_draft(cfg, draft_id, kind="send")
     item_body = _chat_item_body(draft, config=cfg)
+    files = draft.get("attachments") or []
+    if files and not getattr(cfg, "docs_scopes", False):
+        from blumkin.skills.errors import ScopeAddonDisabledError
+
+        # The toggle is checked again now: it may have been turned off since the draft.
+        raise ScopeAddonDisabledError(
+            "this draft has files, and uploading them needs docs_scopes = true (Files.ReadWrite); "
+            "nothing was uploaded or sent."
+        )
     client = create_graph_client(cfg)
     new_chat = draft.get("new_chat")
     new_group = draft.get("new_group")
+    # A draft with files is claimed before anything is uploaded, so two sends of it cannot both
+    # upload; the claim is released when nothing was posted (a retry reuses the uploads).
+    claimed = False
+    if files:
+        # Long enough to outlast the uploads (assumed at least 200 KB a second) and the create.
+        hold = _CLAIM_SECONDS + min(6 * 3600, sum(int(f["size"]) for f in files) // 200_000)
+        if not claim_draft(cfg, draft_id, ttl_seconds=hold):
+            raise ValueError(
+                f"draft {draft_id!r} is already being sent, or an earlier send has an unknown "
+                f"result; check `chat find` before trying again, or wait {hold} seconds"
+            )
+        claimed = True
+    try:
+        if (
+            files
+            and isinstance(new_group, dict)
+            and not composed_content(cfg, _created_chat_key(draft_id))
+        ):
+            # Refuse a group that cannot be created before any file is uploaded.
+            await _group_members(client, new_group)
+        # Files go up first, before any chat is created: an upload that fails leaves nothing
+        # posted and no empty chat behind.
+        uploaded = await upload_files(files, draft_id=draft_id, config=cfg) if files else []
+    except BaseException:
+        if claimed:
+            release_claim(cfg, draft_id)
+        raise
+    remembered = True
     if isinstance(new_chat, dict):
         # The first message to someone with no chat: creating the chat is part of the
         # notifying step, so it happens here and never in `chat draft`.
-        target_id = await _create_one_on_one_chat(client, new_chat)
+        try:
+            target_id = await _create_one_on_one_chat(client, new_chat)
+        except BaseException:
+            if claimed:
+                release_claim(cfg, draft_id)
+            raise
     elif isinstance(new_group, dict):
-        target_id, remembered = await _claimed_group_chat(cfg, draft_id, client, new_group)
+        target_id, remembered = await _claimed_group_chat(
+            cfg, draft_id, client, new_group, already_claimed=claimed
+        )
     else:
         target_id = str(draft["chat_id"])
     message = ChatMessage(body=item_body)
     if draft.get("mentions"):
         message.mentions = graph_mentions(draft["mentions"])
-    try:
-        created = await client.me.chats.by_chat_id(target_id).messages.post(message)
-    except BaseException as err:
+
+    def settle(err: BaseException, *, may_have_posted: bool) -> None:
+        """Release the claim when a retry is safe; a message that may have gone out keeps it."""
+        unsent = _provably_unsent(err, local_refusal=not may_have_posted)
+        retry_safe = not may_have_posted or unsent
         if isinstance(new_group, dict):
-            if remembered:
-                release_claim(cfg, draft_id)  # a retry posts into this chat, never a new one
-            else:
+            if not remembered:
+                outcome = (
+                    "may or may not have been posted (check `chat find` first)"
+                    if may_have_posted and not unsent
+                    else "was not posted"
+                )
                 raise RuntimeError(
-                    f"the group chat {target_id!r} was created but the message was not posted, "
+                    f"the group chat {target_id!r} was created but the message {outcome}, "
                     "and blumkin could not remember the chat. Do not send this draft again (it "
                     "would create a second group): send to the existing chat with "
                     f"`chat draft --chat-id {target_id}`"
                 ) from err
+            if retry_safe:
+                release_claim(cfg, draft_id)  # a retry posts into this chat, never a new one
+        elif claimed and retry_safe:
+            release_claim(cfg, draft_id)
+
+    try:
+        if uploaded:
+            await share_with_members(client, target_id, uploaded, config=cfg)
+            message.body, message.attachments = message_with_files(item_body, uploaded)
+    except BaseException as err:
+        settle(err, may_have_posted=False)  # nothing has been posted yet
+        raise
+    try:
+        # One attempt: the client's automatic retry would re-send a message that may have gone
+        # out, and then a final 4xx would look like "nothing was posted".
+        created = await client.me.chats.by_chat_id(target_id).messages.post(
+            message, request_configuration=single_attempt()
+        )
+    except BaseException as err:
+        settle(err, may_have_posted=True)
         raise
     if created is None:
         raise RuntimeError("chat message create returned empty response")
@@ -843,6 +928,8 @@ async def chat_send(
         "chat_id": target_id,
         "message": _message_to_dict(created),
     }
+    if uploaded:
+        payload["attached"] = [{"name": item["name"], "size": item["size"]} for item in uploaded]
     if isinstance(new_chat, dict):
         payload["created_chat"] = True
     if isinstance(new_group, dict):
@@ -930,6 +1017,7 @@ def format_draft_human(payload: dict[str, Any]) -> list[str]:
             who = sanitize_terminal(str(person.get("display_name") or ""))
             email = sanitize_terminal(str(person.get("email") or ""))
             lines.append(f"    - {who} <{email}>")
+    lines.extend(attachment_lines(draft.get("attachments") or []))
     if payload.get("partial"):
         lines.append("  (target resolution was partial; some chats were skipped)")
     return lines
@@ -1458,7 +1546,12 @@ _CLAIM_SECONDS = 600
 
 
 async def _claimed_group_chat(
-    config: BlumkinConfig, draft_id: str, client: Any, group: dict[str, Any]
+    config: BlumkinConfig,
+    draft_id: str,
+    client: Any,
+    group: dict[str, Any],
+    *,
+    already_claimed: bool = False,
 ) -> tuple[str, bool]:
     """Claim the draft, then create (or recall) its group chat; returns ``(chat_id, remembered)``.
 
@@ -1468,7 +1561,7 @@ async def _claimed_group_chat(
     when nothing was created (a local refusal, a Graph 4xx, a sign-in or connect failure); any
     other failure keeps it, because the chat may exist.
     """
-    if not claim_draft(config, draft_id, ttl_seconds=_CLAIM_SECONDS):
+    if not already_claimed and not claim_draft(config, draft_id, ttl_seconds=_CLAIM_SECONDS):
         raise ValueError(
             f"draft {draft_id!r} is already being sent, or an earlier send has an unknown "
             f"result; check `chat find` before trying again, or wait {_CLAIM_SECONDS} seconds"
@@ -1478,11 +1571,21 @@ async def _claimed_group_chat(
             _create_group_chat(config, draft_id, client, group), timeout=_CREATE_BUDGET_SECONDS
         )
     except BaseException as err:
-        status = getattr(err, "response_status_code", None)
-        refused = isinstance(err, ODataError) and status is not None and 400 <= int(status) < 500
-        if isinstance(err, ValueError) or refused or failed_before_send(err):
+        if _provably_unsent(err):
             release_claim(config, draft_id)  # provably nothing was created
         raise
+
+
+def _provably_unsent(err: BaseException, *, local_refusal: bool = True) -> bool:
+    """True when ``err`` shows the request never took effect (a local refusal, a Graph 4xx, or a
+    failure before anything was sent); any other failure may have gone through.
+
+    ``local_refusal`` is false for a request that was sent: a ``ValueError`` then may be an
+    unreadable answer to a request that took effect, so it proves nothing.
+    """
+    status = getattr(err, "response_status_code", None)
+    refused = isinstance(err, ODataError) and status is not None and 400 <= int(status) < 500
+    return (local_refusal and isinstance(err, ValueError)) or refused or failed_before_send(err)
 
 
 async def _create_group_chat(
@@ -1501,17 +1604,7 @@ async def _create_group_chat(
         return str(known["chat_id"]), True
     # Revalidated now, like the message text: the policy may have changed since the draft.
     topic = _clean_topic(group.get("topic"), config=config)
-    me = await client.me.get()
-    if me is None or not me.id:
-        raise RuntimeError("could not read the signed-in user to start a chat")
-    own = {str(me.id).lower(), str(getattr(me, "user_principal_name", "") or "").lower()}
-    others = [person for person in group["members"] if str(person["user"]).lower() not in own]
-    if len(others) < 2:
-        # Raised before anything is created: listing yourself leaves too few other people.
-        raise ValueError(
-            "a group chat needs at least two people besides you; you are one of the --with "
-            "names. Draft again with two other people, or use a single --with for a one-on-one"
-        )
+    me, others = await _group_members(client, group)
     members: list[ConversationMember] = [_member_bind(str(me.id))]
     members.extend(_member_bind(person["user"], person.get("role", "owner")) for person in others)
     created = await client.chats.post(
@@ -1525,6 +1618,24 @@ async def _create_group_chat(
     except OSError:
         return str(created.id), False
     return str(created.id), True
+
+
+async def _group_members(client: Any, group: dict[str, Any]) -> tuple[Any, list[dict[str, Any]]]:
+    """The signed-in user and the other people of a group draft; refuses when fewer than two.
+
+    Raised before anything is created: listing yourself leaves too few other people.
+    """
+    me = await client.me.get()
+    if me is None or not me.id:
+        raise RuntimeError("could not read the signed-in user to start a chat")
+    own = {str(me.id).lower(), str(getattr(me, "user_principal_name", "") or "").lower()}
+    others = [person for person in group["members"] if str(person["user"]).lower() not in own]
+    if len(others) < 2:
+        raise ValueError(
+            "a group chat needs at least two people besides you; you are one of the --with "
+            "names. Draft again with two other people, or use a single --with for a one-on-one"
+        )
+    return me, others
 
 
 async def _people_for_group(names: list[str], *, config: BlumkinConfig) -> list[dict[str, Any]]:
