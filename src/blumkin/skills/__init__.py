@@ -1038,7 +1038,7 @@ SKILLS: list[SkillSpec] = [
                 "name": "--expected-text",
                 "required": True,
                 "type": "string",
-                "note": "must match the current body (after trimming; empty only if it has no text)",
+                "note": "must match the current body (trimmed); empty only if it has no text",
             },
             {
                 "name": "--message-id",
@@ -1376,7 +1376,7 @@ SKILLS: list[SkillSpec] = [
                 "name": "--expected-text",
                 "required": True,
                 "type": "string",
-                "note": "must match the current body (after trimming; empty only if it has no text)",
+                "note": "must match the current body (trimmed); empty only if it has no text",
             },
             {"name": "--message-id", "required": True, "type": "string"},
             {
