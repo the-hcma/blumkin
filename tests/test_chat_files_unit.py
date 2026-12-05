@@ -444,6 +444,91 @@ def test_a_group_draft_with_files_claims_once_and_posts(
     assert payload["created_chat"] == "group" and payload["attached"][0]["name"] == "report.pdf"
     assert world.calls.index("upload report.pdf") < world.calls.index("create chat")
     assert world.calls[-1] == "post message"
+    created = cast(Any, world.client.chats.post.await_args).args[0]
+    binds = [m.additional_data["user@odata.bind"] for m in created.members]
+    assert binds == [
+        "https://graph.microsoft.com/v1.0/users('me-id')",
+        "https://graph.microsoft.com/v1.0/users('s@x.com')",
+        "https://graph.microsoft.com/v1.0/users('d@x.com')",
+    ]
+    assert payload["chat_id"] == "new-chat"
+    world.client.me.chats.by_chat_id.assert_called_with("new-chat")
+
+
+def test_a_group_that_cannot_be_created_uploads_nothing(
+    world: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    people = [
+        {"display_name": "Me", "email": "me@x.com", "user": "me-id"},
+        {"display_name": "Sam", "email": "s@x.com", "user": "s@x.com"},
+    ]
+    monkeypatch.setattr("blumkin.skills.chat._people_for_group", AsyncMock(return_value=people))
+    draft = asyncio.run(
+        chat_draft(
+            with_name=["Me", "Sam"], text="hi", attach=[str(_file(tmp_path))], config=world.cfg
+        )
+    )
+    with pytest.raises(ValueError, match="at least two people besides you"):
+        asyncio.run(chat_send(draft_id=draft["draft"]["id"], config=world.cfg))
+    assert world.drive.uploads == [] and "create chat" not in world.calls
+
+
+def test_a_post_with_an_unknown_outcome_keeps_the_claim(world: Any, tmp_path: Path) -> None:
+    draft_id = _draft(world.cfg, _file(tmp_path))["draft"]["id"]
+    world.client.me.chats.by_chat_id.return_value.messages.post = AsyncMock(
+        side_effect=TimeoutError("no answer")
+    )
+    with pytest.raises(TimeoutError):
+        asyncio.run(chat_send(draft_id=draft_id, config=world.cfg))
+    with pytest.raises(ValueError, match="already being sent"):
+        asyncio.run(chat_send(draft_id=draft_id, config=world.cfg))
+
+
+def test_a_post_refused_by_graph_releases_the_claim(world: Any, tmp_path: Path) -> None:
+    draft_id = _draft(world.cfg, _file(tmp_path))["draft"]["id"]
+    world.client.me.chats.by_chat_id.return_value.messages.post = AsyncMock(
+        side_effect=ODataError(response_status_code=403, error=MainError(message="no"))
+    )
+    with pytest.raises(ODataError):
+        asyncio.run(chat_send(draft_id=draft_id, config=world.cfg))
+    world.client.me.chats.by_chat_id.return_value.messages.post = AsyncMock(
+        return_value=SimpleNamespace(
+            id="m", body=None, created_date_time="2026-12-05T12:00:00Z", from_=None
+        )
+    )
+    asyncio.run(chat_send(draft_id=draft_id, config=world.cfg))
+
+
+def test_attach_reaches_the_provider_as_a_list_through_the_skill_runner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from blumkin.providers.kind import ProviderKind
+    from blumkin.skills.dispatch import run_skill
+
+    seen: dict[str, Any] = {}
+
+    async def fake(self: Any, **kwargs: Any) -> dict[str, Any]:
+        seen.update(kwargs)
+        return {"draft": {"id": "d"}}
+
+    monkeypatch.setattr("blumkin.providers.microsoft.MicrosoftWorkspaceProvider.chat_draft", fake)
+    cfg = SimpleNamespace(
+        provider=ProviderKind.MICROSOFT,
+        account_type="organizational",
+        wo1162425_scopes=True,
+        channel_scopes=False,
+        channel_write_scopes=False,
+        channel_edit_scopes=False,
+        docs_scopes=True,
+    )
+    asyncio.run(
+        run_skill(
+            "chat.draft",
+            {"text": "hi", "chat_id": "c", "attach": ["/tmp/a b.txt", "/tmp/c.txt"]},
+            config=cast(Any, cfg),
+        )
+    )
+    assert seen["attach"] == ["/tmp/a b.txt", "/tmp/c.txt"]
 
 
 def test_a_markdown_body_is_not_escaped_again_and_keeps_its_formatting(
