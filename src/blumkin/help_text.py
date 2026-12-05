@@ -2196,6 +2196,19 @@ You are added automatically, so name at least two other people. Group chats are
 Microsoft Teams only. Use ASCII hyphens in `--text`, not em dashes.
 """
 
+CHAT_REACT_EPILOG = """
+Examples:
+
+\b
+  blumkin chat react --chat-id CHAT_ID --message-id MSG_ID --reaction heart --yes
+  blumkin chat react --chat-id CHAT_ID --message-id MSG_ID --reaction heart --remove --yes
+
+Reacts with one of angry, heart, laugh, like, sad or surprised (or the emoji itself). The other
+people in the chat see it and the author may be notified, hence `--yes`. The message is read
+first, so a wrong id or a deleted one is refused before anything is sent. Needs
+`wo1162425_scopes = true` (Chat.ReadWrite). `--remove` takes your reaction back.
+"""
+
 CHAT_EDIT_DRAFT_EPILOG = """
 Example:
 
@@ -2314,6 +2327,21 @@ Soft-deletes one of your own posts. `--expected-text` must equal the post's curr
 it with `channel last` or `channel thread` first); a mismatch is refused, as is another person's
 post, before anything is deleted. For one of your replies also pass `--reply-to`. Needs
 `channel_edit_scopes = true` (ChannelMessage.ReadWrite); a refusal for a missing scope names it.
+"""
+
+CHANNEL_REACT_EPILOG = """
+Examples:
+
+\b
+  blumkin channel react --team "Platform" --channel "General" --message-id POST_ID \
+    --reaction like --yes
+  blumkin channel react --team "Platform" --channel "General" --message-id POST_ID \
+    --reaction like --remove --yes
+
+Reacts with one of angry, heart, laugh, like, sad or surprised (or the emoji itself). Everyone in
+the channel sees it and the author may be notified, hence `--yes`. The message is read first, so
+a wrong id or a deleted one is refused before anything is sent. For a reply also pass
+`--reply-to`. Needs `channel_write_scopes = true`. `--remove` takes your reaction back.
 """
 
 CHANNEL_LAST_EPILOG = """

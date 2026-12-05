@@ -342,6 +342,23 @@ class GoogleWorkspaceProvider:
             chat_id=chat_id, expected_text=expected_text, message_id=message_id, config=self._config
         )
 
+    async def chat_react(
+        self, *, chat_id: str, message_id: str, reaction: str, remove: bool = False
+    ) -> dict[str, Any]:
+        return self._channels_unsupported("chat react")
+
+    async def channel_react(
+        self,
+        *,
+        team: str,
+        channel: str,
+        message_id: str,
+        reaction: str,
+        remove: bool = False,
+        reply_to: str | None = None,
+    ) -> dict[str, Any]:
+        return self._channels_unsupported("channel react")
+
     async def channel_last(
         self,
         *,

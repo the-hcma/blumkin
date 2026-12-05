@@ -47,7 +47,7 @@ CHANNEL_SKILLS: frozenset[str] = frozenset(
 
 # Skills that need the Microsoft `channel_write_scopes` opt-in (issue #856): composing and
 # posting to a channel. Off by default, separate from the read toggle.
-CHANNEL_WRITE_SKILLS: frozenset[str] = frozenset({"channel.draft", "channel.send"})
+CHANNEL_WRITE_SKILLS: frozenset[str] = frozenset({"channel.draft", "channel.react", "channel.send"})
 
 # Skills that need the Microsoft `channel_edit_scopes` opt-in (issue #860): editing and
 # deleting your own channel posts, which Graph allows only with ChannelMessage.ReadWrite (a
@@ -64,6 +64,7 @@ WO1162425_SKILLS: frozenset[str] = frozenset(
         "chat.draft",
         "chat.edit",
         "chat.edit-draft",
+        "chat.react",
         "chat.send",
         "meeting.get",
         "meeting.transcription",
@@ -85,6 +86,7 @@ PERSONAL_ACCOUNT_UNSUPPORTED_SKILLS: frozenset[str] = frozenset(
         "channel.edit-draft",
         "channel.last",
         "channel.list",
+        "channel.react",
         "channel.send",
         "channel.thread",
         "chat.attachments",
@@ -95,6 +97,7 @@ PERSONAL_ACCOUNT_UNSUPPORTED_SKILLS: frozenset[str] = frozenset(
         "chat.edit-draft",
         "chat.find",
         "chat.last",
+        "chat.react",
         "chat.send",
         "meeting.get",
         "meeting.transcription",
@@ -1015,6 +1018,46 @@ SKILLS: list[SkillSpec] = [
         ],
     ),
     SkillSpec(
+        id="channel.react",
+        cli=["blumkin", "channel", "react"],
+        summary=(
+            "React to (or with --remove take back a reaction from) a channel post or reply "
+            "(requires channel_write_scopes; Microsoft only)"
+        ),
+        mutates=True,
+        notifies_others=True,
+        scopes=["ChannelMessage.Send"],
+        args=[
+            {"name": "--channel", "required": True, "type": "string", "note": "name or id"},
+            {
+                "name": "--message-id",
+                "required": True,
+                "type": "string",
+                "note": "id of the post, or of the reply with --reply-to",
+            },
+            {
+                "name": "--reaction",
+                "required": True,
+                "type": "string",
+                "note": "one of angry, heart, laugh, like, sad, surprised (or its emoji)",
+            },
+            {"name": "--remove", "required": False, "type": "flag"},
+            {
+                "name": "--reply-to",
+                "required": False,
+                "type": "string",
+                "note": "id of the post that starts the thread, when reacting to a reply",
+            },
+            {
+                "name": "--team",
+                "required": True,
+                "type": "string",
+                "note": "name or id of a team you belong to; refuses if several match",
+            },
+            {"name": "--yes", "required": True, "type": "flag"},
+        ],
+    ),
+    SkillSpec(
         id="channel.send",
         cli=["blumkin", "channel", "send"],
         summary=(
@@ -1304,6 +1347,29 @@ SKILLS: list[SkillSpec] = [
                 "type": "flag",
                 "note": "accept a unique --with match although some chats could not be checked",
             },
+        ],
+    ),
+    SkillSpec(
+        id="chat.react",
+        cli=["blumkin", "chat", "react"],
+        summary=(
+            "React to (or with --remove take back a reaction from) a chat message "
+            "(requires wo1162425_scopes; Microsoft only)"
+        ),
+        mutates=True,
+        notifies_others=True,
+        scopes=["Chat.ReadWrite"],
+        args=[
+            {"name": "--chat-id", "required": True, "type": "string"},
+            {"name": "--message-id", "required": True, "type": "string"},
+            {
+                "name": "--reaction",
+                "required": True,
+                "type": "string",
+                "note": "one of angry, heart, laugh, like, sad, surprised (or its emoji)",
+            },
+            {"name": "--remove", "required": False, "type": "flag"},
+            {"name": "--yes", "required": True, "type": "flag"},
         ],
     ),
     SkillSpec(
