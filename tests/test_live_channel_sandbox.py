@@ -17,7 +17,7 @@ import uuid
 from typing import Any
 
 import pytest
-from live_sandbox import require_sandbox, require_sandbox_ids
+from live_sandbox import delete_all, require_sandbox, require_sandbox_ids
 
 from blumkin.config import load_config
 from blumkin.skills.channel import (
@@ -34,8 +34,12 @@ pytestmark = pytest.mark.live
 def test_post_reply_edit_and_delete_in_the_sandbox_channel() -> None:
     team_id, channel_id = require_sandbox_ids()
     cfg = load_config()
+    if not (cfg.channel_write_scopes and cfg.channel_edit_scopes):
+        # These calls skip the dispatcher's toggle checks, so a profile without both would post
+        # and then be unable to edit or delete its own posts.
+        pytest.skip("the profile needs channel_write_scopes and channel_edit_scopes")
     tag = uuid.uuid4().hex[:8]
-    posted: list[tuple[str, str, str | None]] = []  # (message id, current text, reply_to)
+    posted: list[tuple[str, list[str], str | None]] = []  # (id, texts it may have, reply_to)
 
     async def post(text: str, reply_to: str | None = None) -> str:
         draft = await channel_draft(
@@ -50,7 +54,7 @@ def test_post_reply_edit_and_delete_in_the_sandbox_channel() -> None:
                 f"'blumkin live test {tag}' may be in the sandbox channel: delete it by hand"
             ) from err
         message_id = str(sent["message"]["id"])
-        posted.append((message_id, text, reply_to))
+        posted.append((message_id, [text], reply_to))
         return message_id
 
     async def run() -> None:
@@ -61,31 +65,26 @@ def test_post_reply_edit_and_delete_in_the_sandbox_channel() -> None:
             team=team_id, channel=channel_id, message_id=root, text=edited, config=cfg
         )
         require_sandbox(edit_draft, (team_id, channel_id))
+        # The edit may be applied though its answer is lost: either text may be the current one.
+        posted[0] = (root, [edited, posted[0][1][0]], None)
         await channel_edit(draft_id=edit_draft["draft"]["id"], config=cfg)
-        posted[0] = (root, edited, None)
         assert reply != root
 
-    async def clean_up() -> list[str]:
-        failures: list[str] = []
-        for message_id, text, reply_to in reversed(posted):  # replies before their post
-            try:
-                await channel_delete(
-                    team=team_id,
-                    channel=channel_id,
-                    message_id=message_id,
-                    expected_text=text,
-                    reply_to=reply_to,
-                    config=cfg,
-                )
-            except Exception as err:  # keep going: delete as many as possible
-                failures.append(f"{message_id}: {err}")
-        return failures
+    async def delete(message_id: str, text: str, reply_to: str | None) -> object:
+        return await channel_delete(
+            team=team_id,
+            channel=channel_id,
+            message_id=message_id,
+            expected_text=text,
+            reply_to=reply_to,
+            config=cfg,
+        )
 
     async def main() -> Any:
         try:
             await run()
         finally:
-            failures = await clean_up()
+            failures = await delete_all(posted, delete)
             assert not failures, f"left test posts in the sandbox channel: {failures}"
 
     asyncio.run(main())

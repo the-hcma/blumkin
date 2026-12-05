@@ -8,7 +8,7 @@ not exactly those, so a test cannot post anywhere else however it was written.
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
 import pytest
@@ -51,3 +51,28 @@ def require_sandbox(result: Mapping[str, Any], ids: tuple[str, str]) -> None:
         raise NotTheSandboxError(
             "resolved a team or channel that is not the sandbox; nothing was posted"
         )
+
+
+async def delete_all(
+    posted: Sequence[tuple[str, Sequence[str], str | None]],
+    delete: Callable[[str, str, str | None], Awaitable[object]],
+) -> list[str]:
+    """Delete each recorded post, newest first (replies go before their post); returns failures.
+
+    A post lists every text it may have now: the one it was posted with, and the edited one when
+    an edit may have been applied though its answer was lost. Each is tried in turn, because the
+    delete refuses unless the text matches the current body. One that cannot be deleted is
+    reported, and the rest are still tried.
+    """
+    failures: list[str] = []
+    for message_id, texts, reply_to in reversed(posted):
+        errors: list[str] = []
+        for text in texts:
+            try:
+                await delete(message_id, text, reply_to)
+                break
+            except Exception as err:
+                errors.append(str(err))
+        else:
+            failures.append(f"{message_id}: {'; '.join(errors)}")
+    return failures

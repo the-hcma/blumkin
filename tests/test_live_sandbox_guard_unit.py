@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from live_sandbox import (
     CHANNEL,
     ENABLE,
     TEAM,
     NotTheSandboxError,
+    delete_all,
     require_sandbox,
     sandbox_ids,
 )
@@ -39,3 +42,33 @@ def test_a_result_for_the_sandbox_passes() -> None:
 def test_any_other_channel_is_refused(result: dict[str, object]) -> None:
     with pytest.raises(NotTheSandboxError):
         require_sandbox(result, ("t-1", "c-1"))
+
+
+def test_cleanup_tries_the_edited_text_when_the_edit_may_have_been_applied() -> None:
+    current = {"root": "edited", "reply": "reply"}
+    gone: list[str] = []
+
+    async def delete(message_id: str, text: str, reply_to: str | None) -> None:
+        if current[message_id] != text:
+            raise ValueError("expected text does not match")
+        gone.append(message_id)
+
+    posted = [("root", ["edited", "original"], None), ("reply", ["reply"], "root")]
+    assert asyncio.run(delete_all(posted, delete)) == []
+    assert gone == ["reply", "root"]  # the reply first
+
+
+def test_cleanup_reports_a_post_it_cannot_delete_and_keeps_going() -> None:
+    gone: list[str] = []
+
+    async def delete(message_id: str, text: str, reply_to: str | None) -> None:
+        if message_id == "reply":
+            raise RuntimeError("no permission")
+        gone.append(message_id)
+
+    posted = [("root", ["a"], None), ("reply", ["b"], "root")]
+    failures = asyncio.run(delete_all(posted, delete))
+    assert (
+        len(failures) == 1 and failures[0].startswith("reply: ") and "no permission" in failures[0]
+    )
+    assert gone == ["root"]
