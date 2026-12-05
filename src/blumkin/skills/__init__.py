@@ -1238,6 +1238,18 @@ SKILLS: list[SkillSpec] = [
         scopes=["Chat.Read", "People.Read"],
         args=[
             {
+                "name": "--attach",
+                "required": False,
+                "type": "string",
+                "multiple": True,
+                "note": (
+                    "Microsoft Teams only; a local file, repeated for several (at most 10). "
+                    "Needs docs_scopes (Files.ReadWrite). Checked and listed now; chat.send "
+                    "uploads each to your OneDrive and shares it read-only with the chat's "
+                    "members only (no link)"
+                ),
+            },
+            {
                 "name": "--body-type",
                 "required": False,
                 "type": "enum",

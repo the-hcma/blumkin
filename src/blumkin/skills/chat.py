@@ -43,6 +43,13 @@ from blumkin.attachments import (
     write_new_private_file,
 )
 from blumkin.auth import effective_scopes
+from blumkin.chat_files import (
+    attachment_lines,
+    attachment_plan,
+    message_with_files,
+    share_with_members,
+    upload_files,
+)
 from blumkin.chat_match import partial_message, skip_reasons, skipped_summary
 from blumkin.compose_state import (
     claim_draft,
@@ -383,6 +390,7 @@ async def chat_draft(
     chat_id: str | None = None,
     body_type: str | None = None,
     topic: str | None = None,
+    attach: Sequence[str] | None = None,
     config: BlumkinConfig | None = None,
 ) -> dict[str, Any]:
     """Compose a new chat message locally, without sending it (issue #365).
@@ -399,8 +407,12 @@ async def chat_draft(
     Two or more ``--with`` start a group chat (issue #861): every person is looked up as for a
     one-on-one chat, any ambiguous, unknown or guest one is refused, and the draft only lists the
     members. Nothing is created until ``chat.send``.
+
+    ``attach`` lists local files (issue #863): each is checked and listed now, and uploaded to
+    OneDrive and shared read-only with the chat's members only when the draft is sent.
     """
     cfg = config or load_config()
+    files = attachment_plan(attach, config=cfg)
     names = _with_names(with_name)
     group = len(names) > 1
     if group and (chat_id or "").strip():
@@ -446,6 +458,8 @@ async def chat_draft(
         content["new_chat"] = new_chat
     if new_group is not None:
         content["new_group"] = new_group
+    if files:
+        content["attachments"] = files
     record_composed(cfg, draft_id, content=content)
     draft: dict[str, Any] = {
         "body_type": kind,
@@ -460,6 +474,8 @@ async def chat_draft(
     if new_group is not None:
         draft["creates_chat"] = True
         draft["new_group"] = new_group
+    if files:
+        draft["attachments"] = [{"name": item["name"], "size": item["size"]} for item in files]
     return {
         "chat": chat,
         "draft": draft,
@@ -812,6 +828,10 @@ async def chat_send(
     client = create_graph_client(cfg)
     new_chat = draft.get("new_chat")
     new_group = draft.get("new_group")
+    files = draft.get("attachments") or []
+    # Files go up first, before any chat is created: an upload that fails leaves nothing posted
+    # and no empty chat behind.
+    uploaded = await upload_files(files, draft_id=draft_id, config=cfg) if files else []
     if isinstance(new_chat, dict):
         # The first message to someone with no chat: creating the chat is part of the
         # notifying step, so it happens here and never in `chat draft`.
@@ -824,6 +844,9 @@ async def chat_send(
     if draft.get("mentions"):
         message.mentions = graph_mentions(draft["mentions"])
     try:
+        if uploaded:
+            await share_with_members(client, target_id, uploaded, config=cfg)
+            message.body, message.attachments = message_with_files(item_body, uploaded)
         created = await client.me.chats.by_chat_id(target_id).messages.post(message)
     except BaseException as err:
         if isinstance(new_group, dict):
@@ -843,6 +866,8 @@ async def chat_send(
         "chat_id": target_id,
         "message": _message_to_dict(created),
     }
+    if uploaded:
+        payload["attached"] = [{"name": item["name"], "size": item["size"]} for item in uploaded]
     if isinstance(new_chat, dict):
         payload["created_chat"] = True
     if isinstance(new_group, dict):
@@ -930,6 +955,7 @@ def format_draft_human(payload: dict[str, Any]) -> list[str]:
             who = sanitize_terminal(str(person.get("display_name") or ""))
             email = sanitize_terminal(str(person.get("email") or ""))
             lines.append(f"    - {who} <{email}>")
+    lines.extend(attachment_lines(draft.get("attachments") or []))
     if payload.get("partial"):
         lines.append("  (target resolution was partial; some chats were skipped)")
     return lines

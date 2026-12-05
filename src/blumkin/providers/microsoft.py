@@ -572,6 +572,7 @@ class MicrosoftWorkspaceProvider:
         chat_id: str | None = None,
         body_type: str | None = None,
         topic: str | None = None,
+        attach: Sequence[str] | None = None,
     ) -> dict[str, Any]:
         return await chat_draft(
             text=text,
@@ -579,6 +580,7 @@ class MicrosoftWorkspaceProvider:
             chat_id=chat_id,
             body_type=body_type,
             topic=topic,
+            attach=attach,
             config=self._config,
         )
 

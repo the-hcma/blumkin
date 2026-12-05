@@ -18,6 +18,7 @@ import ipaddress
 import json
 import math
 import time
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 from urllib.parse import quote, urlsplit
@@ -62,6 +63,7 @@ _CHILD_OF_PATH_URL = "https://graph.microsoft.com/v1.0/me/drive/root:/{+path}:/c
 _CONTENT_URL = "https://graph.microsoft.com/v1.0/me/drive/items/{id}/content"
 _ERROR_MAP: dict[str, type[ParsableFactory]] = {"4XX": ODataError, "5XX": ODataError}
 _EXPORT_URL = "https://graph.microsoft.com/v1.0/me/drive/items/{id}/content?format=pdf"
+_INVITE_URL = "https://graph.microsoft.com/v1.0/me/drive/items/{id}/invite"
 _ITEM_BY_ID_URL = "https://graph.microsoft.com/v1.0/me/drive/items/{id}"
 _ITEM_BY_PATH_URL = "https://graph.microsoft.com/v1.0/me/drive/root:/{+path}"
 _OFFICE_KIND = {"docx": "doc", "doc": "doc", "xlsx": "sheet", "xls": "sheet", "pptx": "slides"}
@@ -92,6 +94,24 @@ _UPLOAD_ROOT_URL = (
     "https://graph.microsoft.com/v1.0/me/drive/root:/{+path}:/content"
     "?%40microsoft.graph.conflictBehavior=fail"
 )
+
+
+def check_onedrive_name(name: str) -> None:
+    """OneDrive refuses some names Google accepts; say so before anything is sent."""
+    lowered = name.lower()
+    if (
+        any(char in name for char in '"*:<>?/\\|')
+        or name.endswith(".")
+        or name.split(".", 1)[0].upper() in _ONEDRIVE_DEVICE_NAMES
+        or lowered in {".lock", "desktop.ini"}
+        or lowered.startswith("~$")
+        or "_vti_" in lowered
+    ):
+        raise DriveUploadError(
+            f'OneDrive cannot hold the name {name!r}: it refuses names with " * : < > ? / \\ |, '
+            "a trailing dot, device names (CON, NUL, COM1...), .lock, desktop.ini, ~$ prefixes "
+            "and _vti_"
+        )
 
 
 async def drive_download(
@@ -158,6 +178,35 @@ async def drive_get(*, item_id: str, config: BlumkinConfig | None = None) -> dic
     # Office docs on OneDrive export to PDF only (Graph limitation).
     payload["export_formats"] = ["pdf"] if payload["kind"] in ("doc", "sheet", "slides") else []
     return {"item": payload}
+
+
+async def drive_grant_read(
+    *, item_id: str, user_ids: Sequence[str], config: BlumkinConfig | None = None
+) -> None:
+    """Give the named directory users read-only access to one of your files (no email, no link).
+
+    Used to share a file attached to a chat with exactly the chat's members: there is no sharing
+    link anyone could open, and the invitation is not mailed. Not a skill of its own.
+    """
+    ids = [str(user_id).strip() for user_id in user_ids if str(user_id).strip()]
+    if not item_id.strip() or not ids:
+        raise ValueError("a drive item id and at least one user id are required")
+    cfg = config or load_config()
+    client = create_graph_client(cfg)
+    info = RequestInformation(Method.POST, _INVITE_URL, {"id": item_id})
+    body = {
+        "recipients": [{"objectId": user_id} for user_id in ids],
+        "requireSignIn": True,
+        "roles": ["read"],
+        "sendInvitation": False,
+    }
+    info.set_stream_content(json.dumps(body).encode(), "application/json")
+    try:
+        await client.request_adapter.send_no_response_content_async(info, _ERROR_MAP)
+    except ODataError as exc:
+        if _status(exc) == 404:
+            raise DriveItemNotFoundError(f"no drive item with id {item_id!r}") from exc
+        raise
 
 
 async def drive_list(
@@ -311,7 +360,7 @@ async def drive_upload(
         file, name=name, mime_type=mime_type, config_dir=cfg.config_dir, denied=denied
     )
     with source:
-        _check_onedrive_name(source.name)
+        check_onedrive_name(source.name)
         client = create_graph_client(cfg)
         parent: str | None = None
         if folder_id is not None:
@@ -342,24 +391,6 @@ async def drive_upload(
 def _cancel_session(http: httpx.Client, upload_url: str) -> None:
     with contextlib.suppress(httpx.HTTPError):
         http.delete(upload_url)
-
-
-def _check_onedrive_name(name: str) -> None:
-    """OneDrive refuses some names Google accepts; say so before anything is sent."""
-    lowered = name.lower()
-    if (
-        any(char in name for char in '"*:<>?/\\|')
-        or name.endswith(".")
-        or name.split(".", 1)[0].upper() in _ONEDRIVE_DEVICE_NAMES
-        or lowered in {".lock", "desktop.ini"}
-        or lowered.startswith("~$")
-        or "_vti_" in lowered
-    ):
-        raise DriveUploadError(
-            f'OneDrive cannot hold the name {name!r}: it refuses names with " * : < > ? / \\ |, '
-            "a trailing dot, device names (CON, NUL, COM1...), .lock, desktop.ini, ~$ prefixes "
-            "and _vti_"
-        )
 
 
 def _check_session_url(url: str) -> None:

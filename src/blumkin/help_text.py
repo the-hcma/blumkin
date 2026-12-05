@@ -2193,7 +2193,12 @@ members and the optional `--topic` (at most 250 characters); `chat send` creates
 the group once and posts, and a retry after a failed post reuses that chat. A second
 send of the same draft is refused while one is in flight or its outcome is unknown.
 You are added automatically, so name at least two other people. Group chats are
-Microsoft Teams only. Use ASCII hyphens in `--text`, not em dashes.
+Microsoft Teams only. `--attach FILE` (repeat for several, at most 10; Microsoft Teams
+only) adds local files: the draft lists their names and sizes, and `chat send` uploads each to
+your OneDrive ("Microsoft Teams Chat Files"), shares it read-only with exactly the members of
+the chat (no link, no mail) and posts the message with the files. A failed upload or share
+posts nothing; the files stay private in your OneDrive. Needs `docs_scopes = true`
+(Files.ReadWrite). Use ASCII hyphens in `--text`, not em dashes.
 """
 
 CHAT_REACT_EPILOG = """
