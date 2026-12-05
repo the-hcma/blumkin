@@ -2197,7 +2197,7 @@ Microsoft Teams only. `--attach FILE` (repeat for several, at most 10; Microsoft
 only) adds local files: the draft lists their names and sizes, and `chat send` uploads each to
 your OneDrive ("Microsoft Teams Chat Files"), shares it read-only with exactly the members of
 the chat (no link, no mail) and posts the message with the files. A failed upload or share
-posts nothing; the files stay private in your OneDrive. Needs `docs_scopes = true`
+posts nothing; the files stay in your OneDrive. Needs `docs_scopes = true`
 (Files.ReadWrite). Use ASCII hyphens in `--text`, not em dashes.
 """
 

@@ -72,9 +72,16 @@ class _Drive:
         self.fail_upload_on: str | None = None
         self.fail_grant: ODataError | None = None
         self.size_override: int | None = None
+        self.cut_off_on: str | None = None
+        self.in_folder: dict[str, dict[str, Any]] = {}
+        monkeypatch.setattr("blumkin.providers.microsoft_drive.drive_list", self._list)
         monkeypatch.setattr("blumkin.providers.microsoft_drive.drive_mkdir", self._mkdir)
         monkeypatch.setattr("blumkin.providers.microsoft_drive.drive_upload", self._upload)
         monkeypatch.setattr("blumkin.providers.microsoft_drive.drive_grant_read", self._grant)
+
+    async def _list(self, *, folder: str, top: int, config: Any) -> dict[str, Any]:
+        self.calls.append(f"list {folder}")
+        return {"items": list(self.in_folder.values())}
 
     async def _mkdir(self, *, path: str, config: Any) -> dict[str, Any]:
         self.calls.append(f"mkdir {path}")
@@ -86,15 +93,16 @@ class _Drive:
             raise RuntimeError("upload broke")
         size = self.size_override if self.size_override is not None else Path(file).stat().st_size
         self.uploads.append({"name": name, "folder": folder})
-        return {
-            "item": {
-                "id": f"id-{name}",
-                "name": name,
-                "size": size,
-                "web_url": f"https://od.example/{name}",
-            },
-            "bytes": size,
+        item = {
+            "id": f"id-{name}",
+            "name": name,
+            "size": size,
+            "web_url": f"https://od.example/{name}",
         }
+        self.in_folder[name] = item
+        if name == self.cut_off_on:
+            raise RuntimeError("the answer was lost")
+        return {"item": item, "bytes": size}
 
     async def _grant(self, *, item_id: str, user_ids: list[str], config: Any) -> None:
         self.calls.append(f"grant {item_id}")
@@ -203,7 +211,8 @@ def test_send_uploads_shares_with_the_other_members_then_posts(world: Any, tmp_p
         )
     )
     assert world.calls[0].startswith(f"mkdir {CHAT_FILES_FOLDER}/")
-    assert world.calls[1:] == [
+    assert world.calls[1].startswith("list ")
+    assert world.calls[2:] == [
         "upload a.pdf",
         "upload b.txt",
         "grant id-a.pdf",
@@ -353,3 +362,147 @@ def test_google_refuses_attach(tmp_path: Path) -> None:
     provider = GoogleWorkspaceProvider(cast(Any, cfg))
     with pytest.raises(ValueError, match="Microsoft Teams only"):
         asyncio.run(provider.chat_draft(text="hi", chat_id="c", attach=["x"]))
+
+
+def test_a_retry_adopts_a_file_that_landed_but_whose_answer_was_lost(
+    world: Any, tmp_path: Path
+) -> None:
+    draft = _draft(world.cfg, _file(tmp_path, "a.pdf"))
+    world.drive.cut_off_on = "a.pdf"
+    with pytest.raises(RuntimeError, match="answer was lost"):
+        asyncio.run(chat_send(draft_id=draft["draft"]["id"], config=world.cfg))
+    world.drive.cut_off_on = None
+    asyncio.run(chat_send(draft_id=draft["draft"]["id"], config=world.cfg))
+    assert [u["name"] for u in world.drive.uploads] == ["a.pdf"]  # never uploaded twice
+    assert world.drive.grants[0][0] == "id-a.pdf" and world.calls[-1] == "post message"
+
+
+def test_a_same_named_file_of_another_size_in_the_folder_is_not_adopted(
+    world: Any, tmp_path: Path
+) -> None:
+    draft = _draft(world.cfg, _file(tmp_path, "a.pdf", b"12345"))
+    world.drive.in_folder["a.pdf"] = {
+        "id": "x",
+        "name": "a.pdf",
+        "size": 99,
+        "web_url": "https://od.example/x",
+    }
+    with pytest.raises(ValueError, match="not the drafted file"):
+        asyncio.run(chat_send(draft_id=draft["draft"]["id"], config=world.cfg))
+    assert world.drive.uploads == [] and "post message" not in world.calls
+
+
+def test_a_draft_already_being_sent_uploads_nothing(world: Any, tmp_path: Path) -> None:
+    from blumkin.compose_state import claim_draft
+
+    draft_id = _draft(world.cfg, _file(tmp_path))["draft"]["id"]
+    assert claim_draft(world.cfg, draft_id)  # another send holds it
+    with pytest.raises(ValueError, match="already being sent"):
+        asyncio.run(chat_send(draft_id=draft_id, config=world.cfg))
+    assert world.drive.uploads == [] and world.calls == []
+
+
+def test_the_claim_is_released_after_a_failed_upload_so_a_retry_can_run(
+    world: Any, tmp_path: Path
+) -> None:
+    draft_id = _draft(world.cfg, _file(tmp_path))["draft"]["id"]
+    world.drive.fail_upload_on = "report.pdf"
+    with pytest.raises(RuntimeError):
+        asyncio.run(chat_send(draft_id=draft_id, config=world.cfg))
+    world.drive.fail_upload_on = None
+    asyncio.run(chat_send(draft_id=draft_id, config=world.cfg))
+    assert world.calls[-1] == "post message"
+
+
+def test_a_group_draft_with_files_claims_once_and_posts(
+    world: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    people = [
+        {"display_name": "Sam", "email": "s@x.com", "user": "s@x.com"},
+        {"display_name": "Dana", "email": "d@x.com", "user": "d@x.com"},
+    ]
+    monkeypatch.setattr("blumkin.skills.chat._people_for_group", AsyncMock(return_value=people))
+    draft = asyncio.run(
+        chat_draft(
+            with_name=["Sam", "Dana"],
+            text="hi",
+            attach=[str(_file(tmp_path))],
+            config=world.cfg,
+        )
+    )
+    payload = asyncio.run(chat_send(draft_id=draft["draft"]["id"], config=world.cfg))
+    assert payload["created_chat"] == "group" and payload["attached"][0]["name"] == "report.pdf"
+    assert world.calls.index("upload report.pdf") < world.calls.index("create chat")
+    assert world.calls[-1] == "post message"
+
+
+def test_a_markdown_body_is_not_escaped_again_and_keeps_its_formatting(
+    world: Any, tmp_path: Path
+) -> None:
+    draft = asyncio.run(
+        chat_draft(
+            chat_id="chat-1",
+            text="**bold** note",
+            body_type="markdown",
+            attach=[str(_file(tmp_path))],
+            config=world.cfg,
+        )
+    )
+    asyncio.run(chat_send(draft_id=draft["draft"]["id"], config=world.cfg))
+    content = _sent(world.client).body.content
+    assert "<strong>bold</strong>" in content and "&lt;" not in content
+    assert content.rstrip().endswith("</attachment>")
+
+
+def test_mention_tags_survive_next_to_the_attachment_tags() -> None:
+    from msgraph.generated.models.item_body import ItemBody
+
+    from blumkin.chat_files import message_with_files
+
+    body = ItemBody(content='Hi <at id="0">Sam</at>', content_type=BodyType.Html)
+    out, attachments = message_with_files(
+        body, [{"name": "a.pdf", "web_url": "https://od.example/a.pdf"}]
+    )
+    assert out.content.startswith('Hi <at id="0">Sam</at><br><attachment id="')
+    assert "&lt;" not in out.content and len(attachments) == 1
+
+
+def test_grant_read_asks_for_a_read_only_directed_invite_with_no_mail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    from kiota_abstractions.method import Method
+
+    from blumkin.providers.microsoft_drive import DriveItemNotFoundError, drive_grant_read
+
+    sent: list[Any] = []
+    adapter = MagicMock()
+    adapter.send_no_response_content_async = AsyncMock(
+        side_effect=lambda info, _errors: sent.append(info)
+    )
+    monkeypatch.setattr(
+        "blumkin.providers.microsoft_drive.create_graph_client",
+        lambda _cfg: SimpleNamespace(request_adapter=adapter),
+    )
+    asyncio.run(drive_grant_read(item_id="item-1", user_ids=["u1", " u2 ", ""], config=MagicMock()))
+    info = sent[0]
+    assert info.http_method == Method.POST
+    assert info.url_template.endswith("/me/drive/items/{id}/invite")
+    assert info.path_parameters == {"id": "item-1"}
+    body = json.loads(info.content)
+    assert body == {
+        "recipients": [{"objectId": "u1"}, {"objectId": "u2"}],
+        "requireSignIn": True,
+        "roles": ["read"],
+        "sendInvitation": False,
+    }
+    assert "link" not in info.url_template.lower()
+
+    adapter.send_no_response_content_async = AsyncMock(
+        side_effect=ODataError(response_status_code=404)
+    )
+    with pytest.raises(DriveItemNotFoundError):
+        asyncio.run(drive_grant_read(item_id="gone", user_ids=["u1"], config=MagicMock()))
+    with pytest.raises(ValueError, match="at least one user id"):
+        asyncio.run(drive_grant_read(item_id="item-1", user_ids=[" "], config=MagicMock()))

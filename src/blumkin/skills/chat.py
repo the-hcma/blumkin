@@ -829,15 +829,37 @@ async def chat_send(
     new_chat = draft.get("new_chat")
     new_group = draft.get("new_group")
     files = draft.get("attachments") or []
-    # Files go up first, before any chat is created: an upload that fails leaves nothing posted
-    # and no empty chat behind.
-    uploaded = await upload_files(files, draft_id=draft_id, config=cfg) if files else []
+    # A draft with files is claimed before anything is uploaded, so two sends of it cannot both
+    # upload; the claim is released when nothing was posted (a retry reuses the uploads).
+    claimed = False
+    if files:
+        if not claim_draft(cfg, draft_id, ttl_seconds=_CLAIM_SECONDS):
+            raise ValueError(
+                f"draft {draft_id!r} is already being sent, or an earlier send has an unknown "
+                f"result; check `chat find` before trying again, or wait {_CLAIM_SECONDS} seconds"
+            )
+        claimed = True
+    try:
+        # Files go up first, before any chat is created: an upload that fails leaves nothing
+        # posted and no empty chat behind.
+        uploaded = await upload_files(files, draft_id=draft_id, config=cfg) if files else []
+    except BaseException:
+        if claimed:
+            release_claim(cfg, draft_id)
+        raise
     if isinstance(new_chat, dict):
         # The first message to someone with no chat: creating the chat is part of the
         # notifying step, so it happens here and never in `chat draft`.
-        target_id = await _create_one_on_one_chat(client, new_chat)
+        try:
+            target_id = await _create_one_on_one_chat(client, new_chat)
+        except BaseException:
+            if claimed:
+                release_claim(cfg, draft_id)
+            raise
     elif isinstance(new_group, dict):
-        target_id, remembered = await _claimed_group_chat(cfg, draft_id, client, new_group)
+        target_id, remembered = await _claimed_group_chat(
+            cfg, draft_id, client, new_group, already_claimed=claimed
+        )
     else:
         target_id = str(draft["chat_id"])
     message = ChatMessage(body=item_body)
@@ -849,6 +871,8 @@ async def chat_send(
             message.body, message.attachments = message_with_files(item_body, uploaded)
         created = await client.me.chats.by_chat_id(target_id).messages.post(message)
     except BaseException as err:
+        if claimed and not isinstance(new_group, dict):
+            release_claim(cfg, draft_id)  # same as a draft with no files: a retry is allowed
         if isinstance(new_group, dict):
             if remembered:
                 release_claim(cfg, draft_id)  # a retry posts into this chat, never a new one
@@ -1484,7 +1508,12 @@ _CLAIM_SECONDS = 600
 
 
 async def _claimed_group_chat(
-    config: BlumkinConfig, draft_id: str, client: Any, group: dict[str, Any]
+    config: BlumkinConfig,
+    draft_id: str,
+    client: Any,
+    group: dict[str, Any],
+    *,
+    already_claimed: bool = False,
 ) -> tuple[str, bool]:
     """Claim the draft, then create (or recall) its group chat; returns ``(chat_id, remembered)``.
 
@@ -1494,7 +1523,7 @@ async def _claimed_group_chat(
     when nothing was created (a local refusal, a Graph 4xx, a sign-in or connect failure); any
     other failure keeps it, because the chat may exist.
     """
-    if not claim_draft(config, draft_id, ttl_seconds=_CLAIM_SECONDS):
+    if not already_claimed and not claim_draft(config, draft_id, ttl_seconds=_CLAIM_SECONDS):
         raise ValueError(
             f"draft {draft_id!r} is already being sent, or an earlier send has an unknown "
             f"result; check `chat find` before trying again, or wait {_CLAIM_SECONDS} seconds"

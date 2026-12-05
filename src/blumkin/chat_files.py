@@ -6,8 +6,9 @@ members read-only access (no sharing link anyone could open, no invitation mail)
 message with a reference to each file.
 
 A failed upload, or a failed share, stops before the message is posted, so nothing reaches the
-chat. The files already uploaded then stay in the sender's OneDrive, private to them: a retry of
-the same draft reuses them instead of uploading again.
+chat. The files already uploaded then stay in the sender's OneDrive (any already shared with the
+chat's members stay shared, though nothing was posted); a retry of the same draft reuses them
+instead of uploading again.
 """
 
 from __future__ import annotations
@@ -181,9 +182,11 @@ async def upload_files(
     """Upload each planned file to OneDrive (once per draft); returns what each became.
 
     A file that changed since the draft was composed is refused. Files already uploaded for
-    this draft by an earlier try are reused, so a retry never uploads (or conflicts) twice.
+    this draft by an earlier try are reused, so a retry never uploads (or conflicts) twice: they
+    are found in the draft's own folder even when the earlier try was cut off before it could
+    note them (a dropped answer), as long as the name and size are the drafted ones.
     """
-    from blumkin.providers.microsoft_drive import drive_mkdir, drive_upload
+    from blumkin.providers.microsoft_drive import drive_list, drive_mkdir, drive_upload
     from blumkin.skills.drive import DriveUploadError, resolve_upload_source
 
     key = f"{draft_id}-uploaded-files"
@@ -193,6 +196,7 @@ async def upload_files(
         done = {str(item["name"]): item for item in known.get("items") or []}
     folder = f"{CHAT_FILES_FOLDER}/blumkin-{draft_id.rsplit('-', 1)[-1][:12]}"
     created_folder = False
+    present: dict[str, dict[str, Any]] = {}
     for item in plan:
         name = str(item["name"])
         if name in done:
@@ -211,6 +215,25 @@ async def upload_files(
         if not created_folder:
             await drive_mkdir(path=folder, config=config)
             created_folder = True
+            present = {
+                str(row.get("name")): row
+                for row in (await drive_list(folder=folder, top=100, config=config))["items"]
+            }
+        row = present.get(name)
+        if row is not None:
+            if row.get("size") != item["size"] or not row.get("id") or not row.get("web_url"):
+                raise DriveUploadError(
+                    f"{name!r} is already in {folder!r} in your OneDrive but is not the drafted "
+                    "file; remove it there or draft the message again"
+                )
+            done[name] = {
+                "id": row["id"],
+                "name": name,
+                "size": row["size"],
+                "web_url": row["web_url"],
+            }
+            record_composed(config, key, content={"items": list(done.values())})
+            continue
         result = await drive_upload(
             file=str(item["path"]),
             folder=folder,
