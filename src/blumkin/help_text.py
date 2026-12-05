@@ -2185,13 +2185,15 @@ ambiguous, use `--chat-id` from `chat find`. If `--with` matches no existing
 chat, the person is looked up in the directory (one match only; several fail
 closed and list their emails) and the draft says a chat will be created; `chat
 send` then creates it. Two or more `--with` draft a new group chat instead: every
-person is looked up the same way and any ambiguous, unknown or guest one is
-refused. The draft lists the members and the optional `--topic` (at most 250
-characters); `chat send` creates the group once and posts, and a retry after a
-failed post reuses that chat, and a second send of the same draft is refused while one
-is in flight or its outcome is unknown. You are added automatically, so name at least two
-other people. Group chats are Microsoft Teams only. Use ASCII
-hyphens in `--text`, not em dashes.
+person is looked up the same way and any ambiguous or unknown one is refused.
+A guest account is added only with `directory_scopes = true` (User.ReadBasic.All, which
+you can consent to yourself): blumkin looks up their directory object id and adds
+them with the `guest` role; without it a guest is refused. The draft lists the
+members and the optional `--topic` (at most 250 characters); `chat send` creates
+the group once and posts, and a retry after a failed post reuses that chat. A second
+send of the same draft is refused while one is in flight or its outcome is unknown.
+You are added automatically, so name at least two other people. Group chats are
+Microsoft Teams only. Use ASCII hyphens in `--text`, not em dashes.
 """
 
 CHAT_EDIT_DRAFT_EPILOG = """
