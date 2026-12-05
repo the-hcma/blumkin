@@ -98,6 +98,13 @@ CHANNEL_EDIT_SCOPES = [
     "ChannelMessage.ReadWrite",
 ]
 
+# Reading a person's directory entry so a chat member can be bound by object id and a guest
+# account can be told from a member (issue #862). A user can consent to this alone; it stays a
+# separate toggle (`directory_scopes`) so nothing changes for a profile that does not ask.
+DIRECTORY_SCOPES = [
+    "User.ReadBasic.All",
+]
+
 
 class MissingScopeError(AuthError):
     """The stored grant does not cover every scope this build requests.
@@ -141,6 +148,7 @@ PERSONAL_ACCOUNT_UNSUPPORTED_SCOPES = frozenset(
         "OnlineMeetings.ReadWrite",
         "People.Read",
         "Team.ReadBasic.All",
+        "User.ReadBasic.All",
     }
 )
 
@@ -293,6 +301,8 @@ def effective_scopes(config: BlumkinConfig | None = None) -> list[str]:
         scopes.extend(CHANNEL_EDIT_SCOPES)
     if cfg.files_scopes:
         scopes.extend(FILES_SCOPES)
+    if cfg.directory_scopes:
+        scopes.extend(DIRECTORY_SCOPES)
     if cfg.wo1162425_scopes:
         scopes.extend(WO1162425_SCOPES)
     if cfg.account_type == "personal":
@@ -416,6 +426,7 @@ def status_dict(config: BlumkinConfig | None = None) -> dict[str, Any]:
         "channel_scopes": cfg.channel_scopes,
         "channel_edit_scopes": cfg.channel_edit_scopes,
         "channel_write_scopes": cfg.channel_write_scopes,
+        "directory_scopes": cfg.directory_scopes,
         "config_dir": str(cfg.config_dir),
         "config_path": str(cfg.config_path),
         "docs_scopes": cfg.docs_scopes,

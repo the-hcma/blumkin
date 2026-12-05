@@ -25,6 +25,7 @@ from msgraph.generated.models.o_data_errors.o_data_error import ODataError
 from msgraph.generated.users.item.chats.item.messages.messages_request_builder import (
     MessagesRequestBuilder,
 )
+from msgraph.generated.users.item.user_item_request_builder import UserItemRequestBuilder
 
 from blumkin.attachments import (
     existing_entry_names,
@@ -1257,25 +1258,66 @@ async def _person_for_new_chat(
     user = person.get("user_principal_name")
     if not user:
         raise cause
+    role = "owner"
     if "#EXT#" in str(user).upper():
-        # A guest needs the `guest` member role and a `#`-safe bind key; neither is resolved here.
         who = person.get("display_name") or name
-        if group:
-            # A group draft never searches existing chats, so "draft with --with again" would
-            # hit this same refusal: point at the chat the user can create in Teams instead.
-            raise LookupError(
-                f"{who} is a guest account, so blumkin cannot add them to a group chat; create "
-                "the group in Teams, then send to it with `chat find` and `chat draft --chat-id`"
-            )
-        raise LookupError(
-            f"{cause} ({who} is a guest account, so blumkin "
-            "cannot start the chat; start it once in Teams, then draft with --with again)"
+        object_id = (
+            await _guest_object_id(user, config=config) if _can_read_directory(config) else None
         )
+        if not object_id:
+            # Binding a guest needs the `guest` role and the directory object id (the UPN holds
+            # a `#`, which a bind key cannot carry); both come from the directory lookup.
+            hint = (
+                "the directory lookup found no object id for them"
+                if _can_read_directory(config)
+                else "set directory_scopes = true (User.ReadBasic.All), wipe the token cache "
+                "and re-login so blumkin can look the guest up"
+            )
+            if group:
+                raise LookupError(
+                    f"{who} is a guest account, so blumkin cannot add them to a group chat yet: "
+                    f"{hint}. Or create the group in Teams, then send to it with `chat find` "
+                    "and `chat draft --chat-id`"
+                )
+            raise LookupError(
+                f"{cause} ({who} is a guest account, so blumkin cannot start the chat yet: "
+                f"{hint}. Or start it once in Teams, then draft with --with again)"
+            )
+        user, role = object_id, "guest"
     return {
         "display_name": person.get("display_name") or name,
         "email": person.get("email"),
+        "role": role,
         "user": user,
     }
+
+
+def _can_read_directory(config: BlumkinConfig) -> bool:
+    return bool(getattr(config, "directory_scopes", False))
+
+
+async def _guest_object_id(upn: str, *, config: BlumkinConfig) -> str | None:
+    """The directory object id of a guest, or None when the lookup is refused or empty.
+
+    A read only (``GET /users/{upn}``); an expired session still surfaces as an auth failure.
+    """
+    client = create_graph_client(config)
+    key = str(upn).replace("'", "''")
+    try:
+        found = await client.users.by_user_id(key).get(
+            request_configuration=request_config(
+                UserItemRequestBuilder.UserItemRequestBuilderGetQueryParameters(
+                    select=["id", "userType"]
+                )
+            )
+        )
+    except ODataError as err:
+        if _is_reauth_error(err):
+            raise
+        return None
+    if found is None or not getattr(found, "id", None):
+        return None
+    return str(found.id)
 
 
 #: Graph caps a chat topic at 250 characters.
@@ -1297,12 +1339,12 @@ def _created_chat_key(draft_id: str) -> str:
     return f"{draft_id}-created-chat"
 
 
-def _member_bind(user: str) -> ConversationMember:
+def _member_bind(user: str, role: str = "owner") -> ConversationMember:
     base = "https://graph.microsoft.com/v1.0/users('{}')"
     key = str(user).replace("'", "''")  # OData doubles quotes inside a key literal
     return AadUserConversationMember(
         odata_type="#microsoft.graph.aadUserConversationMember",
-        roles=["owner"],
+        roles=[role],
         additional_data={"user@odata.bind": base.format(key)},
     )
 
@@ -1368,7 +1410,7 @@ async def _create_group_chat(
             "names. Draft again with two other people, or use a single --with for a one-on-one"
         )
     members: list[ConversationMember] = [_member_bind(str(me.id))]
-    members.extend(_member_bind(person["user"]) for person in others)
+    members.extend(_member_bind(person["user"], person.get("role", "owner")) for person in others)
     created = await client.chats.post(
         Chat(chat_type=ChatType.Group, members=members, topic=topic),
         request_configuration=single_attempt(),
@@ -1424,15 +1466,9 @@ async def _create_one_on_one_chat(client: Any, person: dict[str, Any]) -> str:
     me = await client.me.get()
     if me is None or not me.id:
         raise RuntimeError("could not read the signed-in user to start a chat")
-    base = "https://graph.microsoft.com/v1.0/users('{}')"
-    other = str(person["user"]).replace("'", "''")  # OData doubles quotes inside a key literal
     members: list[ConversationMember] = [
-        AadUserConversationMember(
-            odata_type="#microsoft.graph.aadUserConversationMember",
-            roles=["owner"],
-            additional_data={"user@odata.bind": base.format(who)},
-        )
-        for who in (me.id, other)
+        _member_bind(str(me.id)),
+        _member_bind(str(person["user"]), str(person.get("role") or "owner")),
     ]
     created = await client.chats.post(Chat(chat_type=ChatType.OneOnOne, members=members))
     if created is None or not created.id:

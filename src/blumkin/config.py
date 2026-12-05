@@ -84,6 +84,10 @@ class BlumkinConfig:
     # ChannelMessage.ReadWrite for those calls (ChannelMessage.Edit is refused), which needs
     # tenant admin consent, so it is a separate toggle from posting. It implies the read toggle.
     channel_edit_scopes: bool = False
+    # Opt-in Microsoft add-on that lets chat drafts read a person's directory entry
+    # (User.ReadBasic.All, which a user can consent to alone): it gives the object id a chat
+    # member is bound by, and is what lets blumkin start chats with guest accounts (issue #862).
+    directory_scopes: bool = False
     # Optional toml overrides for the Google Desktop OAuth client's non-secret
     # endpoints (issue #368: centralize non-secret profile configuration in
     # config.toml instead of only the Desktop client JSON referenced by
@@ -530,6 +534,7 @@ def load_config(*, profile: str | None = None) -> BlumkinConfig:
         channel_write_scopes=_channel_write_scopes_enabled(table),
         client_id=client_id,
         config_dir=directory,
+        directory_scopes=_strict_bool_key(table, "directory_scopes"),
         default_tz=string_values.get("default_tz", "").strip(),
         docs_scopes=_docs_scopes_enabled(table),
         email=string_values.get("email", "").strip(),
