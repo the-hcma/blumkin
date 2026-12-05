@@ -477,11 +477,11 @@ def _coerce(value: Any, *, arg: dict[str, Any], tz_name: str | None, config: Blu
 
     arg_type = arg["type"]
     if arg.get("multiple"):
-        # Every `multiple` arg that comma-splits today (--to, --cc, --with, --id,
-        # ...) carries its own `coerce: "list"` entry, handled above. This branch is
-        # only reached by a `multiple` arg with no such override (currently just
-        # `--attach`), where a bare string is one whole value and a literal comma in
-        # it (a filename, say) must not be treated as a separator.
+        # Every `multiple` arg that comma-splits today (--to, --cc, calendar's --with,
+        # --id, ...) carries its own `coerce: "list"` entry, handled above. This branch is
+        # only reached by a `multiple` arg with no such override (`--attach`, and
+        # `chat.draft`'s `--with`), where a bare string is one whole value and a literal
+        # comma in it (a filename, a "Last, First" display name) must not be a separator.
         return _as_list(value, split_commas=False)
     if arg_type == "email" and isinstance(value, str) and "," in value:
         return _as_list(value)

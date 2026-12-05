@@ -1240,8 +1240,16 @@ async def _person_for_new_chat(
         raise cause
     if "#EXT#" in str(user).upper():
         # A guest needs the `guest` member role and a `#`-safe bind key; neither is resolved here.
+        who = person.get("display_name") or name
+        if group:
+            # A group draft never searches existing chats, so "draft with --with again" would
+            # hit this same refusal: point at the chat the user can create in Teams instead.
+            raise LookupError(
+                f"{who} is a guest account, so blumkin cannot add them to a group chat; create "
+                "the group in Teams, then send to it with `chat find` and `chat draft --chat-id`"
+            )
         raise LookupError(
-            f"{cause} ({person.get('display_name') or name} is a guest account, so blumkin "
+            f"{cause} ({who} is a guest account, so blumkin "
             "cannot start the chat; start it once in Teams, then draft with --with again)"
         )
     return {

@@ -178,7 +178,7 @@ def test_a_guest_is_refused_as_in_a_one_on_one(
         "user_principal_name": "gus_partner.com#EXT#@contoso.onmicrosoft.com",
     }
     _directory(monkeypatch, {"Sam Rivera": [_PEOPLE["Sam Rivera"]], "Gus": [guest]})
-    with pytest.raises(LookupError, match="guest account"):
+    with pytest.raises(LookupError, match=r"cannot add them to a group chat.*--chat-id"):
         asyncio.run(chat_draft(with_name=["Sam Rivera", "Gus"], text="hi", config=_cfg(tmp_path)))
 
 
@@ -341,3 +341,46 @@ def test_dispatch_keeps_repeated_with_names_whole_and_never_splits_on_commas(
     assert _coerce("Sam Rivera", arg=cast(Any, arg), tz_name=None, config=_cfg(tmp_path)) == [
         "Sam Rivera"
     ]
+
+
+def _skill_config(tmp_path: Path) -> Any:
+    from blumkin.providers.kind import ProviderKind
+
+    cfg = _cfg(tmp_path)
+    cfg.provider = ProviderKind.MICROSOFT  # type: ignore[attr-defined]
+    cfg.account_type = "organizational"  # type: ignore[attr-defined]
+    cfg.channel_scopes = False  # type: ignore[attr-defined]
+    cfg.channel_write_scopes = False  # type: ignore[attr-defined]
+    cfg.channel_edit_scopes = False  # type: ignore[attr-defined]
+    cfg.docs_scopes = False  # type: ignore[attr-defined]
+    return cfg
+
+
+@pytest.mark.parametrize(
+    ("given", "expected"),
+    [
+        (("Sam Rivera",), ["Sam Rivera"]),
+        (("Sam Rivera", "Dana Cole"), ["Sam Rivera", "Dana Cole"]),
+        (("Rivera, Sam", "Dana Cole"), ["Rivera, Sam", "Dana Cole"]),
+        ("Sam Rivera", ["Sam Rivera"]),
+        (None, None),
+    ],
+)
+def test_run_skill_hands_the_names_and_topic_to_the_provider(
+    given: Any, expected: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from blumkin.skills.dispatch import run_skill
+
+    seen: dict[str, Any] = {}
+
+    async def fake_draft(**kwargs: Any) -> dict[str, Any]:
+        seen.update(kwargs)
+        return {"draft": {}}
+
+    monkeypatch.setattr("blumkin.providers.microsoft.chat_draft", fake_draft)
+    args: dict[str, Any] = {"with": given, "topic": "Crew", "text": "hi", "chat_id": "19:abc"}
+    if given is None:
+        args.pop("with")
+    asyncio.run(run_skill("chat.draft", args, config=_skill_config(tmp_path)))
+    assert seen.get("with_name") == expected
+    assert seen["topic"] == "Crew" and seen["text"] == "hi"
