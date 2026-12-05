@@ -981,3 +981,32 @@ def test_the_report_names_the_edit_toggle_and_its_admin_consent(
     assert "ChannelMessage.ReadWrite" in report["next_step"] and "admin" in report["next_step"]
     off = channel_scope_report(_profile(tmp_path, monkeypatch, ""), [])
     assert "channel_edit_scopes = true" in off["next_step"]
+
+
+def test_the_directory_toggle_requests_the_user_lookup_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.auth import DIRECTORY_SCOPES
+
+    off = _profile(tmp_path, monkeypatch, "")
+    assert off.directory_scopes is False and "User.ReadBasic.All" not in effective_scopes(off)
+    cfg = _profile(tmp_path, monkeypatch, "directory_scopes = true")
+    assert cfg.directory_scopes is True
+    assert DIRECTORY_SCOPES == ["User.ReadBasic.All"]
+    assert effective_scopes(cfg) == [*BASE_SCOPES, *DIRECTORY_SCOPES]
+
+
+def test_an_invalid_directory_toggle_is_a_config_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.providers.kind import ProviderConfigError
+
+    with pytest.raises(ProviderConfigError, match="directory_scopes"):
+        _profile(tmp_path, monkeypatch, 'directory_scopes = "sure"')
+
+
+def test_a_personal_account_never_requests_the_directory_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _profile(tmp_path, monkeypatch, 'account_type = "personal"\ndirectory_scopes = true')
+    assert "User.ReadBasic.All" not in effective_scopes(cfg)

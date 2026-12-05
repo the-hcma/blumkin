@@ -98,8 +98,8 @@ CHANNEL_EDIT_SCOPES = [
     "ChannelMessage.ReadWrite",
 ]
 
-# Reading a person's directory entry so a chat member can be bound by object id and a guest
-# account can be told from a member (issue #862). A user can consent to this alone; it stays a
+# Reading a guest's directory object id, which a guest chat member is bound by (their UPN holds
+# a `#` a bind key cannot carry; issue #862). A user can consent to this alone; it stays a
 # separate toggle (`directory_scopes`) so nothing changes for a profile that does not ask.
 DIRECTORY_SCOPES = [
     "User.ReadBasic.All",

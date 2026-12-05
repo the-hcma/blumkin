@@ -1297,24 +1297,24 @@ def _can_read_directory(config: BlumkinConfig) -> bool:
 
 
 async def _guest_object_id(upn: str, *, config: BlumkinConfig) -> str | None:
-    """The directory object id of a guest, or None when the lookup is refused or empty.
+    """The directory object id of a guest, or None when the directory refuses or lacks them.
 
-    A read only (``GET /users/{upn}``); an expired session still surfaces as an auth failure.
+    A read only (``GET /users/{upn}``, selecting just ``id``, which User.ReadBasic.All covers).
+    Only a refusal (400, 403, 404) is "no object id"; an expired session, a throttle or a
+    service failure propagates so the real reason is kept. The UPN goes in the URL path, which
+    the SDK percent-encodes, so it is passed as is (no OData quote doubling).
     """
     client = create_graph_client(config)
-    key = str(upn).replace("'", "''")
     try:
-        found = await client.users.by_user_id(key).get(
+        found = await client.users.by_user_id(str(upn)).get(
             request_configuration=request_config(
-                UserItemRequestBuilder.UserItemRequestBuilderGetQueryParameters(
-                    select=["id", "userType"]
-                )
+                UserItemRequestBuilder.UserItemRequestBuilderGetQueryParameters(select=["id"])
             )
         )
     except ODataError as err:
-        if _is_reauth_error(err):
-            raise
-        return None
+        if getattr(err, "response_status_code", None) in (400, 403, 404):
+            return None
+        raise
     if found is None or not getattr(found, "id", None):
         return None
     return str(found.id)

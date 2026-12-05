@@ -155,6 +155,31 @@ def test_a_guest_the_directory_cannot_find_is_refused(
     assert not (tmp_path / "compose_state.json").exists()
 
 
+def test_a_service_failure_in_the_guest_lookup_keeps_its_reason(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _no_chat(monkeypatch)
+    _people(monkeypatch, {"Gus": _GUEST})
+    _use(monkeypatch, _client(lookup=AsyncMock(side_effect=ODataError(response_status_code=503))))
+    with pytest.raises(ODataError):
+        asyncio.run(chat_draft(with_name="Gus", text="hi", config=_cfg(tmp_path)))
+
+
+def test_the_guest_lookup_selects_only_the_id_and_passes_the_upn_as_is(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _no_chat(monkeypatch)
+    upn = "o'brien_partner.com#EXT#@contoso.onmicrosoft.com"
+    _people(monkeypatch, {"Gus": {**_GUEST, "user_principal_name": upn}})
+    lookup = AsyncMock(return_value=SimpleNamespace(id="gus-oid"))
+    client = _client(lookup=lookup)
+    _use(monkeypatch, client)
+    asyncio.run(chat_draft(with_name="Gus", text="hi", config=_cfg(tmp_path)))
+    client.users.by_user_id.assert_called_once_with(upn)
+    asked = cast(Any, lookup.await_args).kwargs["request_configuration"]
+    assert asked.query_parameters.select == ["id"]
+
+
 def test_an_expired_session_in_the_guest_lookup_stays_an_auth_error(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
