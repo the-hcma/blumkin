@@ -775,7 +775,10 @@ async def chat_send(
         payload["created_chat"] = True
     if isinstance(new_group, dict):
         payload["created_chat"] = "group"
-        clear_composed(cfg, _created_chat_key(draft_id))
+        try:
+            clear_composed(cfg, _created_chat_key(draft_id))
+        except OSError:
+            pass  # best effort: the message is delivered, and the marker ages out on its own
     return payload
 
 
@@ -1305,18 +1308,26 @@ async def _create_group_chat(
     if me is None or not me.id:
         raise RuntimeError("could not read the signed-in user to start a chat")
     own = {str(me.id).lower(), str(getattr(me, "user_principal_name", "") or "").lower()}
+    others = [person for person in group["members"] if str(person["user"]).lower() not in own]
+    if len(others) < 2:
+        # Raised before anything is created: listing yourself leaves too few other people.
+        raise ValueError(
+            "a group chat needs at least two people besides you; you are one of the --with "
+            "names. Draft again with two other people, or use a single --with for a one-on-one"
+        )
     members: list[ConversationMember] = [_member_bind(str(me.id))]
-    members.extend(
-        _member_bind(person["user"])
-        for person in group["members"]
-        if str(person["user"]).lower() not in own
-    )
+    members.extend(_member_bind(person["user"]) for person in others)
     created = await client.chats.post(
         Chat(chat_type=ChatType.Group, members=members, topic=group.get("topic"))
     )
     if created is None or not created.id:
         raise RuntimeError("Graph returned no chat from create")
-    record_composed(config, key, content={"chat_id": str(created.id)})
+    try:
+        record_composed(config, key, content={"chat_id": str(created.id)})
+    except OSError:
+        # The chat exists and the message is about to be posted into it; failing here would
+        # hide that, so a retry is the only thing that could make a second group. Best effort.
+        pass
     return str(created.id)
 
 

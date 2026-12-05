@@ -259,9 +259,18 @@ def test_send_leaves_yourself_out_of_the_members_if_you_were_listed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     me = {**_PEOPLE["Sam Rivera"], "user_principal_name": "me@example.com"}
-    _directory(monkeypatch, {"Me": [me], "Dana Cole": [_PEOPLE["Dana Cole"]]})
+    _directory(
+        monkeypatch,
+        {
+            "Me": [me],
+            "Dana Cole": [_PEOPLE["Dana Cole"]],
+            "Sam Rivera": [_PEOPLE["Sam Rivera"]],
+        },
+    )
     cfg = _cfg(tmp_path)
-    draft = asyncio.run(chat_draft(with_name=["Me", "Dana Cole"], text="hi", config=cfg))
+    draft = asyncio.run(
+        chat_draft(with_name=["Me", "Dana Cole", "Sam Rivera"], text="hi", config=cfg)
+    )
     client = _send_client(monkeypatch)
     asyncio.run(chat_send(draft_id=draft["draft"]["id"], config=cfg))
     created = cast(Any, client.chats.post.await_args).args[0]
@@ -269,6 +278,7 @@ def test_send_leaves_yourself_out_of_the_members_if_you_were_listed(
     assert binds == [
         "https://graph.microsoft.com/v1.0/users('me-id')",
         "https://graph.microsoft.com/v1.0/users('dana.cole@example.com')",
+        "https://graph.microsoft.com/v1.0/users('sam.rivera@example.com')",
     ]
 
 
@@ -384,3 +394,39 @@ def test_run_skill_hands_the_names_and_topic_to_the_provider(
     asyncio.run(run_skill("chat.draft", args, config=_skill_config(tmp_path)))
     assert seen.get("with_name") == expected
     assert seen["topic"] == "Crew" and seen["text"] == "hi"
+
+
+def test_listing_yourself_leaves_too_few_people_and_creates_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    me = {**_PEOPLE["Sam Rivera"], "user_principal_name": "me@example.com"}
+    _directory(monkeypatch, {"Me": [me], "Dana Cole": [_PEOPLE["Dana Cole"]]})
+    cfg = _cfg(tmp_path)
+    draft = asyncio.run(chat_draft(with_name=["Me", "Dana Cole"], text="hi", config=cfg))
+    client = _send_client(monkeypatch)
+    with pytest.raises(ValueError, match="at least two people besides you"):
+        asyncio.run(chat_send(draft_id=draft["draft"]["id"], config=cfg))
+    client.chats.post.assert_not_called()
+
+
+def test_a_state_write_failure_after_the_chat_exists_does_not_fail_the_send(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _two(monkeypatch)
+    cfg = _cfg(tmp_path)
+    draft_id = _draft(cfg)["draft"]["id"]
+    client = _send_client(monkeypatch)
+    real_record = __import__("blumkin.skills.chat", fromlist=["record_composed"]).record_composed
+
+    def flaky(config: Any, key: str, *, content: Any = None) -> None:
+        if key.endswith("-created-chat"):
+            raise OSError("disk full")
+        real_record(config, key, content=content)
+
+    monkeypatch.setattr("blumkin.skills.chat.record_composed", flaky)
+    monkeypatch.setattr(
+        "blumkin.skills.chat.clear_composed", MagicMock(side_effect=OSError("disk full"))
+    )
+    payload = asyncio.run(chat_send(draft_id=draft_id, config=cfg))
+    assert payload["chat_id"] == "group-chat-id" and payload["created_chat"] == "group"
+    assert client.chats.post.await_count == 1
