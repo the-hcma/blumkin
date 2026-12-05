@@ -301,7 +301,7 @@ def test_a_retry_after_a_failed_post_reuses_the_chat_it_made(
     retry.me.chats.by_chat_id.assert_called_once_with("group-chat-id")
 
 
-def test_a_group_chat_is_not_remembered_once_the_message_is_posted(
+def test_the_remembered_chat_outlives_a_send_so_a_failed_retirement_cannot_make_a_second_group(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     from blumkin.compose_state import composed_content
@@ -312,7 +312,15 @@ def test_a_group_chat_is_not_remembered_once_the_message_is_posted(
     draft_id = _draft(cfg)["draft"]["id"]
     _send_client(monkeypatch)
     asyncio.run(chat_send(draft_id=draft_id, config=cfg))
-    assert composed_content(cfg, _created_chat_key(draft_id)) is None
+    assert composed_content(cfg, _created_chat_key(draft_id)) == {"chat_id": "group-chat-id"}
+    # The draft survived (dispatch could not retire it); once the claim is gone it is sent
+    # again and posts into the same chat.
+    from blumkin.compose_state import release_claim
+
+    release_claim(cfg, draft_id)
+    again = _send_client(monkeypatch)
+    asyncio.run(chat_send(draft_id=draft_id, config=cfg))
+    again.chats.post.assert_not_called()
 
 
 def test_one_with_still_means_a_one_on_one(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -409,14 +417,10 @@ def test_listing_yourself_leaves_too_few_people_and_creates_nothing(
     client.chats.post.assert_not_called()
 
 
-def test_a_state_write_failure_after_the_chat_exists_does_not_fail_the_send(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    _two(monkeypatch)
-    cfg = _cfg(tmp_path)
-    draft_id = _draft(cfg)["draft"]["id"]
-    client = _send_client(monkeypatch)
-    real_record = __import__("blumkin.skills.chat", fromlist=["record_composed"]).record_composed
+def _failing_record(monkeypatch: pytest.MonkeyPatch) -> None:
+    import blumkin.skills.chat as chat_module
+
+    real_record = chat_module.record_composed
 
     def flaky(config: Any, key: str, *, content: Any = None) -> None:
         if key.endswith("-created-chat"):
@@ -424,9 +428,116 @@ def test_a_state_write_failure_after_the_chat_exists_does_not_fail_the_send(
         real_record(config, key, content=content)
 
     monkeypatch.setattr("blumkin.skills.chat.record_composed", flaky)
-    monkeypatch.setattr(
-        "blumkin.skills.chat.clear_composed", MagicMock(side_effect=OSError("disk full"))
-    )
+
+
+def test_a_state_write_failure_after_the_chat_exists_does_not_fail_the_send(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _two(monkeypatch)
+    cfg = _cfg(tmp_path)
+    draft_id = _draft(cfg)["draft"]["id"]
+    client = _send_client(monkeypatch)
+    _failing_record(monkeypatch)
     payload = asyncio.run(chat_send(draft_id=draft_id, config=cfg))
     assert payload["chat_id"] == "group-chat-id" and payload["created_chat"] == "group"
     assert client.chats.post.await_count == 1
+
+
+def test_when_the_chat_cannot_be_remembered_and_the_post_fails_the_error_names_the_chat(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from blumkin.compose_state import claim_draft
+
+    _two(monkeypatch)
+    cfg = _cfg(tmp_path)
+    draft_id = _draft(cfg)["draft"]["id"]
+    client = _send_client(monkeypatch, post_ok=False)
+    _failing_record(monkeypatch)
+    with pytest.raises(RuntimeError, match=r"group-chat-id.*Do not send.*--chat-id"):
+        asyncio.run(chat_send(draft_id=draft_id, config=cfg))
+    assert client.chats.post.await_count == 1
+    # The claim is kept, so a blind retry is refused instead of creating a second group.
+    assert claim_draft(cfg, draft_id, ttl_seconds=600) is False
+
+
+def test_a_second_send_of_a_claimed_draft_is_refused_and_creates_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from blumkin.compose_state import claim_draft
+
+    _two(monkeypatch)
+    cfg = _cfg(tmp_path)
+    draft_id = _draft(cfg)["draft"]["id"]
+    client = _send_client(monkeypatch)
+    assert claim_draft(cfg, draft_id, ttl_seconds=600) is True  # a send is already in flight
+    with pytest.raises(ValueError, match="already being sent"):
+        asyncio.run(chat_send(draft_id=draft_id, config=cfg))
+    client.chats.post.assert_not_called()
+
+
+def _odata(status: int) -> Any:
+    from msgraph.generated.models.o_data_errors.main_error import MainError
+    from msgraph.generated.models.o_data_errors.o_data_error import ODataError
+
+    return ODataError(response_status_code=status, error=MainError(message="x"))
+
+
+@pytest.mark.parametrize(("status", "released"), [(403, True), (400, True), (503, False)])
+def test_the_claim_is_released_only_when_nothing_was_created(
+    status: int, released: bool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from msgraph.generated.models.o_data_errors.o_data_error import ODataError
+
+    from blumkin.compose_state import claim_draft
+
+    _two(monkeypatch)
+    cfg = _cfg(tmp_path)
+    draft_id = _draft(cfg)["draft"]["id"]
+    client = _send_client(monkeypatch)
+    client.chats.post = AsyncMock(side_effect=_odata(status))
+    with pytest.raises(ODataError):
+        asyncio.run(chat_send(draft_id=draft_id, config=cfg))
+    assert claim_draft(cfg, draft_id, ttl_seconds=600) is released
+
+
+def test_a_failed_post_into_a_remembered_chat_releases_the_claim_for_a_retry(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from blumkin.compose_state import claim_draft
+
+    _two(monkeypatch)
+    cfg = _cfg(tmp_path)
+    draft_id = _draft(cfg)["draft"]["id"]
+    _send_client(monkeypatch, post_ok=False)
+    with pytest.raises(RuntimeError):
+        asyncio.run(chat_send(draft_id=draft_id, config=cfg))
+    assert claim_draft(cfg, draft_id, ttl_seconds=600) is True
+
+
+def test_the_group_create_is_one_attempt_without_graph_retries(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from kiota_http.middleware.options import RetryHandlerOption
+
+    _two(monkeypatch)
+    cfg = _cfg(tmp_path)
+    draft_id = _draft(cfg)["draft"]["id"]
+    client = _send_client(monkeypatch)
+    asyncio.run(chat_send(draft_id=draft_id, config=cfg))
+    options = cast(Any, client.chats.post.await_args).kwargs["request_configuration"].options
+    assert len(options) == 1 and isinstance(options[0], RetryHandlerOption)
+    assert options[0].max_retry == 0 and options[0].should_retry is False
+
+
+def test_the_topic_is_revalidated_at_send_against_the_current_policy(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _two(monkeypatch)
+    lax = _cfg(tmp_path)
+    cast(Any, lax).message_policy = MessagePolicyConfig(forbid_unicode_dashes=False)
+    draft_id = _draft(lax, topic="Launch — crew")["draft"]["id"]
+    strict = _cfg(tmp_path)  # the policy was tightened after the draft
+    client = _send_client(monkeypatch)
+    with pytest.raises(ValueError, match="chat topic"):
+        asyncio.run(chat_send(draft_id=draft_id, config=strict))
+    client.chats.post.assert_not_called()

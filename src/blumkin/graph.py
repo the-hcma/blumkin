@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import httpx
+from azure.core.exceptions import ClientAuthenticationError
 from azure.identity import InteractiveBrowserCredential
 from kiota_abstractions.base_request_configuration import RequestConfiguration
 from kiota_abstractions.headers_collection import HeadersCollection
 from kiota_authentication_azure.azure_identity_authentication_provider import (
     AzureIdentityAuthenticationProvider,
 )
+from kiota_http.middleware.options import RetryHandlerOption
 from msgraph.generated.models.o_data_errors.o_data_error import ODataError
 from msgraph.graph_request_adapter import GraphRequestAdapter, options
 from msgraph.graph_service_client import GraphServiceClient
@@ -71,4 +73,21 @@ def request_config(
     )
     for name, value in (headers or {}).items():
         config.headers.add(name, value)
+    return config
+
+
+def failed_before_send(err: BaseException) -> bool:
+    """True when the failure proves the request never reached Graph (sign-in or connect)."""
+    return isinstance(err, ClientAuthenticationError | httpx.ConnectError | httpx.ConnectTimeout)
+
+
+def single_attempt() -> RequestConfiguration:
+    """Request options that turn off the Graph client's automatic retry for one POST.
+
+    The retry middleware re-sends a POST on 429, 503 and 504, and after a 504 the first attempt
+    may already have created the object; with one attempt, a refusal or a connect failure
+    really means nothing was created.
+    """
+    config = request_config()
+    config.options = [RetryHandlerOption(max_retries=0, should_retry=False)]
     return config

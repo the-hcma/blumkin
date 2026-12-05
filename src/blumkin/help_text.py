@@ -2188,7 +2188,8 @@ send` then creates it. Two or more `--with` draft a new group chat instead: ever
 person is looked up the same way and any ambiguous, unknown or guest one is
 refused. The draft lists the members and the optional `--topic` (at most 250
 characters); `chat send` creates the group once and posts, and a retry after a
-failed post reuses that chat. You are added automatically, so name at least two
+failed post reuses that chat, and a second send of the same draft is refused while one
+is in flight or its outcome is unknown. You are added automatically, so name at least two
 other people. Group chats are Microsoft Teams only. Use ASCII
 hyphens in `--text`, not em dashes.
 """

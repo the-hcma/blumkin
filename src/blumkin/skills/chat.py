@@ -37,9 +37,14 @@ from blumkin.attachments import (
 )
 from blumkin.auth import effective_scopes
 from blumkin.chat_match import partial_message, skip_reasons, skipped_summary
-from blumkin.compose_state import clear_composed, composed_content, record_composed
+from blumkin.compose_state import (
+    claim_draft,
+    composed_content,
+    record_composed,
+    release_claim,
+)
 from blumkin.config import BlumkinConfig, load_config
-from blumkin.graph import create_graph_client, request_config
+from blumkin.graph import create_graph_client, failed_before_send, request_config, single_attempt
 from blumkin.mentions import (
     bare_at_warnings,
     finish,
@@ -758,13 +763,26 @@ async def chat_send(
         # notifying step, so it happens here and never in `chat draft`.
         target_id = await _create_one_on_one_chat(client, new_chat)
     elif isinstance(new_group, dict):
-        target_id = await _create_group_chat(cfg, draft_id, client, new_group)
+        target_id, remembered = await _claimed_group_chat(cfg, draft_id, client, new_group)
     else:
         target_id = str(draft["chat_id"])
     message = ChatMessage(body=item_body)
     if draft.get("mentions"):
         message.mentions = graph_mentions(draft["mentions"])
-    created = await client.me.chats.by_chat_id(target_id).messages.post(message)
+    try:
+        created = await client.me.chats.by_chat_id(target_id).messages.post(message)
+    except BaseException as err:
+        if isinstance(new_group, dict):
+            if remembered:
+                release_claim(cfg, draft_id)  # a retry posts into this chat, never a new one
+            else:
+                raise RuntimeError(
+                    f"the group chat {target_id!r} was created but the message was not posted, "
+                    "and blumkin could not remember the chat. Do not send this draft again (it "
+                    "would create a second group): send to the existing chat with "
+                    f"`chat draft --chat-id {target_id}`"
+                ) from err
+        raise
     if created is None:
         raise RuntimeError("chat message create returned empty response")
     payload: dict[str, Any] = {
@@ -774,11 +792,9 @@ async def chat_send(
     if isinstance(new_chat, dict):
         payload["created_chat"] = True
     if isinstance(new_group, dict):
+        # The remembered chat id stays until compose state ages it out: if retiring the draft
+        # fails and it is sent again, it posts into this chat instead of making another.
         payload["created_chat"] = "group"
-        try:
-            clear_composed(cfg, _created_chat_key(draft_id))
-        except OSError:
-            pass  # best effort: the message is delivered, and the marker ages out on its own
     return payload
 
 
@@ -1291,19 +1307,55 @@ def _member_bind(user: str) -> ConversationMember:
     )
 
 
+#: How long one group-chat create may take, well inside the claim so it cannot lapse mid-send.
+_CREATE_BUDGET_SECONDS = 120
+_CLAIM_SECONDS = 600
+
+
+async def _claimed_group_chat(
+    config: BlumkinConfig, draft_id: str, client: Any, group: dict[str, Any]
+) -> tuple[str, bool]:
+    """Claim the draft, then create (or recall) its group chat; returns ``(chat_id, remembered)``.
+
+    Group creation is not idempotent, so a second send of the draft (concurrent, or retried after
+    an outcome nobody saw) is refused until the claim lapses. The create is one attempt, without
+    the client's automatic retry, under a time budget inside the claim. The claim is released
+    when nothing was created (a local refusal, a Graph 4xx, a sign-in or connect failure); any
+    other failure keeps it, because the chat may exist.
+    """
+    if not claim_draft(config, draft_id, ttl_seconds=_CLAIM_SECONDS):
+        raise ValueError(
+            f"draft {draft_id!r} is already being sent, or an earlier send has an unknown "
+            f"result; check `chat find` before trying again, or wait {_CLAIM_SECONDS} seconds"
+        )
+    try:
+        return await asyncio.wait_for(
+            _create_group_chat(config, draft_id, client, group), timeout=_CREATE_BUDGET_SECONDS
+        )
+    except BaseException as err:
+        status = getattr(err, "response_status_code", None)
+        refused = isinstance(err, ODataError) and status is not None and 400 <= int(status) < 500
+        if isinstance(err, ValueError) or refused or failed_before_send(err):
+            release_claim(config, draft_id)  # provably nothing was created
+        raise
+
+
 async def _create_group_chat(
     config: BlumkinConfig, draft_id: str, client: Any, group: dict[str, Any]
-) -> str:
-    """Create the group chat for ``draft_id`` once.
+) -> tuple[str, bool]:
+    """Create the group chat for ``draft_id`` once; returns ``(chat_id, remembered)``.
 
     Graph returns the existing chat for a one-on-one but makes a new one for every group
     ``POST``, so the id is remembered right after the create: a retry whose message post failed
-    posts into that chat instead of making a second one.
+    posts into that chat instead of making a second one. ``remembered`` is false when that write
+    failed, so the caller can say so instead of presenting the draft as safely retryable.
     """
     key = _created_chat_key(draft_id)
     known = composed_content(config, key)
     if isinstance(known, dict) and known.get("chat_id"):
-        return str(known["chat_id"])
+        return str(known["chat_id"]), True
+    # Revalidated now, like the message text: the policy may have changed since the draft.
+    topic = _clean_topic(group.get("topic"), config=config)
     me = await client.me.get()
     if me is None or not me.id:
         raise RuntimeError("could not read the signed-in user to start a chat")
@@ -1318,17 +1370,16 @@ async def _create_group_chat(
     members: list[ConversationMember] = [_member_bind(str(me.id))]
     members.extend(_member_bind(person["user"]) for person in others)
     created = await client.chats.post(
-        Chat(chat_type=ChatType.Group, members=members, topic=group.get("topic"))
+        Chat(chat_type=ChatType.Group, members=members, topic=topic),
+        request_configuration=single_attempt(),
     )
     if created is None or not created.id:
         raise RuntimeError("Graph returned no chat from create")
     try:
         record_composed(config, key, content={"chat_id": str(created.id)})
     except OSError:
-        # The chat exists and the message is about to be posted into it; failing here would
-        # hide that, so a retry is the only thing that could make a second group. Best effort.
-        pass
-    return str(created.id)
+        return str(created.id), False
+    return str(created.id), True
 
 
 async def _people_for_group(names: list[str], *, config: BlumkinConfig) -> list[dict[str, Any]]:
