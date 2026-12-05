@@ -1,5 +1,30 @@
 # Changelog
 
+## [1.17.0](https://github.com/the-hcma/blumkin/compare/blumkin-v1.16.0...blumkin-v1.17.0) (2026-12-05)
+
+
+### Features
+
+* **channel:** draft and send channel posts and thread replies ([#856](https://github.com/the-hcma/blumkin/issues/856)) ([#876](https://github.com/the-hcma/blumkin/issues/876)) ([e40d178](https://github.com/the-hcma/blumkin/commit/e40d1785951c9594b42f19d717e431989079a3a0))
+* **channel:** edit and delete your own channel posts ([#880](https://github.com/the-hcma/blumkin/issues/880)) ([4805174](https://github.com/the-hcma/blumkin/commit/4805174bc1e3fe53820a21150efae5d86cd4895e))
+* **channel:** read Teams channels behind a channel_scopes toggle ([#850](https://github.com/the-hcma/blumkin/issues/850)) ([#869](https://github.com/the-hcma/blumkin/issues/869)) ([6491705](https://github.com/the-hcma/blumkin/commit/649170553e346a4b061030e96f0df41c3921d637))
+* **channel:** team list, shared channels and discovery notes ([#858](https://github.com/the-hcma/blumkin/issues/858)) ([#872](https://github.com/the-hcma/blumkin/issues/872)) ([28a69ac](https://github.com/the-hcma/blumkin/commit/28a69acb92bb376442b10960cd6611343c723340))
+* **channel:** threads, paging back and attachments ([#879](https://github.com/the-hcma/blumkin/issues/879)) ([40d93fb](https://github.com/the-hcma/blumkin/commit/40d93fb148b3390ef2b1f30286f0d1f0d8355374))
+* **channel:** write-scope toggle and a channel scope report in doctor ([#855](https://github.com/the-hcma/blumkin/issues/855)) ([#871](https://github.com/the-hcma/blumkin/issues/871)) ([dff7a6b](https://github.com/the-hcma/blumkin/commit/dff7a6bd2510d4c6455ddf59ec185baeb354d5b7))
+* **chat:** formatted chat bodies and a cramped-text lint ([#848](https://github.com/the-hcma/blumkin/issues/848)) ([#867](https://github.com/the-hcma/blumkin/issues/867)) ([a147dff](https://github.com/the-hcma/blumkin/commit/a147dff740378b0a306b32ba303dc3acf93802c5))
+* **chat:** react to chat and channel messages ([#863](https://github.com/the-hcma/blumkin/issues/863)) ([#884](https://github.com/the-hcma/blumkin/issues/884)) ([23be067](https://github.com/the-hcma/blumkin/commit/23be067ef27e866ca8ac65cd70f6dd5d8d8a8957))
+* **chat:** real [@mentions](https://github.com/mentions) in chat and channel drafts with a mass-mention guard ([#878](https://github.com/the-hcma/blumkin/issues/878)) ([624e9cb](https://github.com/the-hcma/blumkin/commit/624e9cb5bf22bba5841756954192512311867361))
+* **chat:** start a group chat with several people ([#861](https://github.com/the-hcma/blumkin/issues/861)) ([#882](https://github.com/the-hcma/blumkin/issues/882)) ([4286575](https://github.com/the-hcma/blumkin/commit/4286575581e1cd3d817c87d29cc31aa2e76e2465))
+* **chat:** start a one-on-one chat with a first message ([#846](https://github.com/the-hcma/blumkin/issues/846)) ([#851](https://github.com/the-hcma/blumkin/issues/851)) ([07132a1](https://github.com/the-hcma/blumkin/commit/07132a1d37216ae702548f20707cc3cec76b1b2e))
+* **chat:** start chats with guest accounts ([#862](https://github.com/the-hcma/blumkin/issues/862)) ([#883](https://github.com/the-hcma/blumkin/issues/883)) ([ab88b9f](https://github.com/the-hcma/blumkin/commit/ab88b9f85368ee6a406b82f1d55b1f7079bdc1bb))
+* **mail:** refuse fresh drafts that pose as replies ([#866](https://github.com/the-hcma/blumkin/issues/866)) ([#881](https://github.com/the-hcma/blumkin/issues/881)) ([6815425](https://github.com/the-hcma/blumkin/commit/6815425e1d3872ff0a5ace1b26126f1db22c9c67))
+* **policy:** lint invites for a Teams link and mail for one font, spacing and a single signature ([#849](https://github.com/the-hcma/blumkin/issues/849)) ([277d33a](https://github.com/the-hcma/blumkin/commit/277d33ab9e0f7abb8ece13cb9d0a2d0d7edec225))
+
+
+### Bug Fixes
+
+* **browser:** encode the narration mix at 48 kHz so ffmpeg 9.1's AAC encoder does not hang ([#847](https://github.com/the-hcma/blumkin/issues/847)) ([a1c7c1c](https://github.com/the-hcma/blumkin/commit/a1c7c1c585d28982d402dd78f34a29a53a66542f))
+
 ## [1.16.0](https://github.com/the-hcma/blumkin/compare/blumkin-v1.15.0...blumkin-v1.16.0) (2026-11-27)
 
 
