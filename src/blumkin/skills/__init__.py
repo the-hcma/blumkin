@@ -1026,7 +1026,12 @@ SKILLS: list[SkillSpec] = [
         ),
         mutates=True,
         notifies_others=True,
-        scopes=["ChannelMessage.Send"],
+        scopes=[
+            "Channel.ReadBasic.All",
+            "ChannelMessage.Read.All",
+            "ChannelMessage.Send",
+            "Team.ReadBasic.All",
+        ],
         args=[
             {"name": "--channel", "required": True, "type": "string", "note": "name or id"},
             {

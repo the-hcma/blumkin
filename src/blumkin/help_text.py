@@ -2341,7 +2341,9 @@ Examples:
 Reacts with one of angry, heart, laugh, like, sad or surprised (or the emoji itself). Everyone in
 the channel sees it and the author may be notified, hence `--yes`. The message is read first, so
 a wrong id or a deleted one is refused before anything is sent. For a reply also pass
-`--reply-to`. Needs `channel_write_scopes = true`. `--remove` takes your reaction back.
+`--reply-to`. Needs `channel_write_scopes = true`, which includes the read scopes it uses to read
+the post first (ChannelMessage.Read.All needs tenant admin consent). `--remove` takes your
+reaction back.
 """
 
 CHANNEL_LAST_EPILOG = """

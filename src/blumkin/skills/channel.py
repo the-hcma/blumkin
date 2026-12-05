@@ -800,12 +800,25 @@ async def channel_react(
     resolved_team = await _resolve_team(client, team)
     resolved_channel = await _resolve_channel(client, resolved_team, channel, strict=True)
     builder = _message_builder(client, resolved_team, resolved_channel, mid, parent)
+    # The read-first check needs the read scopes (channel_scopes, admin consent), which the write
+    # toggle also turns on; a refusal here names those, not the write toggle that is already on.
     try:
         message = await builder.get()
-        if message is None or not message.id:
-            raise LookupError(f"no message {mid!r} in channel {resolved_channel['name']!r}")
-        if getattr(message, "deleted_date_time", None):
-            raise ValueError(f"message {mid!r} is deleted, so it cannot be reacted to")
+    except ODataError as err:
+        if getattr(err, "response_status_code", None) == 404:
+            raise LookupError(
+                f"no {'reply' if parent else 'post'} {mid!r} in channel "
+                f"{resolved_channel['name']!r}; pass the id from `channel last --json` "
+                "(for a reply, also --reply-to with the id of the post that starts the thread)"
+            ) from err
+        raise _translate(
+            err, what=f"reading message {mid!r}", channel=resolved_channel, verb="react"
+        ) from err
+    if message is None or not message.id:
+        raise LookupError(f"no message {mid!r} in channel {resolved_channel['name']!r}")
+    if getattr(message, "deleted_date_time", None):
+        raise ValueError(f"message {mid!r} is deleted, so it cannot be reacted to")
+    try:
         if remove:
             await builder.unset_reaction.post(
                 _unset_body.UnsetReactionPostRequestBody(reaction_type=wire_reaction(kind))
@@ -815,12 +828,6 @@ async def channel_react(
                 _set_body.SetReactionPostRequestBody(reaction_type=wire_reaction(kind))
             )
     except ODataError as err:
-        if getattr(err, "response_status_code", None) == 404:
-            raise LookupError(
-                f"no {'reply' if parent else 'post'} {mid!r} in channel "
-                f"{resolved_channel['name']!r}; pass the id from `channel last --json` "
-                "(for a reply, also --reply-to with the id of the post that starts the thread)"
-            ) from err
         raise _translate(
             err,
             what=f"reacting to message {mid!r}",

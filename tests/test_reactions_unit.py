@@ -352,3 +352,19 @@ def test_the_wire_value_is_the_emoji_for_each_name() -> None:
     from blumkin.reactions import wire_reaction
 
     assert [wire_reaction(name) for name in REACTION_TYPES] == ["😠", "❤️", "😆", "👍", "😢", "😮"]
+
+
+def test_a_missing_read_scope_on_the_pre_read_names_the_read_scopes(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _channel_client(monkeypatch)
+    _post(client).get = AsyncMock(
+        side_effect=ODataError(
+            response_status_code=403, error=MainError(message="Missing scope permissions")
+        )
+    )
+    with pytest.raises(ScopeAddonDisabledError) as raised:
+        _react(cfg)
+    assert "channel_scopes = true" in str(raised.value.hint)
+    assert "ChannelMessage.Read.All" in str(raised.value.hint)
+    _post(client).set_reaction.post.assert_not_called()
