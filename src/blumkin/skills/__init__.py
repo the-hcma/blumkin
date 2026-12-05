@@ -1175,8 +1175,9 @@ SKILLS: list[SkillSpec] = [
         cli=["blumkin", "chat", "draft"],
         summary=(
             "Compose a new chat message locally without sending it "
-            "(requires wo1162425_scopes; exactly one of --with or --chat-id; with no chat "
-            "matching --with, looks the person up and chat.send creates the chat)"
+            "(requires wo1162425_scopes; --with or --chat-id; with no chat "
+            "matching --with, looks the person up and chat.send creates the chat; two or more "
+            "--with draft a new group chat, Microsoft only, created by chat.send)"
         ),
         mutates=True,
         notifies_others=False,
@@ -1202,10 +1203,22 @@ SKILLS: list[SkillSpec] = [
             },
             {"name": "--text", "required": True, "type": "string"},
             {
+                "name": "--topic",
+                "required": False,
+                "type": "string",
+                "note": "group chat name; only with two or more --with, at most 250 characters",
+            },
+            {
                 "name": "--with",
                 "required": False,
                 "type": "string",
-                "note": "exactly one of --with or --chat-id; refuses if multiple matches",
+                "multiple": True,
+                "note": (
+                    "--with or --chat-id, not both; refuses if multiple matches. Repeat it "
+                    "(Microsoft only) to draft a group chat: each person is looked up, any "
+                    "ambiguous, unknown or guest one is refused, nothing is created until "
+                    "chat.send. A name is never split on commas"
+                ),
             },
         ],
     ),

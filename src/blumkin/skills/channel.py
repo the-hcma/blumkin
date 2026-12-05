@@ -14,9 +14,6 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-import httpx
-from azure.core.exceptions import ClientAuthenticationError
-from kiota_http.middleware.options import RetryHandlerOption
 from msgraph.generated.models.body_type import BodyType
 from msgraph.generated.models.chat_message import ChatMessage
 from msgraph.generated.models.item_body import ItemBody
@@ -28,6 +25,8 @@ from msgraph.generated.teams.item.channels.item.messages.messages_request_builde
 from blumkin.compose_state import claim_draft, composed_content, record_composed, release_claim
 from blumkin.config import BlumkinConfig, load_config
 from blumkin.graph import create_graph_client, request_config
+from blumkin.graph import failed_before_send as _failed_before_send
+from blumkin.graph import single_attempt as _single_attempt
 from blumkin.mentions import (
     bare_at_warnings,
     graph_mentions,
@@ -764,23 +763,6 @@ async def channel_delete(
             verb="delete",
         ) from err
     return {"channel": resolved_channel, "deleted": mid, "reply_to": parent, "team": resolved_team}
-
-
-def _single_attempt() -> Any:
-    """Request options that turn off the Graph client's automatic retry for one POST.
-
-    The retry middleware re-sends a POST on 429, 503 and 504, and after a 504 the first attempt
-    may already have created the message; with one attempt, a refusal or a connect failure
-    really means nothing was posted.
-    """
-    config = request_config()
-    config.options = [RetryHandlerOption(max_retries=0, should_retry=False)]
-    return config
-
-
-def _failed_before_send(err: BaseException) -> bool:
-    """True when the failure proves the request never reached Graph (sign-in or connect)."""
-    return isinstance(err, ClientAuthenticationError | httpx.ConnectError | httpx.ConnectTimeout)
 
 
 def _draft_body(cfg: BlumkinConfig, draft: dict[str, Any]) -> ItemBody:
