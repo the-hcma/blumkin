@@ -1242,6 +1242,7 @@ SKILLS: list[SkillSpec] = [
                 "required": False,
                 "type": "string",
                 "multiple": True,
+                "keep_whitespace": True,
                 "note": (
                     "Microsoft Teams only; a local file, repeated for several (at most 10). "
                     "Needs docs_scopes (Files.ReadWrite). Checked and listed now; chat.send "

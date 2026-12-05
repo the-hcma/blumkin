@@ -57,7 +57,8 @@ def attachment_plan(files: Sequence[str] | None, *, config: BlumkinConfig) -> li
     from blumkin.skills.drive import resolve_upload_source
     from blumkin.skills.errors import ScopeAddonDisabledError
 
-    paths = [str(path) for path in files or [] if str(path).strip()]
+    # A blank argument is kept (not dropped), so it is refused below instead of being sent as text.
+    paths = [str(path) for path in files or []]
     if not paths:
         return []
     if not getattr(config, "docs_scopes", False):
@@ -197,7 +198,7 @@ async def upload_files(
     the earlier try was cut off before it could note them (a dropped answer), as long as the name
     and size are the drafted ones. That folder is the sender's own, so a file there is theirs.
     """
-    from blumkin.providers.microsoft_drive import drive_list, drive_mkdir, drive_upload
+    from blumkin.providers.microsoft_drive import drive_upload
     from blumkin.skills.drive import DriveUploadError, resolve_upload_source
 
     key = f"{draft_id}-uploaded-files"
@@ -210,7 +211,14 @@ async def upload_files(
     for item in plan:
         name = str(item["name"])
         if name in done:
-            continue
+            # A recorded upload is checked against what is in OneDrive now, so a file replaced
+            # since the earlier try is not shared and posted under the old size.
+            if present is None:
+                present = await _folder_listing(folder, config)
+            row = present.get(name)
+            if row and row.get("id") == done[name]["id"] and row.get("size") == item["size"]:
+                continue
+            del done[name]
         # The file is opened and checked once, here, and that open file is the one uploaded, so
         # the bytes sent are the bytes that matched the draft.
         source = resolve_upload_source(
@@ -226,9 +234,7 @@ async def upload_files(
                     f"{name!r} changed since the draft was composed; draft the message again"
                 )
             if present is None:
-                await drive_mkdir(path=folder, config=config)
-                listing = await drive_list(folder=folder, top=100, config=config)
-                present = {str(row.get("name")): row for row in listing["items"]}
+                present = await _folder_listing(folder, config)
             row = present.get(name)
             if row is not None:
                 source.close()  # an earlier try already put it there
@@ -265,3 +271,12 @@ async def upload_files(
         }
         record_composed(config, key, content={"items": list(done.values())})
     return [done[str(item["name"])] for item in plan]
+
+
+async def _folder_listing(folder: str, config: BlumkinConfig) -> dict[str, dict[str, Any]]:
+    """The files in the draft's own upload folder, by name (the folder is created if missing)."""
+    from blumkin.providers.microsoft_drive import drive_list, drive_mkdir
+
+    await drive_mkdir(path=folder, config=config)
+    listing = await drive_list(folder=folder, top=100, config=config)
+    return {str(row.get("name")): row for row in listing["items"]}

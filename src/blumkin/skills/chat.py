@@ -825,16 +825,24 @@ async def chat_send(
     cfg = config or load_config()
     draft = _require_chat_draft(cfg, draft_id, kind="send")
     item_body = _chat_item_body(draft, config=cfg)
+    files = draft.get("attachments") or []
+    if files and not getattr(cfg, "docs_scopes", False):
+        from blumkin.skills.errors import ScopeAddonDisabledError
+
+        # The toggle is checked again now: it may have been turned off since the draft.
+        raise ScopeAddonDisabledError(
+            "this draft has files, and uploading them needs docs_scopes = true (Files.ReadWrite); "
+            "nothing was uploaded or sent."
+        )
     client = create_graph_client(cfg)
     new_chat = draft.get("new_chat")
     new_group = draft.get("new_group")
-    files = draft.get("attachments") or []
     # A draft with files is claimed before anything is uploaded, so two sends of it cannot both
     # upload; the claim is released when nothing was posted (a retry reuses the uploads).
     claimed = False
     if files:
-        # Long enough to outlast the uploads (assumed at least 1 MB a second) and the create.
-        hold = _CLAIM_SECONDS + min(6 * 3600, sum(int(f["size"]) for f in files) // 1_000_000)
+        # Long enough to outlast the uploads (assumed at least 200 KB a second) and the create.
+        hold = _CLAIM_SECONDS + min(6 * 3600, sum(int(f["size"]) for f in files) // 200_000)
         if not claim_draft(cfg, draft_id, ttl_seconds=hold):
             raise ValueError(
                 f"draft {draft_id!r} is already being sent, or an earlier send has an unknown "

@@ -354,6 +354,33 @@ def test_a_retry_reuses_the_files_already_uploaded(world: Any, tmp_path: Path) -
     assert world.calls[-1] == "post message"
 
 
+def test_a_recorded_upload_replaced_in_onedrive_is_not_reused(world: Any, tmp_path: Path) -> None:
+    from blumkin.skills.drive import DriveUploadError
+
+    draft = _draft(world.cfg, _file(tmp_path, "a.pdf"), _file(tmp_path, "b.txt"))
+    world.drive.fail_upload_on = "b.txt"
+    with pytest.raises(RuntimeError):
+        asyncio.run(chat_send(draft_id=draft["draft"]["id"], config=world.cfg))
+    world.drive.fail_upload_on = None
+    world.drive.in_folder["a.pdf"]["size"] = 999  # replaced by someone since the first try
+    with pytest.raises(DriveUploadError, match="not the drafted file"):
+        asyncio.run(chat_send(draft_id=draft["draft"]["id"], config=world.cfg))
+    assert "post message" not in world.calls
+
+
+def test_send_checks_the_docs_toggle_again(world: Any, tmp_path: Path) -> None:
+    draft = _draft(world.cfg, _file(tmp_path))
+    world.cfg.docs_scopes = False  # turned off after the draft
+    with pytest.raises(ScopeAddonDisabledError, match="docs_scopes"):
+        asyncio.run(chat_send(draft_id=draft["draft"]["id"], config=world.cfg))
+    assert world.calls == []
+
+
+def test_a_blank_attach_argument_is_refused_not_dropped(world: Any, tmp_path: Path) -> None:
+    with pytest.raises(ValueError):
+        asyncio.run(chat_draft(chat_id="chat-1", text="hi", attach=["  "], config=world.cfg))
+
+
 def test_a_draft_without_files_is_unchanged(world: Any) -> None:
     draft = asyncio.run(chat_draft(chat_id="chat-1", text="plain", config=world.cfg))
     assert "attachments" not in draft["draft"]
@@ -537,11 +564,11 @@ def test_attach_reaches_the_provider_as_a_list_through_the_skill_runner(
     asyncio.run(
         run_skill(
             "chat.draft",
-            {"text": "hi", "chat_id": "c", "attach": ["/tmp/a b.txt", "/tmp/c.txt"]},
+            {"text": "hi", "chat_id": "c", "attach": [" /tmp/a b.txt ", "/tmp/c.txt"]},
             config=cast(Any, cfg),
         )
     )
-    assert seen["attach"] == ["/tmp/a b.txt", "/tmp/c.txt"]
+    assert seen["attach"] == [" /tmp/a b.txt ", "/tmp/c.txt"]  # whitespace is part of a name
 
 
 def test_a_markdown_body_is_not_escaped_again_and_keeps_its_formatting(
