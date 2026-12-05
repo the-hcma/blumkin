@@ -76,7 +76,7 @@ class _Drive:
         self.uploads: list[dict[str, Any]] = []
         self.grants: list[tuple[str, list[str]]] = []
         self.fail_upload_on: str | None = None
-        self.fail_grant: ODataError | None = None
+        self.fail_grant: BaseException | None = None
         self.size_override: int | None = None
         self.cut_off_on: str | None = None
         self.no_etag = False
@@ -471,6 +471,19 @@ def test_a_group_that_cannot_be_created_uploads_nothing(
     with pytest.raises(ValueError, match="at least two people besides you"):
         asyncio.run(chat_send(draft_id=draft["draft"]["id"], config=world.cfg))
     assert world.drive.uploads == [] and "create chat" not in world.calls
+
+
+def test_a_share_that_times_out_posted_nothing_so_the_claim_is_released(
+    world: Any, tmp_path: Path
+) -> None:
+    draft_id = _draft(world.cfg, _file(tmp_path))["draft"]["id"]
+    world.drive.fail_grant = TimeoutError("no answer")
+    with pytest.raises(TimeoutError):
+        asyncio.run(chat_send(draft_id=draft_id, config=world.cfg))
+    assert "post message" not in world.calls
+    world.drive.fail_grant = None
+    asyncio.run(chat_send(draft_id=draft_id, config=world.cfg))  # a retry is not blocked
+    assert world.calls[-1] == "post message"
 
 
 def test_a_post_with_an_unknown_outcome_keeps_the_claim(world: Any, tmp_path: Path) -> None:

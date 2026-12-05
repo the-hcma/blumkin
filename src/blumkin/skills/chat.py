@@ -856,6 +856,7 @@ async def chat_send(
         if claimed:
             release_claim(cfg, draft_id)
         raise
+    remembered = True
     if isinstance(new_chat, dict):
         # The first message to someone with no chat: creating the chat is part of the
         # notifying step, so it happens here and never in `chat draft`.
@@ -874,26 +875,34 @@ async def chat_send(
     message = ChatMessage(body=item_body)
     if draft.get("mentions"):
         message.mentions = graph_mentions(draft["mentions"])
-    try:
-        if uploaded:
-            await share_with_members(client, target_id, uploaded, config=cfg)
-            message.body, message.attachments = message_with_files(item_body, uploaded)
-        created = await client.me.chats.by_chat_id(target_id).messages.post(message)
-    except BaseException as err:
-        if claimed and not isinstance(new_group, dict) and _provably_unsent(err):
-            # Nothing was posted. An unknown outcome keeps the claim, so a retry cannot post a
-            # second copy until it lapses (check the chat first).
-            release_claim(cfg, draft_id)
+
+    def settle(err: BaseException, *, may_have_posted: bool) -> None:
+        """Release the claim when a retry is safe; a message that may have gone out keeps it."""
+        retry_safe = not may_have_posted or _provably_unsent(err)
         if isinstance(new_group, dict):
-            if remembered:
-                release_claim(cfg, draft_id)  # a retry posts into this chat, never a new one
-            else:
+            if not remembered:
                 raise RuntimeError(
                     f"the group chat {target_id!r} was created but the message was not posted, "
                     "and blumkin could not remember the chat. Do not send this draft again (it "
                     "would create a second group): send to the existing chat with "
                     f"`chat draft --chat-id {target_id}`"
                 ) from err
+            if retry_safe:
+                release_claim(cfg, draft_id)  # a retry posts into this chat, never a new one
+        elif claimed and retry_safe:
+            release_claim(cfg, draft_id)
+
+    try:
+        if uploaded:
+            await share_with_members(client, target_id, uploaded, config=cfg)
+            message.body, message.attachments = message_with_files(item_body, uploaded)
+    except BaseException as err:
+        settle(err, may_have_posted=False)  # nothing has been posted yet
+        raise
+    try:
+        created = await client.me.chats.by_chat_id(target_id).messages.post(message)
+    except BaseException as err:
+        settle(err, may_have_posted=True)
         raise
     if created is None:
         raise RuntimeError("chat message create returned empty response")

@@ -10,6 +10,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from msgraph.generated.models.chat_type import ChatType
+from msgraph.generated.models.o_data_errors.main_error import MainError
+from msgraph.generated.models.o_data_errors.o_data_error import ODataError
 
 from blumkin.config import BlumkinConfig, MessagePolicyConfig
 from blumkin.skills.chat import chat_draft, chat_send, format_draft_human, format_send_human
@@ -72,7 +74,12 @@ def _forbid_graph(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     return forbidden
 
 
-def _send_client(monkeypatch: pytest.MonkeyPatch, *, post_ok: bool = True) -> MagicMock:
+def _send_client(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    post_ok: bool = True,
+    post_error: BaseException | None = None,
+) -> MagicMock:
     client = MagicMock()
     client.me.get = AsyncMock(
         return_value=SimpleNamespace(id="me-id", user_principal_name="me@example.com")
@@ -84,7 +91,11 @@ def _send_client(monkeypatch: pytest.MonkeyPatch, *, post_ok: bool = True) -> Ma
         created_date_time="2026-12-02T12:00:00Z",
         from_=None,
     )
-    post = AsyncMock(return_value=message) if post_ok else AsyncMock(side_effect=RuntimeError("x"))
+    post = (
+        AsyncMock(return_value=message)
+        if post_ok
+        else AsyncMock(side_effect=post_error or RuntimeError("x"))
+    )
     client.me.chats.by_chat_id.return_value.messages.post = post
     monkeypatch.setattr("blumkin.skills.chat.create_graph_client", lambda _cfg: client)
     return client
@@ -289,8 +300,9 @@ def test_a_retry_after_a_failed_post_reuses_the_chat_it_made(
     cfg = _cfg(tmp_path)
     draft_id = _draft(cfg)["draft"]["id"]
 
-    failing = _send_client(monkeypatch, post_ok=False)
-    with pytest.raises(RuntimeError):
+    refused = ODataError(response_status_code=403, error=MainError(message="no"))
+    failing = _send_client(monkeypatch, post_ok=False, post_error=refused)
+    with pytest.raises(ODataError):
         asyncio.run(chat_send(draft_id=draft_id, config=cfg))
     assert failing.chats.post.await_count == 1
 
@@ -500,7 +512,7 @@ def test_the_claim_is_released_only_when_nothing_was_created(
     assert claim_draft(cfg, draft_id, ttl_seconds=600) is released
 
 
-def test_a_failed_post_into_a_remembered_chat_releases_the_claim_for_a_retry(
+def test_a_refused_post_into_a_remembered_chat_releases_the_claim_for_a_retry(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     from blumkin.compose_state import claim_draft
@@ -508,10 +520,25 @@ def test_a_failed_post_into_a_remembered_chat_releases_the_claim_for_a_retry(
     _two(monkeypatch)
     cfg = _cfg(tmp_path)
     draft_id = _draft(cfg)["draft"]["id"]
-    _send_client(monkeypatch, post_ok=False)
-    with pytest.raises(RuntimeError):
+    refused = ODataError(response_status_code=403, error=MainError(message="no"))
+    _send_client(monkeypatch, post_ok=False, post_error=refused)
+    with pytest.raises(ODataError):
         asyncio.run(chat_send(draft_id=draft_id, config=cfg))
     assert claim_draft(cfg, draft_id, ttl_seconds=600) is True
+
+
+def test_a_post_with_an_unknown_outcome_keeps_the_claim_so_it_cannot_post_twice(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from blumkin.compose_state import claim_draft
+
+    _two(monkeypatch)
+    cfg = _cfg(tmp_path)
+    draft_id = _draft(cfg)["draft"]["id"]
+    _send_client(monkeypatch, post_ok=False, post_error=TimeoutError("no answer"))
+    with pytest.raises(TimeoutError):
+        asyncio.run(chat_send(draft_id=draft_id, config=cfg))
+    assert claim_draft(cfg, draft_id, ttl_seconds=600) is False  # a retry waits for the claim
 
 
 def test_the_group_create_is_one_attempt_without_graph_retries(
