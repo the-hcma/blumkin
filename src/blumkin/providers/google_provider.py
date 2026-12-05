@@ -424,15 +424,17 @@ class GoogleWorkspaceProvider:
         self,
         *,
         text: str,
-        with_name: str | None = None,
+        with_name: str | Sequence[str] | None = None,
         chat_id: str | None = None,
         body_type: str | None = None,
+        topic: str | None = None,
     ) -> dict[str, Any]:
         return await google_chat.chat_draft(
             text=text,
             with_name=with_name,
             chat_id=chat_id,
             body_type=body_type,
+            topic=topic,
             config=self._config,
         )
 

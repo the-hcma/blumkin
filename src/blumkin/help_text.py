@@ -2174,13 +2174,22 @@ Examples:
 \b
   # Mention someone so Teams notifies them (plain @Name notifies nobody)
   blumkin chat draft --with "Sam Rivera" --text "Thanks @[Sam Rivera], on it" --json
+\b
+  # Start a group chat (Microsoft Teams): repeat --with, optionally name it
+  blumkin chat draft --with "Sam Rivera" --with "Dana Cole" --topic "Launch crew" \\
+    --text "Kicking this off" --json
 
 Composes the message only; send it with `chat send --draft-id ... --yes`. No
 one is notified by this step. Needs `wo1162425_scopes = true`. If `--with` is
 ambiguous, use `--chat-id` from `chat find`. If `--with` matches no existing
 chat, the person is looked up in the directory (one match only; several fail
 closed and list their emails) and the draft says a chat will be created; `chat
-send` then creates it. Use ASCII hyphens in `--text`, not em dashes.
+send` then creates it. Two or more `--with` draft a new group chat instead: every
+person is looked up the same way and any ambiguous, unknown or guest one is
+refused. The draft lists the members and the optional `--topic` (at most 250
+characters); `chat send` creates the group once and posts, and a retry after a
+failed post reuses that chat. Group chats are Microsoft Teams only. Use ASCII
+hyphens in `--text`, not em dashes.
 """
 
 CHAT_EDIT_DRAFT_EPILOG = """

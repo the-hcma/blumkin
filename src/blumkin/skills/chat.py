@@ -7,7 +7,7 @@ import base64
 import html as html_lib
 import re
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 from urllib.parse import urlparse
 
@@ -37,7 +37,7 @@ from blumkin.attachments import (
 )
 from blumkin.auth import effective_scopes
 from blumkin.chat_match import partial_message, skip_reasons, skipped_summary
-from blumkin.compose_state import composed_content, record_composed
+from blumkin.compose_state import clear_composed, composed_content, record_composed
 from blumkin.config import BlumkinConfig, load_config
 from blumkin.graph import create_graph_client, request_config
 from blumkin.mentions import (
@@ -366,9 +366,10 @@ def _chat_item_body(draft: dict[str, Any], *, config: BlumkinConfig) -> ItemBody
 async def chat_draft(
     *,
     text: str,
-    with_name: str | None = None,
+    with_name: str | Sequence[str] | None = None,
     chat_id: str | None = None,
     body_type: str | None = None,
+    topic: str | None = None,
     config: BlumkinConfig | None = None,
 ) -> dict[str, Any]:
     """Compose a new chat message locally, without sending it (issue #365).
@@ -381,21 +382,44 @@ async def chat_draft(
     already enforce, generalized to a provider with no drafts folder of its
     own. The target is resolved (and an ambiguous `--with` rejected) now, at
     compose time, not re-resolved at send time.
+
+    Two or more ``--with`` start a group chat (issue #861): every person is looked up as for a
+    one-on-one chat, any ambiguous, unknown or guest one is refused, and the draft only lists the
+    members. Nothing is created until ``chat.send``.
     """
     cfg = config or load_config()
+    names = _with_names(with_name)
+    group = len(names) > 1
+    if group and (chat_id or "").strip():
+        raise ValueError("--chat-id cannot be combined with several --with")
+    if not group and (topic or "").strip():
+        raise ValueError("--topic only applies to a group chat (two or more --with)")
     body_text, kind, mentions, warnings = await _compose_with_mentions(
         text, body_type, config=cfg, mass_targets=None
     )
     new_chat: dict[str, Any] | None = None
-    try:
-        chat, target_id, partial, skipped = await _resolve_chat_target(
-            chat_id=chat_id, with_name=with_name, config=cfg
-        )
-    except LookupError as no_chat:
-        person = await _person_for_new_chat(with_name, config=cfg, chat_id=chat_id, cause=no_chat)
-        chat = {"chat_type": "oneOnOne", "id": None, "members": [person["display_name"]]}
+    new_group: dict[str, Any] | None = None
+    if group:
+        people = await _people_for_group(names, config=cfg)
+        new_group = {"members": people, "topic": _clean_topic(topic, config=cfg)}
+        chat = {
+            "chat_type": "group",
+            "id": None,
+            "members": [person["display_name"] for person in people],
+            "topic": new_group["topic"],
+        }
         target_id, partial, skipped = None, False, 0
-        new_chat = person
+    else:
+        single = names[0] if names else None
+        try:
+            chat, target_id, partial, skipped = await _resolve_chat_target(
+                chat_id=chat_id, with_name=single, config=cfg
+            )
+        except LookupError as no_chat:
+            person = await _person_for_new_chat(single, config=cfg, chat_id=chat_id, cause=no_chat)
+            chat = {"chat_type": "oneOnOne", "id": None, "members": [person["display_name"]]}
+            target_id, partial, skipped = None, False, 0
+            new_chat = person
     warnings = [*warnings, *_membership_problems(chat, mentions)]
     draft_id = f"chat-send-{uuid.uuid4().hex}"
     content: dict[str, Any] = {
@@ -407,6 +431,8 @@ async def chat_draft(
     }
     if new_chat is not None:
         content["new_chat"] = new_chat
+    if new_group is not None:
+        content["new_group"] = new_group
     record_composed(cfg, draft_id, content=content)
     draft: dict[str, Any] = {
         "body_type": kind,
@@ -418,12 +444,15 @@ async def chat_draft(
     if new_chat is not None:
         draft["creates_chat"] = True
         draft["new_chat"] = new_chat
+    if new_group is not None:
+        draft["creates_chat"] = True
+        draft["new_group"] = new_group
     return {
         "chat": chat,
         "draft": draft,
         "notifies": notified(mentions),
         "partial": partial,
-        "query": (with_name or "").strip() or None,
+        "query": "; ".join(names) or None,
         "skipped": skipped,
         "warnings": warnings,
     }
@@ -723,10 +752,13 @@ async def chat_send(
     item_body = _chat_item_body(draft, config=cfg)
     client = create_graph_client(cfg)
     new_chat = draft.get("new_chat")
+    new_group = draft.get("new_group")
     if isinstance(new_chat, dict):
         # The first message to someone with no chat: creating the chat is part of the
         # notifying step, so it happens here and never in `chat draft`.
         target_id = await _create_one_on_one_chat(client, new_chat)
+    elif isinstance(new_group, dict):
+        target_id = await _create_group_chat(cfg, draft_id, client, new_group)
     else:
         target_id = str(draft["chat_id"])
     message = ChatMessage(body=item_body)
@@ -741,6 +773,9 @@ async def chat_send(
     }
     if isinstance(new_chat, dict):
         payload["created_chat"] = True
+    if isinstance(new_group, dict):
+        payload["created_chat"] = "group"
+        clear_composed(cfg, _created_chat_key(draft_id))
     return payload
 
 
@@ -812,6 +847,16 @@ def format_draft_human(payload: dict[str, Any]) -> list[str]:
         email = sanitize_terminal(str(new_chat.get("email") or ""))
         lines[0] = f"Chat draft composed: {draft.get('id')!r} (no existing chat)"
         lines.append(f"  no existing chat: will create one with {who} <{email}> on send")
+    new_group = draft.get("new_group")
+    if draft.get("creates_chat") and isinstance(new_group, dict):
+        lines[0] = f"Chat draft composed: {draft.get('id')!r} (new group chat)"
+        if new_group.get("topic"):
+            lines.append(f"  topic: {sanitize_terminal(str(new_group['topic']))}")
+        lines.append("  will create a group chat on send, with:")
+        for person in new_group.get("members") or []:
+            who = sanitize_terminal(str(person.get("display_name") or ""))
+            email = sanitize_terminal(str(person.get("email") or ""))
+            lines.append(f"    - {who} <{email}>")
     if payload.get("partial"):
         lines.append("  (target resolution was partial; some chats were skipped)")
     return lines
@@ -895,7 +940,9 @@ def format_send_human(payload: dict[str, Any]) -> list[str]:
         f"  id={msg.get('id')}",
         f"  text: {text}",
     ]
-    if payload.get("created_chat"):
+    if payload.get("created_chat") == "group":
+        lines.insert(1, "  started a new group chat (each send makes a new one; retries reuse it)")
+    elif payload.get("created_chat"):
         lines.insert(1, "  started the one-on-one chat (Teams reuses one that already exists)")
     return lines
 
@@ -1151,6 +1198,7 @@ async def _person_for_new_chat(
     config: BlumkinConfig,
     chat_id: str | None,
     cause: LookupError,
+    group: bool = False,
 ) -> dict[str, Any]:
     """Resolve ``--with`` to one person when no chat matches, failing closed otherwise.
 
@@ -1178,10 +1226,12 @@ async def _person_for_new_chat(
         candidates = ", ".join(
             f"{p.get('display_name')} <{p.get('email')}>" for p in found["matches"]
         )
-        raise ValueError(
-            f"no existing chat with {name!r}, and {len(found['matches'])} people match; "
-            f"pass the exact email of one of: {candidates}"
+        lead = (
+            f"{len(found['matches'])} people match {name!r}"
+            if group
+            else f"no existing chat with {name!r}, and {len(found['matches'])} people match"
         )
+        raise ValueError(f"{lead}; pass the exact email of one of: {candidates}")
     person = found["person"]
     # Only a directory account can be bound as a chat member: an email-only hit is a personal
     # contact or an outside address, and its bind would fail at send time.
@@ -1199,6 +1249,104 @@ async def _person_for_new_chat(
         "email": person.get("email"),
         "user": user,
     }
+
+
+#: Graph caps a chat topic at 250 characters.
+_MAX_TOPIC_CHARS = 250
+
+
+def _clean_topic(topic: str | None, *, config: BlumkinConfig) -> str | None:
+    text = (topic or "").strip()
+    if not text:
+        return None
+    if len(text) > _MAX_TOPIC_CHARS:
+        raise ValueError(f"--topic is {len(text)} characters; Teams allows {_MAX_TOPIC_CHARS}")
+    validate_outbound_text(text, config=config, field_name="chat topic")
+    return text
+
+
+def _created_chat_key(draft_id: str) -> str:
+    """Where the id of a group chat made for ``draft_id`` is remembered between attempts."""
+    return f"{draft_id}-created-chat"
+
+
+def _member_bind(user: str) -> ConversationMember:
+    base = "https://graph.microsoft.com/v1.0/users('{}')"
+    key = str(user).replace("'", "''")  # OData doubles quotes inside a key literal
+    return AadUserConversationMember(
+        odata_type="#microsoft.graph.aadUserConversationMember",
+        roles=["owner"],
+        additional_data={"user@odata.bind": base.format(key)},
+    )
+
+
+async def _create_group_chat(
+    config: BlumkinConfig, draft_id: str, client: Any, group: dict[str, Any]
+) -> str:
+    """Create the group chat for ``draft_id`` once.
+
+    Graph returns the existing chat for a one-on-one but makes a new one for every group
+    ``POST``, so the id is remembered right after the create: a retry whose message post failed
+    posts into that chat instead of making a second one.
+    """
+    key = _created_chat_key(draft_id)
+    known = composed_content(config, key)
+    if isinstance(known, dict) and known.get("chat_id"):
+        return str(known["chat_id"])
+    me = await client.me.get()
+    if me is None or not me.id:
+        raise RuntimeError("could not read the signed-in user to start a chat")
+    own = {str(me.id).lower(), str(getattr(me, "user_principal_name", "") or "").lower()}
+    members: list[ConversationMember] = [_member_bind(str(me.id))]
+    members.extend(
+        _member_bind(person["user"])
+        for person in group["members"]
+        if str(person["user"]).lower() not in own
+    )
+    created = await client.chats.post(
+        Chat(chat_type=ChatType.Group, members=members, topic=group.get("topic"))
+    )
+    if created is None or not created.id:
+        raise RuntimeError("Graph returned no chat from create")
+    record_composed(config, key, content={"chat_id": str(created.id)})
+    return str(created.id)
+
+
+async def _people_for_group(names: list[str], *, config: BlumkinConfig) -> list[dict[str, Any]]:
+    """Resolve every ``--with`` to one directory person, refusing any it cannot pin down."""
+    if not getattr(config, "wo1162425_scopes", False):
+        raise ValueError(
+            "starting a group chat needs wo1162425_scopes = true (it looks each person up "
+            "in the directory); nothing was created"
+        )
+    people: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for name in names:
+        person = await _person_for_new_chat(
+            name,
+            config=config,
+            chat_id=None,
+            cause=LookupError(f"no directory person matches {name!r}"),
+            group=True,
+        )
+        key = str(person["user"]).lower()
+        if key not in seen:
+            seen.add(key)
+            people.append(person)
+    if len(people) < 2:
+        raise ValueError(
+            "a group chat needs at least two different people; use a single --with for a "
+            "one-on-one chat"
+        )
+    return people
+
+
+def _with_names(with_name: str | Sequence[str] | None) -> list[str]:
+    """``--with`` as a list of non-blank names (one string, or the repeated option)."""
+    if with_name is None:
+        return []
+    parts = [with_name] if isinstance(with_name, str) else list(with_name)
+    return [part.strip() for part in parts if str(part).strip()]
 
 
 async def _create_one_on_one_chat(client: Any, person: dict[str, Any]) -> str:

@@ -9066,12 +9066,18 @@ def chat_delete_cmd(
 @chat.command("draft", epilog=help_text.CHAT_DRAFT_EPILOG)
 @click.option(
     "--with",
-    "with_name",
-    default=None,
+    "with_names",
+    multiple=True,
     help=(
         "Display name or email of the recipient; with no existing chat, the person is "
-        "looked up and `chat send` creates it (exclusive with --chat-id)."
+        "looked up and `chat send` creates it (exclusive with --chat-id). Repeat it to "
+        "start a group chat with several people (Microsoft Teams only)."
     ),
+)
+@click.option(
+    "--topic",
+    default=None,
+    help="Name of the new group chat (only with two or more --with; at most 250 characters).",
 )
 @click.option(
     "--chat-id",
@@ -9096,7 +9102,8 @@ def chat_delete_cmd(
 @click.pass_context
 def chat_draft_cmd(
     ctx: click.Context,
-    with_name: str | None,
+    with_names: tuple[str, ...],
+    topic: str | None,
     chat_id: str | None,
     text: str,
     body_type: str,
@@ -9106,12 +9113,19 @@ def chat_draft_cmd(
 
     Send it with `chat send --draft-id ... --yes`. No one is notified by this
     step. Needs `wo1162425_scopes = true`. If --with is ambiguous, use
-    --chat-id from `chat find`.
+    --chat-id from `chat find`. Two or more --with start a group chat: nothing is
+    created until `chat send`.
     """
     _dispatch(
         ctx,
         "chat.draft",
-        {"with": with_name, "chat_id": chat_id, "text": text, "body_type": body_type},
+        {
+            "with": with_names or None,
+            "topic": topic,
+            "chat_id": chat_id,
+            "text": text,
+            "body_type": body_type,
+        },
         human=format_chat_draft_human,
         as_json_flag=as_json_flag,
     )

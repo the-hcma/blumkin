@@ -14,7 +14,7 @@ Ids in the skill payload are Google resource names (``spaces/AAA``,
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from googleapiclient.errors import HttpError
@@ -42,6 +42,7 @@ from blumkin.skills.chat import (
     _chat_last_filters,
     _name_matches,
     _require_chat_draft,
+    _with_names,
 )
 
 _MESSAGE_PAGE_SIZE = 50
@@ -353,14 +354,22 @@ def _require_text_body_type(body_type: str | None) -> None:
 async def chat_draft(
     *,
     text: str,
-    with_name: str | None = None,
+    with_name: str | Sequence[str] | None = None,
     chat_id: str | None = None,
     body_type: str | None = None,
+    topic: str | None = None,
     config: BlumkinConfig | None = None,
 ) -> dict[str, Any]:
     """Mirrors ``blumkin.skills.chat.chat_draft`` (issue #365) for Google Chat -
     same local ``compose_state`` record, resolved via this provider's own
-    ``_resolve_chat_target``."""
+    ``_resolve_chat_target``. Starting a group chat is Microsoft Teams only (issue #861)."""
+    names = _with_names(with_name)
+    if len(names) > 1 or (topic or "").strip():
+        raise ValueError(
+            "starting a group chat (several --with, or --topic) is Microsoft Teams only; on "
+            "Google Chat use `chat find` and pass --chat-id of an existing space"
+        )
+    with_name = names[0] if names else None
     _require_text_body_type(body_type)
     body_text = text.strip()
     if not body_text:
