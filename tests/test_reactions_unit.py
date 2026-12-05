@@ -105,7 +105,14 @@ def test_the_reaction_list_is_fixed_and_sorted() -> None:
 
 @pytest.mark.parametrize(
     ("given", "want"),
-    [("like", "like"), (" Heart ", "heart"), ("👍", "like"), ("❤", "heart"), ("😆", "laugh")],
+    [
+        ("like", "like"),
+        (" Heart ", "heart"),
+        ("👍", "like"),
+        ("❤", "heart"),
+        ("😆", "laugh"),
+        ("😢", "sad"),
+    ],
 )
 def test_a_reaction_is_a_name_or_its_emoji(given: str, want: str) -> None:
     assert normalize_reaction(given) == want

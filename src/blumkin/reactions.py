@@ -18,6 +18,10 @@ REACTION_EMOJI: dict[str, str] = {
     "surprised": "😮",
 }
 
+#: Other emoji people type for a reaction; Teams has shown 😢 for Sad. They are accepted as
+#: input only: what is sent is always the emoji in ``REACTION_EMOJI``.
+_ALIASES: dict[str, str] = {"😢": "sad"}
+
 REACTION_TYPES: tuple[str, ...] = tuple(sorted(REACTION_EMOJI))
 
 
@@ -39,6 +43,8 @@ def normalize_reaction(value: str | None) -> str:
     for name, emoji in REACTION_EMOJI.items():
         if text.replace("️", "") == emoji.replace("️", ""):
             return name
+    if text.replace("\ufe0f", "") in _ALIASES:
+        return _ALIASES[text.replace("\ufe0f", "")]
     raise ValueError(
         f"--reaction must be one of {', '.join(REACTION_TYPES)} (or its emoji), got {text!r}"
     )
