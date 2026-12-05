@@ -313,9 +313,11 @@ For recurring catch-up (mail receipts into an expense instance, end-of-day time 
 uv run pytest -m 'not live'                        # CI-equivalent (mocks / offline)
 BLUMKIN_LIVE=1 uv run pytest -m live               # live Graph reads + silent refresh
 BLUMKIN_LIVE_GOOGLE=1 uv run pytest -m live_google # live Google reads (Google profile)
+BLUMKIN_LIVE_SANDBOX=1 BLUMKIN_LIVE_SANDBOX_TEAM_ID=<team id> BLUMKIN_LIVE_SANDBOX_CHANNEL_ID=<channel id> \
+  uv run pytest tests/test_live_channel_sandbox.py   # posts, replies, edits and deletes in a throwaway channel
 ```
 
-Live tests need `~/.config/blumkin/` by default (override with `BLUMKIN_CONFIG_DIR`): `config.toml`, token cache, auth record, and a usable refresh token. The `live_google` tests instead need a logged-in Google profile (`provider = "google"`). Never commit those files.
+Live tests need `~/.config/blumkin/` by default (override with `BLUMKIN_CONFIG_DIR`): `config.toml`, token cache, auth record, and a usable refresh token. The `live_google` tests instead need a logged-in Google profile (`provider = "google"`). The sandbox test posts to a real channel, so it runs only when `BLUMKIN_LIVE_SANDBOX=1` and both ids of a team and channel made for testing are set (keep them in your shell, never in the repo). It needs a profile with `channel_write_scopes` and `channel_edit_scopes`. It makes one post, one reply and one edit, checks before each send that the draft's resolved team and channel are exactly the sandbox ones, and deletes every post it saw succeed at the end, even when a later step fails; a delete that fails is reported, and a send that raises (which may still have posted) names the run's tag so the leftover can be removed by hand. Never commit those files.
 
 ## Security
 
