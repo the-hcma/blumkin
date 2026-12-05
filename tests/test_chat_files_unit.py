@@ -55,6 +55,12 @@ def _draft(cfg: BlumkinConfig, *files: Path, text: str = "see attached") -> dict
     )
 
 
+def _etag(name: str) -> str:
+    """A drive item's eTag: a GUID (from the name, so each file differs) and a version."""
+    digits = f"{abs(hash(name)) % 10**12:012d}"
+    return f'"{{aaaaaaaa-bbbb-cccc-dddd-{digits}}},2"'
+
+
 def _members(*ids: str | None) -> SimpleNamespace:
     return SimpleNamespace(
         value=[SimpleNamespace(user_id=i, display_name=f"Member {n}") for n, i in enumerate(ids)],
@@ -73,6 +79,7 @@ class _Drive:
         self.fail_grant: ODataError | None = None
         self.size_override: int | None = None
         self.cut_off_on: str | None = None
+        self.no_etag = False
         self.in_folder: dict[str, dict[str, Any]] = {}
         monkeypatch.setattr("blumkin.providers.microsoft_drive.drive_list", self._list)
         monkeypatch.setattr("blumkin.providers.microsoft_drive.drive_mkdir", self._mkdir)
@@ -87,13 +94,15 @@ class _Drive:
         self.calls.append(f"mkdir {path}")
         return {"ok": True}
 
-    async def _upload(self, *, file: str, folder: str, name: str, mime_type: str, config: Any):
+    async def _upload(self, *, source: Any, folder: str, name: str, config: Any):
         self.calls.append(f"upload {name}")
-        if name == self.fail_upload_on:
-            raise RuntimeError("upload broke")
-        size = self.size_override if self.size_override is not None else Path(file).stat().st_size
+        with source:
+            if name == self.fail_upload_on:
+                raise RuntimeError("upload broke")
+            size = self.size_override if self.size_override is not None else source.size
         self.uploads.append({"name": name, "folder": folder})
         item = {
+            "etag": None if self.no_etag else _etag(name),
             "id": f"id-{name}",
             "name": name,
             "size": size,
@@ -282,7 +291,7 @@ def test_a_failed_share_posts_nothing(world: Any, tmp_path: Path) -> None:
         response_status_code=403, error=MainError(message="not allowed")
     )
     draft = _draft(world.cfg, _file(tmp_path))
-    with pytest.raises(ChatFilesError, match="stays private"):
+    with pytest.raises(ChatFilesError, match="may already be shared"):
         asyncio.run(chat_send(draft_id=draft["draft"]["id"], config=world.cfg))
     assert "post message" not in world.calls
 
@@ -382,6 +391,7 @@ def test_a_same_named_file_of_another_size_in_the_folder_is_not_adopted(
 ) -> None:
     draft = _draft(world.cfg, _file(tmp_path, "a.pdf", b"12345"))
     world.drive.in_folder["a.pdf"] = {
+        "etag": _etag("a.pdf"),
         "id": "x",
         "name": "a.pdf",
         "size": 99,
@@ -449,7 +459,7 @@ def test_a_markdown_body_is_not_escaped_again_and_keeps_its_formatting(
         )
     )
     asyncio.run(chat_send(draft_id=draft["draft"]["id"], config=world.cfg))
-    content = _sent(world.client).body.content
+    content = str(_sent(world.client).body.content)
     assert "<strong>bold</strong>" in content and "&lt;" not in content
     assert content.rstrip().endswith("</attachment>")
 
@@ -461,10 +471,18 @@ def test_mention_tags_survive_next_to_the_attachment_tags() -> None:
 
     body = ItemBody(content='Hi <at id="0">Sam</at>', content_type=BodyType.Html)
     out, attachments = message_with_files(
-        body, [{"name": "a.pdf", "web_url": "https://od.example/a.pdf"}]
+        body,
+        [
+            {
+                "attachment_id": "aaaaaaaa-bbbb-cccc-dddd-000000000001",
+                "name": "a.pdf",
+                "web_url": "https://od.example/a.pdf",
+            }
+        ],
     )
-    assert out.content.startswith('Hi <at id="0">Sam</at><br><attachment id="')
-    assert "&lt;" not in out.content and len(attachments) == 1
+    content = str(out.content)
+    assert content.startswith('Hi <at id="0">Sam</at><br><attachment id="')
+    assert "&lt;" not in content and len(attachments) == 1
 
 
 def test_grant_read_asks_for_a_read_only_directed_invite_with_no_mail(
@@ -478,8 +496,8 @@ def test_grant_read_asks_for_a_read_only_directed_invite_with_no_mail(
 
     sent: list[Any] = []
     adapter = MagicMock()
-    adapter.send_no_response_content_async = AsyncMock(
-        side_effect=lambda info, _errors: sent.append(info)
+    adapter.send_primitive_async = AsyncMock(
+        side_effect=lambda info, _kind, _errors: sent.append(info)
     )
     monkeypatch.setattr(
         "blumkin.providers.microsoft_drive.create_graph_client",
@@ -499,10 +517,143 @@ def test_grant_read_asks_for_a_read_only_directed_invite_with_no_mail(
     }
     assert "link" not in info.url_template.lower()
 
-    adapter.send_no_response_content_async = AsyncMock(
-        side_effect=ODataError(response_status_code=404)
-    )
+    adapter.send_primitive_async = AsyncMock(side_effect=ODataError(response_status_code=404))
     with pytest.raises(DriveItemNotFoundError):
         asyncio.run(drive_grant_read(item_id="gone", user_ids=["u1"], config=MagicMock()))
     with pytest.raises(ValueError, match="at least one user id"):
         asyncio.run(drive_grant_read(item_id="item-1", user_ids=[" "], config=MagicMock()))
+
+
+def test_the_attachment_id_is_the_guid_from_the_items_etag(world: Any, tmp_path: Path) -> None:
+    draft = _draft(world.cfg, _file(tmp_path, "a.pdf"))
+    asyncio.run(chat_send(draft_id=draft["draft"]["id"], config=world.cfg))
+    message = _sent(world.client)
+    guid = message.attachments[0].id
+    assert guid.startswith("aaaaaaaa-bbbb-cccc-dddd-") and len(guid) == 36
+    assert f'<attachment id="{guid}"></attachment>' in message.body.content
+
+
+def test_an_item_with_no_usable_etag_stops_the_send(world: Any, tmp_path: Path) -> None:
+    world.drive.no_etag = True
+    draft = _draft(world.cfg, _file(tmp_path))
+    with pytest.raises(ValueError, match="version id"):
+        asyncio.run(chat_send(draft_id=draft["draft"]["id"], config=world.cfg))
+    assert world.drive.grants == [] and "post message" not in world.calls
+
+
+def test_etag_guid_reads_the_guid_and_nothing_else() -> None:
+    from blumkin.chat_files import etag_guid
+
+    assert etag_guid('"{A1B2C3D4-0000-1111-2222-333344445555},3"') == (
+        "a1b2c3d4-0000-1111-2222-333344445555"
+    )
+    assert etag_guid('"abc,1"') is None and etag_guid(None) is None
+
+
+def test_a_paged_member_list_is_refused_before_sharing(world: Any, tmp_path: Path) -> None:
+    paged = _members("me-id", "sam-id")
+    paged.odata_next_link = "https://graph.example/next"
+    world.client.chats.by_chat_id.return_value.members.get = AsyncMock(return_value=paged)
+    draft = _draft(world.cfg, _file(tmp_path))
+    with pytest.raises(ChatFilesError, match="too many members"):
+        asyncio.run(chat_send(draft_id=draft["draft"]["id"], config=world.cfg))
+    assert world.drive.grants == [] and "post message" not in world.calls
+
+
+def test_a_share_failure_says_earlier_files_may_already_be_shared(
+    world: Any, tmp_path: Path
+) -> None:
+    world.drive.fail_grant = ODataError(
+        response_status_code=403, error=MainError(message="not allowed")
+    )
+    draft = _draft(world.cfg, _file(tmp_path))
+    with pytest.raises(ChatFilesError, match="may already be shared"):
+        asyncio.run(chat_send(draft_id=draft["draft"]["id"], config=world.cfg))
+
+
+def test_a_share_failure_releases_the_claim_for_an_existing_chat(
+    world: Any, tmp_path: Path
+) -> None:
+    draft_id = _draft(world.cfg, _file(tmp_path))["draft"]["id"]
+    world.drive.fail_grant = ODataError(
+        response_status_code=403, error=MainError(message="not allowed")
+    )
+    with pytest.raises(ChatFilesError):
+        asyncio.run(chat_send(draft_id=draft_id, config=world.cfg))
+    world.drive.fail_grant = None
+    asyncio.run(chat_send(draft_id=draft_id, config=world.cfg))
+    assert world.calls[-1] == "post message"
+
+
+def test_a_share_failure_after_a_group_was_created_retries_into_that_chat(
+    world: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    people = [
+        {"display_name": "Sam", "email": "s@x.com", "user": "s@x.com"},
+        {"display_name": "Dana", "email": "d@x.com", "user": "d@x.com"},
+    ]
+    monkeypatch.setattr("blumkin.skills.chat._people_for_group", AsyncMock(return_value=people))
+    draft = asyncio.run(
+        chat_draft(
+            with_name=["Sam", "Dana"], text="hi", attach=[str(_file(tmp_path))], config=world.cfg
+        )
+    )
+    draft_id = draft["draft"]["id"]
+    world.drive.fail_grant = ODataError(
+        response_status_code=403, error=MainError(message="not allowed")
+    )
+    with pytest.raises(ChatFilesError):
+        asyncio.run(chat_send(draft_id=draft_id, config=world.cfg))
+    world.drive.fail_grant = None
+    asyncio.run(chat_send(draft_id=draft_id, config=world.cfg))
+    assert world.calls.count("create chat") == 1  # the retry posts into the first group
+    assert world.calls[-1] == "post message"
+
+
+def test_an_invite_answer_that_reports_a_recipient_error_is_refused() -> None:
+    import json
+
+    from blumkin.providers.microsoft_drive import DriveUploadError, _check_invite_answer
+
+    ok = json.dumps({"value": [{"id": "p1"}, {"id": "p2"}]}).encode()
+    _check_invite_answer(ok, 2)
+    _check_invite_answer(b"", 2)
+    _check_invite_answer(b"not json", 2)
+    with pytest.raises(DriveUploadError, match="1 of 2"):
+        _check_invite_answer(json.dumps({"value": [{"id": "p1"}, {"error": {}}]}).encode(), 2)
+    with pytest.raises(DriveUploadError, match="1 of 2"):
+        _check_invite_answer(json.dumps({"value": [{"id": "p1"}]}).encode(), 2)
+
+
+def test_an_upload_uses_the_opened_source_it_was_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.providers import microsoft_drive
+    from blumkin.skills.drive import resolve_upload_source
+
+    path = _file(tmp_path, "a.txt", b"abc")
+    cfg = _cfg(tmp_path)
+    source = resolve_upload_source(str(path), name=None, mime_type=None, config_dir=cfg.config_dir)
+    seen: dict[str, Any] = {}
+
+    async def fake_small(client: Any, data: bytes, mime: str, url: str, params: Any) -> Any:
+        seen["data"] = data
+        return SimpleNamespace(
+            id="i",
+            name="a.txt",
+            size=3,
+            web_url="u",
+            e_tag='"{x},1"',
+            file=None,
+            folder=None,
+            parent_reference=None,
+            last_modified_date_time=None,
+            created_by=None,
+            last_modified_by=None,
+        )
+
+    monkeypatch.setattr(microsoft_drive, "_put_small", fake_small)
+    monkeypatch.setattr(microsoft_drive, "create_graph_client", lambda _c: MagicMock())
+    result = asyncio.run(microsoft_drive.drive_upload(source=source, config=cfg))
+    assert seen["data"] == b"abc" and result["item"]["etag"] == '"{x},1"'
+    assert source.handle.closed

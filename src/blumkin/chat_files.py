@@ -14,7 +14,7 @@ instead of uploading again.
 from __future__ import annotations
 
 import html as html_lib
-import uuid
+import re
 from collections.abc import Sequence
 from typing import Any
 
@@ -37,6 +37,9 @@ _DOCS_SCOPES_HINT = (
     "Set docs_scopes = true in config.toml (Files.ReadWrite), delete the token cache and auth "
     "record, then run `blumkin auth login`. Nothing was composed."
 )
+
+
+_GUID = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
 
 
 class ChatFilesError(ValueError):
@@ -107,6 +110,12 @@ def attachment_lines(plan: Sequence[dict[str, Any]]) -> list[str]:
     return lines
 
 
+def etag_guid(etag: Any) -> str | None:
+    """The GUID in a drive item's eTag (``"{GUID},3"``); Teams uses it as the attachment id."""
+    found = _GUID.search(str(etag or ""))
+    return found.group(0).lower() if found else None
+
+
 def message_with_files(
     body: ItemBody, uploaded: Sequence[dict[str, Any]]
 ) -> tuple[ItemBody, list[ChatMessageAttachment]]:
@@ -117,7 +126,7 @@ def message_with_files(
     attachments: list[ChatMessageAttachment] = []
     tags: list[str] = []
     for item in uploaded:
-        attachment_id = str(uuid.uuid4())
+        attachment_id = str(item["attachment_id"])
         attachments.append(
             ChatMessageAttachment(
                 id=attachment_id,
@@ -172,7 +181,8 @@ async def share_with_members(
             reason = getattr(getattr(err, "error", None), "message", None) or "Graph refused it"
             raise ChatFilesError(
                 f"could not share {item.get('name')!r} with the chat's members ({reason}); "
-                "nothing was posted, and the file stays private in your OneDrive"
+                "nothing was posted. Files shared before this one, and possibly this one for "
+                "some members, may already be shared; check the sharing in your OneDrive"
             ) from err
 
 
@@ -181,10 +191,11 @@ async def upload_files(
 ) -> list[dict[str, Any]]:
     """Upload each planned file to OneDrive (once per draft); returns what each became.
 
-    A file that changed since the draft was composed is refused. Files already uploaded for
-    this draft by an earlier try are reused, so a retry never uploads (or conflicts) twice: they
-    are found in the draft's own folder even when the earlier try was cut off before it could
-    note them (a dropped answer), as long as the name and size are the drafted ones.
+    A file that changed since the draft was composed is refused, and the file that was checked
+    is the one uploaded. Files already uploaded for this draft by an earlier try are reused, so a
+    retry never uploads (or conflicts) twice: they are found in the draft's own folder even when
+    the earlier try was cut off before it could note them (a dropped answer), as long as the name
+    and size are the drafted ones. That folder is the sender's own, so a file there is theirs.
     """
     from blumkin.providers.microsoft_drive import drive_list, drive_mkdir, drive_upload
     from blumkin.skills.drive import DriveUploadError, resolve_upload_source
@@ -195,61 +206,58 @@ async def upload_files(
     if isinstance(known, dict):
         done = {str(item["name"]): item for item in known.get("items") or []}
     folder = f"{CHAT_FILES_FOLDER}/blumkin-{draft_id.rsplit('-', 1)[-1][:12]}"
-    created_folder = False
-    present: dict[str, dict[str, Any]] = {}
+    present: dict[str, dict[str, Any]] | None = None
     for item in plan:
         name = str(item["name"])
         if name in done:
             continue
-        with resolve_upload_source(
+        # The file is opened and checked once, here, and that open file is the one uploaded, so
+        # the bytes sent are the bytes that matched the draft.
+        source = resolve_upload_source(
             str(item["path"]),
             name=name,
             mime_type=str(item["mime_type"]),
             config_dir=config.config_dir,
             denied=[config.google_oauth_client_file] if config.google_oauth_client_file else [],
-        ) as source:
+        )
+        try:
             if source.size != item["size"] or source.mtime_ns != item["mtime_ns"]:
                 raise DriveUploadError(
                     f"{name!r} changed since the draft was composed; draft the message again"
                 )
-        if not created_folder:
-            await drive_mkdir(path=folder, config=config)
-            created_folder = True
-            present = {
-                str(row.get("name")): row
-                for row in (await drive_list(folder=folder, top=100, config=config))["items"]
-            }
-        row = present.get(name)
-        if row is not None:
-            if row.get("size") != item["size"] or not row.get("id") or not row.get("web_url"):
-                raise DriveUploadError(
-                    f"{name!r} is already in {folder!r} in your OneDrive but is not the drafted "
-                    "file; remove it there or draft the message again"
-                )
-            done[name] = {
-                "id": row["id"],
-                "name": name,
-                "size": row["size"],
-                "web_url": row["web_url"],
-            }
-            record_composed(config, key, content={"items": list(done.values())})
-            continue
-        result = await drive_upload(
-            file=str(item["path"]),
-            folder=folder,
-            mime_type=str(item["mime_type"]),
-            name=name,
-            config=config,
-        )
-        uploaded = result["item"]
+            if present is None:
+                await drive_mkdir(path=folder, config=config)
+                listing = await drive_list(folder=folder, top=100, config=config)
+                present = {str(row.get("name")): row for row in listing["items"]}
+            row = present.get(name)
+            if row is not None:
+                source.close()  # an earlier try already put it there
+                if row.get("size") != item["size"]:
+                    raise DriveUploadError(
+                        f"{name!r} is already in {folder!r} in your OneDrive but is not the "
+                        "drafted file; remove it there or draft the message again"
+                    )
+                uploaded = row
+            else:
+                uploaded = (
+                    await drive_upload(source=source, folder=folder, name=name, config=config)
+                )["item"]
+        except BaseException:
+            source.close()
+            raise
         if uploaded.get("size") != item["size"] or not uploaded.get("id"):
             raise DriveUploadError(
                 f"{name!r} was uploaded, but not as the file that was drafted; nothing was "
                 "posted. Check your OneDrive and draft the message again"
             )
-        if not uploaded.get("web_url"):
-            raise DriveUploadError(f"OneDrive gave no link for {name!r}; nothing was posted")
+        guid = etag_guid(uploaded.get("etag"))
+        if not uploaded.get("web_url") or guid is None:
+            raise DriveUploadError(
+                f"OneDrive gave no link or version id for {name!r}, which Teams needs to show the "
+                "file; nothing was posted"
+            )
         done[name] = {
+            "attachment_id": guid,
             "id": uploaded["id"],
             "name": name,
             "size": uploaded["size"],

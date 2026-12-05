@@ -833,10 +833,12 @@ async def chat_send(
     # upload; the claim is released when nothing was posted (a retry reuses the uploads).
     claimed = False
     if files:
-        if not claim_draft(cfg, draft_id, ttl_seconds=_CLAIM_SECONDS):
+        # Long enough to outlast the uploads (assumed at least 1 MB a second) and the create.
+        hold = _CLAIM_SECONDS + min(6 * 3600, sum(int(f["size"]) for f in files) // 1_000_000)
+        if not claim_draft(cfg, draft_id, ttl_seconds=hold):
             raise ValueError(
                 f"draft {draft_id!r} is already being sent, or an earlier send has an unknown "
-                f"result; check `chat find` before trying again, or wait {_CLAIM_SECONDS} seconds"
+                f"result; check `chat find` before trying again, or wait {hold} seconds"
             )
         claimed = True
     try:

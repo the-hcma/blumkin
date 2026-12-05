@@ -202,11 +202,12 @@ async def drive_grant_read(
     }
     info.set_stream_content(json.dumps(body).encode(), "application/json")
     try:
-        await client.request_adapter.send_no_response_content_async(info, _ERROR_MAP)
+        answer = await client.request_adapter.send_primitive_async(info, "bytes", _ERROR_MAP)
     except ODataError as exc:
         if _status(exc) == 404:
             raise DriveItemNotFoundError(f"no drive item with id {item_id!r}") from exc
         raise
+    _check_invite_answer(answer, len(ids))
 
 
 async def drive_list(
@@ -344,21 +345,30 @@ async def drive_rename(
 
 async def drive_upload(
     *,
-    file: str,
+    file: str | None = None,
     folder: str | None = None,
     folder_id: str | None = None,
     mime_type: str | None = None,
     name: str | None = None,
+    source: UploadSource | None = None,
     config: BlumkinConfig | None = None,
 ) -> dict[str, Any]:
-    """Upload a local file as a new item; never replaces one of the same name."""
+    """Upload a local file as a new item; never replaces one of the same name.
+
+    ``source`` is a file the caller already opened and judged (see ``resolve_upload_source``):
+    it is the one that is uploaded and is closed here, so the bytes sent are the bytes that were
+    checked. Without it, ``file`` is opened and judged here.
+    """
     validate_folder_selector(folder, folder_id)
     cfg = config or load_config()
-    # The Google client file is judged too: the setting is kept whatever the provider.
-    denied = [cfg.google_oauth_client_file] if cfg.google_oauth_client_file else []
-    source = resolve_upload_source(
-        file, name=name, mime_type=mime_type, config_dir=cfg.config_dir, denied=denied
-    )
+    if source is None:
+        if file is None:
+            raise ValueError("a file or an opened source is required")
+        # The Google client file is judged too: the setting is kept whatever the provider.
+        denied = [cfg.google_oauth_client_file] if cfg.google_oauth_client_file else []
+        source = resolve_upload_source(
+            file, name=name, mime_type=mime_type, config_dir=cfg.config_dir, denied=denied
+        )
     with source:
         check_onedrive_name(source.name)
         client = create_graph_client(cfg)
@@ -391,6 +401,28 @@ async def drive_upload(
 def _cancel_session(http: httpx.Client, upload_url: str) -> None:
     with contextlib.suppress(httpx.HTTPError):
         http.delete(upload_url)
+
+
+def _check_invite_answer(answer: bytes | None, recipients: int) -> None:
+    """Refuse when the service reports that some recipient did not get access.
+
+    An invite for several people can answer normally (even 207) with an error for one of them.
+    An empty or unreadable answer carries no such report, so it is accepted.
+    """
+    if not answer:
+        return
+    try:
+        data = json.loads(answer)
+    except ValueError:
+        return
+    rows = data.get("value") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        return
+    failed = [row for row in rows if isinstance(row, dict) and "error" in row]
+    if failed or len(rows) < recipients:
+        raise DriveUploadError(
+            f"the service gave access to {len(rows) - len(failed)} of {recipients} people"
+        )
 
 
 def _check_session_url(url: str) -> None:
@@ -451,6 +483,7 @@ def _item_from_json(data: dict[str, Any]) -> dict[str, Any]:
     item.name = data.get("name")
     item.size = data.get("size")
     item.web_url = data.get("webUrl")
+    item.e_tag = data.get("eTag")
     mime = (data.get("file") or {}).get("mimeType")
     if mime:
         item.file = File()
@@ -800,6 +833,7 @@ def _to_item(item: DriveItem) -> dict[str, Any]:
     parent = item.parent_reference
     modified = item.last_modified_date_time
     return {
+        "etag": item.e_tag,
         "id": item.id,
         "name": item.name,
         "mime_type": (item.file.mime_type if item.file is not None else None),
