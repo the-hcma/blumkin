@@ -41,6 +41,7 @@ CHANNEL_SKILLS: frozenset[str] = frozenset(
         "channel.last",
         "channel.list",
         "channel.thread",
+        "channel.watch",
         "team.list",
     }
 )
@@ -89,6 +90,7 @@ PERSONAL_ACCOUNT_UNSUPPORTED_SKILLS: frozenset[str] = frozenset(
         "channel.react",
         "channel.send",
         "channel.thread",
+        "channel.watch",
         "chat.attachments",
         "chat.attachments.download",
         "chat.delete",
@@ -99,6 +101,7 @@ PERSONAL_ACCOUNT_UNSUPPORTED_SKILLS: frozenset[str] = frozenset(
         "chat.last",
         "chat.react",
         "chat.send",
+        "chat.watch",
         "meeting.get",
         "meeting.transcription",
         "people.resolve",
@@ -169,6 +172,7 @@ _ARG_PARAM: dict[tuple[str, str], str | None] = {
     ("chat.draft", "--with"): "with_name",
     ("chat.find", "--with"): "with_name",
     ("chat.last", "--with"): "with_name",
+    ("chat.watch", "--with"): "with_name",
     # calendar create/update take the start/end strings raw (the skill parses them);
     # calendar view folds --from/--to into a [start, end) datetime pair.
     ("calendar.check", "--start"): "start_raw",
@@ -1110,6 +1114,44 @@ SKILLS: list[SkillSpec] = [
         ],
     ),
     SkillSpec(
+        id="channel.watch",
+        cli=["blumkin", "channel", "watch"],
+        summary=(
+            "Wait for a new post in one Teams channel: returns the posts newer than the cursor, "
+            "or exits 6 on timeout (requires channel_scopes; Microsoft only; read-only)"
+        ),
+        mutates=False,
+        notifies_others=False,
+        scopes=["ChannelMessage.Read.All", "Channel.ReadBasic.All", "Team.ReadBasic.All"],
+        args=[
+            {"name": "--channel", "required": True, "type": "string", "note": "name or id"},
+            {
+                "name": "--interval",
+                "required": False,
+                "type": "int",
+                "note": "seconds between polls, 2 to 300; default 10",
+            },
+            {
+                "name": "--since",
+                "required": False,
+                "type": "string",
+                "note": "the cursor of an earlier watch; default: only posts after now",
+            },
+            {
+                "name": "--team",
+                "required": True,
+                "type": "string",
+                "note": "name or id of a team you belong to; refuses if several match",
+            },
+            {
+                "name": "--timeout",
+                "required": False,
+                "type": "int",
+                "note": "seconds to wait, at most 86400; default 300",
+            },
+        ],
+    ),
+    SkillSpec(
         id="chat.attachments",
         cli=["blumkin", "chat", "attachments"],
         summary=(
@@ -1412,6 +1454,55 @@ SKILLS: list[SkillSpec] = [
         args=[
             {"name": "--draft-id", "required": True, "type": "string"},
             {"name": "--yes", "required": True, "type": "flag"},
+        ],
+    ),
+    SkillSpec(
+        id="chat.watch",
+        cli=["blumkin", "chat", "watch"],
+        summary=(
+            "Wait for a new message in one chat (exactly one of --with or --chat-id): returns "
+            "the messages newer than the cursor, or exits 6 on timeout (read-only)"
+        ),
+        mutates=False,
+        notifies_others=False,
+        scopes=["Chat.Read"],
+        args=[
+            {
+                "name": "--allow-partial",
+                "required": False,
+                "type": "flag",
+                "note": "accept a unique --with match although some chats could not be checked",
+            },
+            {
+                "name": "--chat-id",
+                "required": False,
+                "type": "string",
+                "note": "exactly one of --with or --chat-id",
+            },
+            {
+                "name": "--interval",
+                "required": False,
+                "type": "int",
+                "note": "seconds between polls, 2 to 300; default 10",
+            },
+            {
+                "name": "--since",
+                "required": False,
+                "type": "string",
+                "note": "the cursor of an earlier watch; default: only messages after now",
+            },
+            {
+                "name": "--timeout",
+                "required": False,
+                "type": "int",
+                "note": "seconds to wait, at most 86400; default 300",
+            },
+            {
+                "name": "--with",
+                "required": False,
+                "type": "string",
+                "note": "exactly one of --with or --chat-id; refuses if multiple matches",
+            },
         ],
     ),
     SkillSpec(

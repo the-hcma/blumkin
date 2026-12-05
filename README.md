@@ -51,6 +51,7 @@ blumkin skills list --json              # machine-readable catalog for agents
 blumkin calendar today --json
 blumkin mail inbox --top 10 --json
 blumkin chat last --with "Sam Rivera" --n 3 --json
+blumkin chat watch --with "Sam Rivera" --timeout 120 --json   # exit 6 when nothing new arrives
 ```
 
 `pipx` puts `blumkin` in its bin dir (usually `~/.local/bin`); `pipx ensurepath` makes sure that is on `PATH`.

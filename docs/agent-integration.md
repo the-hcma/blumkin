@@ -311,6 +311,7 @@ Branch on the **exit code first** — it is the only signal present on every fai
 | 3 | `auth_required`, `keychain_not_authorized` | Run `blumkin auth login` on this machine; for `keychain_not_authorized` (macOS, no terminal to answer the keychain prompt) run `blumkin auth keychain` in your own terminal once |
 | 4 | `missing_scope` | A scope is unavailable — the tenant has not granted it, or `files_scopes` is off |
 | 5 | `not_found` | The named thing does not exist (for `chat last --with --allow-partial`, only when `partial` is false: with `partial: true` some chats could not be checked, so the chat may exist) |
+| 6 | `watch_timeout` | `chat watch` / `channel watch` waited the whole `--timeout` and nothing new arrived. Not a failure: stdout still carries the `cursor` to resume from, with `ok: false`, `timed_out: true` |
 
 The config opt-ins do **not** share an exit code, so do not treat "opt-in is off" as a single condition:
 
@@ -371,6 +372,7 @@ Two commands exit non-zero with their normal JSON payload on **stdout** and noth
 |---------|------|---------------------|
 | `blumkin doctor --json` | 3 | `ok: false` and a `problems` array naming what is wrong |
 | `blumkin chat last --json` | 5 | `ok: false`, `chat: null`, plus `query`, `partial`, `skipped`, and `skip_reasons`, showing how far the search got (`--allow-partial` accepts a unique match despite skipped chats) |
+| `blumkin chat watch --json`, `blumkin channel watch --json` | 6 (5 when `--with` matches no chat) | `ok: false`, `timed_out: true`, `items: []` and the `cursor` to pass back as `--since` |
 | `blumkin people resolve --json` | 2 | `ok: false`, `ambiguous: true`, and the candidate list |
 
 So the rule is: **on a non-zero exit, if stderr is empty, parse stdout.** Do not report "no output" — the explanation is there, in the stream you did not read.

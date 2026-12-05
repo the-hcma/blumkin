@@ -1,0 +1,299 @@
+"""Waiting for a new chat message or channel post by polling (issue #864)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from click.testing import CliRunner
+
+from blumkin.cli import main
+from blumkin.exit_codes import EXIT_NOT_FOUND, EXIT_SUCCESS, EXIT_WATCH_TIMEOUT
+from blumkin.watch import (
+    WINDOW,
+    parse_cursor,
+    retry_after_seconds,
+    throttled,
+    watch,
+    watch_channel,
+    watch_chat,
+)
+
+
+def _msg(n: int, text: str = "hi") -> dict[str, Any]:
+    return {
+        "body_text": text,
+        "created": f"2026-12-05T10:00:{n:02d}+00:00",
+        "from_name": "Sam",
+        "id": f"m{n}",
+    }
+
+
+class _Clock:
+    """A fake clock: sleeping moves it, so a watch runs instantly and deterministically."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+def _run(fetch: Any, clock: _Clock, **kwargs: Any) -> dict[str, Any]:
+    options: dict[str, Any] = {"since": None, "timeout": 60.0, "interval": 10.0}
+    options.update(kwargs)
+    return asyncio.run(watch(fetch, sleep=clock.sleep, clock=clock, **options))
+
+
+def _feed(*polls: list[dict[str, Any]]) -> Any:
+    """A fetch that answers each poll with the next list (newest first), then the last again."""
+    queue = list(polls)
+    calls: list[int] = []
+
+    async def fetch(n: int) -> dict[str, Any]:
+        calls.append(n)
+        rows = queue.pop(0) if len(queue) > 1 else queue[0]
+        return {"items": rows[:n]}
+
+    fetch.calls = calls  # type: ignore[attr-defined]
+    return fetch
+
+
+def test_a_new_message_is_returned_with_a_cursor_and_not_the_old_ones() -> None:
+    fetch = _feed([_msg(1)], [_msg(1)], [_msg(3), _msg(2), _msg(1)])
+    result = _run(fetch, _Clock())
+    assert [i["id"] for i in result["items"]] == ["m2", "m3"]  # oldest first
+    assert result["timed_out"] is False
+    assert result["cursor"].endswith("|m3")
+
+
+def test_the_returned_cursor_never_reports_a_message_twice() -> None:
+    first = _run(_feed([_msg(1)], [_msg(2), _msg(1)]), _Clock())
+    again = _run(
+        _feed([_msg(2), _msg(1)]), _Clock(), since=first["cursor"], timeout=20.0, interval=10.0
+    )
+    assert again["timed_out"] is True and again["items"] == []
+    assert again["cursor"] == first["cursor"]
+
+
+def test_nothing_new_times_out_and_keeps_the_cursor() -> None:
+    clock = _Clock()
+    result = _run(_feed([_msg(1)]), clock, timeout=25.0, interval=10.0)
+    assert result["timed_out"] is True and result["items"] == []
+    assert result["cursor"].endswith("|m1")
+    assert clock.now == pytest.approx(25.0)  # never waits past the timeout
+    assert clock.sleeps == [10.0, 10.0, 5.0]
+
+
+def test_an_empty_chat_still_reports_the_first_message() -> None:
+    result = _run(_feed([], [], [_msg(1)]), _Clock())
+    assert [i["id"] for i in result["items"]] == ["m1"]
+
+
+def test_an_empty_chat_that_stays_empty_returns_a_cursor_to_resume_from() -> None:
+    result = _run(_feed([]), _Clock(), timeout=10.0, interval=10.0)
+    assert result["timed_out"] is True
+    assert result["cursor"] is not None and parse_cursor(result["cursor"])
+
+
+def test_since_skips_the_baseline_read() -> None:
+    fetch = _feed([_msg(2), _msg(1)])
+    result = _run(fetch, _Clock(), since="2026-12-05T10:00:01+00:00|m1")
+    assert [i["id"] for i in result["items"]] == ["m2"]
+    assert fetch.calls == [WINDOW]
+
+
+def test_more_new_messages_than_one_poll_reads_are_flagged() -> None:
+    rows = [_msg(n) for n in range(WINDOW + 5, 0, -1)]
+    result = _run(_feed([_msg(0)], rows), _Clock())
+    assert result["truncated"] is True and len(result["items"]) == WINDOW
+
+
+class _Throttle(Exception):
+    def __init__(self, status: int, retry_after: str | None = None) -> None:
+        self.response_status_code = status
+        self.response_headers = {"Retry-After": retry_after} if retry_after else {}
+
+
+def _flaky(*errors: Exception, then: list[dict[str, Any]]) -> Any:
+    queue = list(errors)
+    calls: list[int] = []
+
+    async def fetch(n: int) -> dict[str, Any]:
+        calls.append(n)
+        if n == 1:
+            return {"items": [_msg(1)]}
+        if queue:
+            raise queue.pop(0)
+        return {"items": then}
+
+    fetch.calls = calls  # type: ignore[attr-defined]
+    return fetch
+
+
+def test_a_throttled_poll_waits_for_retry_after_and_then_goes_on() -> None:
+    clock = _Clock()
+    fetch = _flaky(_Throttle(429, "30"), then=[_msg(2), _msg(1)])
+    result = _run(fetch, clock, timeout=120.0)
+    assert [i["id"] for i in result["items"]] == ["m2"]
+    assert clock.sleeps == [30.0]
+
+
+def test_a_throttle_without_retry_after_backs_off_by_doubling() -> None:
+    clock = _Clock()
+    fetch = _flaky(_Throttle(503), _Throttle(504), then=[_msg(2), _msg(1)])
+    _run(fetch, clock, timeout=300.0, interval=10.0)
+    assert clock.sleeps == [20.0, 40.0]
+
+
+def test_a_throttle_that_outlasts_the_timeout_reports_it() -> None:
+    clock = _Clock()
+    fetch = _flaky(_Throttle(429, "500"), then=[_msg(2)])
+    result = _run(fetch, clock, timeout=60.0)
+    assert result["timed_out"] is True and result["throttled"] is True
+    assert clock.now <= 60.0
+
+
+def test_any_other_error_stops_the_watch() -> None:
+    fetch = _flaky(RuntimeError("boom"), then=[])
+    with pytest.raises(RuntimeError, match="boom"):
+        _run(fetch, _Clock())
+
+
+def test_a_throttle_is_found_behind_a_translated_error() -> None:
+    try:
+        try:
+            raise _Throttle(429, "7")
+        except _Throttle as inner:
+            raise RuntimeError("wrapped") from inner
+    except RuntimeError as outer:
+        assert throttled(outer) is True
+        assert throttled(RuntimeError("plain")) is False
+
+
+def test_retry_after_reads_seconds_in_any_header_case() -> None:
+    err = SimpleNamespace(response_headers={"retry-after": "12"})
+    assert retry_after_seconds(err) == 12.0
+    assert retry_after_seconds(SimpleNamespace(response_headers={"Retry-After": "soon"})) is None
+    assert retry_after_seconds(SimpleNamespace(response_headers=None)) is None
+
+
+@pytest.mark.parametrize(
+    ("timeout", "interval"), [(0, 10), (-1, 10), (90000, 10), (60, 1), (60, 301)]
+)
+def test_unbounded_timeouts_and_intervals_are_refused(timeout: float, interval: float) -> None:
+    with pytest.raises(ValueError, match="--timeout|--interval"):
+        _run(_feed([_msg(1)]), _Clock(), timeout=timeout, interval=interval)
+
+
+def test_a_bad_cursor_is_refused() -> None:
+    with pytest.raises(ValueError, match="--since"):
+        _run(_feed([_msg(1)]), _Clock(), since="yesterday")
+
+
+def test_a_chat_is_found_once_and_then_read_by_id() -> None:
+    calls: list[dict[str, Any]] = []
+
+    async def last(**kwargs: Any) -> dict[str, Any]:
+        calls.append(kwargs)
+        return {"chat": {"id": "chat-1", "topic": "t"}, "items": [_msg(1)]}
+
+    result = asyncio.run(
+        watch_chat(
+            last,
+            with_name="Sam",
+            chat_id=None,
+            since="2026-12-05T10:00:00+00:00|",
+            timeout=10.0,
+            interval=5.0,
+            allow_partial=False,
+        )
+    )
+    assert calls[0]["with_name"] == "Sam"
+    assert all("with_name" not in c and c["chat_id"] == "chat-1" for c in calls[1:])
+    assert result["chat"]["id"] == "chat-1" and result["items"][0]["id"] == "m1"
+
+
+def test_a_chat_that_matches_nothing_is_not_watched() -> None:
+    async def last(**kwargs: Any) -> dict[str, Any]:
+        return {"chat": None, "items": [], "partial": False, "query": "x", "skipped": 0}
+
+    result = asyncio.run(
+        watch_chat(
+            last,
+            with_name="x",
+            chat_id=None,
+            since=None,
+            timeout=10.0,
+            interval=5.0,
+            allow_partial=False,
+        )
+    )
+    assert result["chat"] is None and result["timed_out"] is False
+
+
+def test_a_channel_is_resolved_once_and_then_read_by_id() -> None:
+    calls: list[dict[str, Any]] = []
+
+    async def last(**kwargs: Any) -> dict[str, Any]:
+        calls.append(kwargs)
+        return {
+            "channel": {"id": "c-1", "name": "General"},
+            "items": [_msg(1)],
+            "team": {"id": "t-1", "name": "Platform"},
+        }
+
+    result = asyncio.run(
+        watch_channel(
+            last,
+            team="Platform",
+            channel="General",
+            since="2026-12-05T10:00:00+00:00|",
+            timeout=10.0,
+            interval=5.0,
+        )
+    )
+    assert calls[0]["team"] == "Platform"
+    assert all(c["team"] == "t-1" and c["channel"] == "c-1" for c in calls[1:])
+    assert result["team"]["name"] == "Platform" and result["items"][0]["id"] == "m1"
+
+
+def _invoke(monkeypatch: pytest.MonkeyPatch, tmp_path: Any, args: list[str], payload: dict) -> Any:
+    monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "config.toml").write_text('[profiles.default]\ndefault_tz = "UTC"\n')
+
+    async def fake(*_args: object, **_kwargs: object) -> dict[str, object]:
+        return payload
+
+    monkeypatch.setattr("blumkin.providers.microsoft.watch_chat", fake)
+    return CliRunner().invoke(main, args)
+
+
+_NEW = {"chat": {"id": "c", "topic": "t"}, "items": [_msg(1)], "timed_out": False, "cursor": "x|y"}
+_TIMEOUT = {**_NEW, "items": [], "timed_out": True}
+_NONE = {"chat": None, "items": [], "timed_out": False, "query": "nobody"}
+
+
+@pytest.mark.parametrize(
+    ("payload", "code", "ok"),
+    [
+        (_NEW, EXIT_SUCCESS, True),
+        (_TIMEOUT, EXIT_WATCH_TIMEOUT, False),
+        (_NONE, EXIT_NOT_FOUND, False),
+    ],
+)
+def test_the_chat_watch_exit_code_says_what_happened(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, payload: dict, code: int, ok: bool
+) -> None:
+    result = _invoke(monkeypatch, tmp_path, ["chat", "watch", "--with", "Sam", "--json"], payload)
+    assert result.exit_code == code
+    body = json.loads(result.stdout)
+    assert body["ok"] is ok and result.stderr == ""

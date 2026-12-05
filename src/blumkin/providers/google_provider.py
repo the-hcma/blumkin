@@ -18,6 +18,7 @@ from blumkin.providers.google import people as google_people
 from blumkin.providers.google_http import build_api_service, execute
 from blumkin.providers.kind import ProviderKind
 from blumkin.skills.calendar_writes import Recurrence
+from blumkin.watch import watch_chat
 
 
 class GoogleWorkspaceProvider:
@@ -366,6 +367,17 @@ class GoogleWorkspaceProvider:
     ) -> dict[str, Any]:
         return self._channels_unsupported("channel react")
 
+    async def channel_watch(
+        self,
+        *,
+        team: str,
+        channel: str,
+        since: str | None = None,
+        timeout: float = 300.0,
+        interval: float = 10.0,
+    ) -> dict[str, Any]:
+        return self._channels_unsupported("channel watch")
+
     async def channel_last(
         self,
         *,
@@ -502,6 +514,26 @@ class GoogleWorkspaceProvider:
 
     async def chat_send(self, *, draft_id: str) -> dict[str, Any]:
         return await google_chat.chat_send(draft_id=draft_id, config=self._config)
+
+    async def chat_watch(
+        self,
+        *,
+        with_name: str | None = None,
+        chat_id: str | None = None,
+        since: str | None = None,
+        timeout: float = 300.0,
+        interval: float = 10.0,
+        allow_partial: bool = False,
+    ) -> dict[str, Any]:
+        return await watch_chat(
+            self.chat_last,
+            with_name=with_name,
+            chat_id=chat_id,
+            since=since,
+            timeout=timeout,
+            interval=interval,
+            allow_partial=allow_partial,
+        )
 
     async def docs_create(
         self,
