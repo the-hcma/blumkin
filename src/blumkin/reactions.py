@@ -1,12 +1,14 @@
 """The reactions blumkin can set on a Teams message (issue #863).
 
-Graph accepts the six named reactions below (and any unicode emoji). Only the fixed list is
+Callers pick one of six named reactions (or type its emoji); the emoji is what is sent to Graph,
+whose ``setReaction`` / ``unsetReaction`` actions document Unicode. Only the fixed list is
 offered, so an agent cannot send an arbitrary string as a reaction.
 """
 
 from __future__ import annotations
 
-#: Name -> the emoji Teams shows for it. The key is what Graph's ``reactionType`` carries.
+#: Name -> its emoji. The name is what callers type; the emoji is what Graph's ``reactionType``
+#: carries (see ``wire_reaction``).
 REACTION_EMOJI: dict[str, str] = {
     "angry": "😠",
     "heart": "❤️",
