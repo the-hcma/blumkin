@@ -179,9 +179,9 @@ async def watch(
                 failures = 0
                 last_throttled = False
                 continue
-            rows = list(
-                (await _bounded(fetch(WINDOW + 1), deadline=deadline, clock=clock))["items"]
-            )
+            answer = await _bounded(fetch(WINDOW + 1), deadline=deadline, clock=clock)
+            rows = list(answer["items"])
+            beyond = bool(answer.get("more"))  # the read stopped before the end of the list
         except _DeadlineError:
             return _timed_out(cursor, since, last_throttled)
         except Exception as err:
@@ -199,7 +199,9 @@ async def watch(
                 if key is not None and key > cursor:
                     fresh.append((key, item))
             fresh.sort(key=lambda pair: pair[0])
-            more = len(fresh) > WINDOW
+            # Truncated: more new messages than a result carries, or every message read was new
+            # while the read stopped early (older new ones may lie beyond it).
+            more = len(fresh) > WINDOW or (beyond and len(fresh) == len(rows))
             fresh = fresh[-WINDOW:]  # the newest WINDOW; the cursor moves past any older ones
             if fresh:
                 return {
@@ -278,7 +280,9 @@ async def watch_channel(
     """Watch the top-level posts of a channel (``last`` is the provider's ``channel_last``).
 
     The team and channel are resolved once, then read by id (one page, no lookup) on every poll.
-    A new reply in an old thread is not a new post, so it is not reported.
+    A new reply in an old thread is not a new post, so it is not reported. Graph lists posts by
+    last activity, so a new post pushed off the first page by activity in about 50 other threads
+    between two polls is missed; a page that is all new while more exist is flagged ``truncated``.
     """
     _validate(timeout, interval, since)
     deadline = clock() + timeout
@@ -296,13 +300,14 @@ async def watch_channel(
     async def fetch(n: int) -> Mapping[str, Any]:
         # By id, with the lookup done and one page scanned: new posts are at the top of the
         # list (Graph orders by activity), and a poll every few seconds must stay cheap.
-        return await last(
+        page = await last(
             team=team_id,
             channel=channel_id,
             n=n,
             resolved=(first["team"], first["channel"]),
             max_pages=1,
         )
+        return {"items": page["items"], "more": page.get("complete") is False}
 
     result = await watch(
         fetch,

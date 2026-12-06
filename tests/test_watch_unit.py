@@ -525,3 +525,45 @@ def test_a_channel_poll_reads_by_id_without_looking_the_channel_up_again() -> No
         and c["max_pages"] == 1
         for c in calls[1:]
     )
+
+
+def test_a_channel_page_that_is_all_new_while_more_exist_is_flagged_truncated() -> None:
+    page = [_msg(n) for n in range(50, 0, -1)]
+
+    async def last(**kwargs: Any) -> dict[str, Any]:
+        base = {"channel": {"id": "c", "name": "G"}, "team": {"id": "t", "name": "P"}}
+        if "resolved" not in kwargs:
+            return {**base, "items": [_msg(0)]}
+        return {**base, "items": page, "complete": False}
+
+    result = asyncio.run(
+        watch_channel(
+            last,
+            team="P",
+            channel="G",
+            since="2026-12-05T10:00:00+00:00|",
+            timeout=10.0,
+            interval=5.0,
+        )
+    )
+    assert result["truncated"] is True and len(result["items"]) == 50
+
+
+def test_a_channel_page_with_old_posts_on_it_is_not_flagged() -> None:
+    async def last(**kwargs: Any) -> dict[str, Any]:
+        base = {"channel": {"id": "c", "name": "G"}, "team": {"id": "t", "name": "P"}}
+        if "resolved" not in kwargs:
+            return {**base, "items": [_msg(1)]}
+        return {**base, "items": [_msg(2), _msg(1)], "complete": False}
+
+    result = asyncio.run(
+        watch_channel(
+            last,
+            team="P",
+            channel="G",
+            since="2026-12-05T10:00:01+00:00|m1",
+            timeout=10.0,
+            interval=5.0,
+        )
+    )
+    assert result["truncated"] is False and [i["id"] for i in result["items"]] == ["m2"]

@@ -2391,7 +2391,9 @@ carries the `cursor` to resume from), exit 5: the team or channel was not found.
 Read-only; it sends nothing.
 
 Only new top-level posts count: a reply in an old thread is not reported (read it with
-`channel thread`).
+`channel thread`). Each poll reads the newest page of posts (Graph lists them by last activity),
+so `truncated` also means a whole page was new while more exist; a post pushed off that page by
+activity in about 50 other threads between two polls is missed.
 """
 
 CHANNEL_THREAD_EPILOG = """
