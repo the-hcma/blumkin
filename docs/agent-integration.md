@@ -366,7 +366,7 @@ Capture the two streams separately. An agent that parses only stdout sees an emp
 
 #### Diagnostic commands report failure on stdout instead
 
-Two commands exit non-zero with their normal JSON payload on **stdout** and nothing on stderr, because the payload *is* the diagnosis:
+These commands exit non-zero with their normal JSON payload on **stdout** and nothing on stderr, because the payload *is* the diagnosis:
 
 | Command | Exit | What stdout carries |
 |---------|------|---------------------|

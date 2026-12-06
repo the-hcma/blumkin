@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -69,16 +69,56 @@ def retry_after_seconds(err: object) -> float | None:
     return None
 
 
-def throttled(err: BaseException) -> bool:
-    """True when ``err`` (or the error it was raised from) is a retryable Graph throttle."""
+def throttle_of(err: BaseException) -> BaseException | None:
+    """The retryable Graph throttle in ``err`` (or the error it was raised from), if any.
+
+    Its own headers are the ones to read ``Retry-After`` from, not those of a wrapper.
+    """
     seen: set[int] = set()
     current: BaseException | None = err
     while current is not None and id(current) not in seen:
         seen.add(id(current))
         if getattr(current, "response_status_code", None) in _THROTTLE_STATUSES:
-            return True
+            return current
         current = current.__cause__ or current.__context__
-    return False
+    return None
+
+
+def throttled(err: BaseException) -> bool:
+    """True when ``err`` is, or was raised from, a retryable Graph throttle."""
+    return throttle_of(err) is not None
+
+
+def _backoff(err: BaseException, failures: int, interval: float) -> float:
+    """Seconds to wait after a throttle: its ``Retry-After``, else a doubling back-off."""
+    found = throttle_of(err)
+    asked = retry_after_seconds(found) if found is not None else None
+    return asked or min(interval * 2**failures, MAX_INTERVAL_SECONDS)
+
+
+class _DeadlineError(Exception):
+    """The timeout passed while a read was still waiting for its answer."""
+
+
+async def _bounded(
+    call: Awaitable[Mapping[str, Any]], *, deadline: float, clock: Callable[[], float]
+) -> Mapping[str, Any]:
+    """Await one read for no longer than the time left; ``_DeadlineError`` when that runs out.
+
+    A timeout the read raised itself (a network timeout) is not the deadline and passes through.
+    """
+    remaining = deadline - clock()
+    if remaining <= 0:
+        close = getattr(call, "close", None)
+        if callable(close):
+            close()  # the read never started
+        raise _DeadlineError
+    try:
+        return await asyncio.wait_for(call, remaining)
+    except TimeoutError:
+        if clock() >= deadline - 0.001 or deadline - clock() <= 0:
+            raise _DeadlineError from None
+        raise
 
 
 def _key(item: Mapping[str, Any]) -> Key | None:
@@ -112,6 +152,7 @@ async def watch(
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     clock: Callable[[], float] = time.monotonic,
     deadline: float | None = None,
+    baseline: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Poll ``fetch(n)`` (newest-first ``items``) until a message newer than the cursor appears.
 
@@ -123,24 +164,32 @@ async def watch(
     if deadline is None:
         deadline = clock() + timeout
     cursor = parse_cursor(since) if since and since.strip() else None
+    if cursor is None and baseline is not None:
+        # The read that found the chat or channel is the starting point: a message that arrived
+        # after it is new, and a second starting read could swallow it.
+        cursor = _newest(baseline)
     failures = 0
     last_throttled = False
     while True:
         wait = interval
         try:
             if cursor is None:  # the starting read: only what arrives after it counts
-                newest = [key for item in (await fetch(1))["items"] if (key := _key(item))]
-                cursor = max(newest) if newest else (datetime.min.replace(tzinfo=UTC), "")
+                first = await _bounded(fetch(1), deadline=deadline, clock=clock)
+                cursor = _newest(first["items"])
                 failures = 0
                 last_throttled = False
                 continue
-            rows = list((await fetch(WINDOW + 1))["items"])
+            rows = list(
+                (await _bounded(fetch(WINDOW + 1), deadline=deadline, clock=clock))["items"]
+            )
+        except _DeadlineError:
+            return _timed_out(cursor, since, last_throttled)
         except Exception as err:
             if not throttled(err):
                 raise
             failures += 1
             last_throttled = True
-            wait = retry_after_seconds(err) or min(interval * 2**failures, MAX_INTERVAL_SECONDS)
+            wait = _backoff(err, failures, interval)
         else:
             failures = 0
             last_throttled = False
@@ -164,14 +213,23 @@ async def watch(
         if remaining <= 0 or wait >= remaining:
             if remaining > 0:
                 await sleep(remaining)  # nothing more can happen before the deadline
-            return {
-                "cursor": cursor_text(cursor) if cursor is not None else since,
-                "items": [],
-                "throttled": last_throttled,
-                "timed_out": True,
-                "truncated": False,
-            }
+            return _timed_out(cursor, since, last_throttled)
         await sleep(wait)
+
+
+def _newest(items: Sequence[Mapping[str, Any]]) -> Key:
+    keys = [key for item in items if (key := _key(item)) is not None]
+    return max(keys) if keys else (datetime.min.replace(tzinfo=UTC), "")
+
+
+def _timed_out(cursor: Key | None, since: str | None, was_throttled: bool) -> dict[str, Any]:
+    return {
+        "cursor": cursor_text(cursor) if cursor is not None else since,
+        "items": [],
+        "throttled": was_throttled,
+        "timed_out": True,
+        "truncated": False,
+    }
 
 
 async def _first_read(
@@ -184,17 +242,22 @@ async def _first_read(
 ) -> Mapping[str, Any]:
     """The read that finds the chat or channel, waiting out Graph throttling like a poll does.
 
-    A throttle that lasts past the deadline is raised, since there is nothing to watch yet.
+    A throttle that lasts past the deadline, or a read still unanswered at it, is raised as a
+    timeout, since there is nothing to watch yet.
     """
     failures = 0
     while True:
         try:
-            return await call()
+            return await _bounded(call(), deadline=deadline, clock=clock)
+        except _DeadlineError:
+            raise TimeoutError(
+                "the timeout passed before the chat or channel could be read"
+            ) from None
         except Exception as err:
             if not throttled(err):
                 raise
             failures += 1
-            wait = retry_after_seconds(err) or min(interval * 2**failures, MAX_INTERVAL_SECONDS)
+            wait = _backoff(err, failures, interval)
             if clock() + wait >= deadline:
                 raise
             await sleep(wait)
@@ -238,6 +301,7 @@ async def watch_channel(
         sleep=sleep,
         clock=clock,
         deadline=deadline,
+        baseline=first["items"],
     )
     return {**result, "channel": first["channel"], "team": first["team"]}
 
@@ -294,6 +358,7 @@ async def watch_chat(
         sleep=sleep,
         clock=clock,
         deadline=deadline,
+        baseline=first["items"],
     )
     return {**result, "chat": chat}
 

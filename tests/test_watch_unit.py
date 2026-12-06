@@ -451,3 +451,68 @@ def test_the_google_provider_watches_a_chat_through_its_own_chat_last(
     provider = object.__new__(GoogleWorkspaceProvider)
     asyncio.run(provider.chat_watch(chat_id="spaces/x", timeout=30.0, interval=5.0))
     assert seen["last"] == provider.chat_last and seen["chat_id"] == "spaces/x"
+
+
+def test_a_message_that_arrives_after_the_chat_was_found_is_reported() -> None:
+    """The read that finds the chat is the baseline, so a later message is not swallowed."""
+    reads: list[int] = []
+
+    async def last(**kwargs: Any) -> dict[str, Any]:
+        reads.append(kwargs["n"])
+        if "with_name" in kwargs:  # the finding read: m1 is the newest
+            return {"chat": {"id": "chat-1", "topic": "t"}, "items": [_msg(1)]}
+        return {"items": [_msg(2), _msg(1)]}  # m2 arrived right after
+
+    result = asyncio.run(
+        watch_chat(
+            last,
+            with_name="Sam",
+            chat_id=None,
+            since=None,
+            timeout=30.0,
+            interval=5.0,
+            allow_partial=False,
+        )
+    )
+    assert [i["id"] for i in result["items"]] == ["m2"]
+    assert reads[0] == 1 and reads.count(1) == 1  # no second starting read
+
+
+def test_retry_after_is_read_from_the_wrapped_throttle() -> None:
+    clock = _Clock()
+    calls: list[int] = []
+
+    async def fetch(n: int) -> dict[str, Any]:
+        calls.append(n)
+        if n == 1:
+            return {"items": [_msg(1)]}
+        if len(calls) == 2:
+            try:
+                raise _Throttle(429, "120")
+            except _Throttle as inner:
+                raise RuntimeError("wrapped") from inner
+        return {"items": [_msg(2), _msg(1)]}
+
+    _run(fetch, clock, timeout=600.0, interval=10.0)
+    assert clock.sleeps == [120.0]
+
+
+def test_a_read_that_outlasts_the_timeout_is_a_timeout_not_a_late_answer() -> None:
+    async def slow(n: int) -> dict[str, Any]:
+        await asyncio.sleep(5)
+        return {"items": [_msg(2)]}
+
+    # _validate wants a whole second at least, so the deadline is passed in directly.
+    import time
+
+    async def bounded() -> dict[str, Any]:
+        return await watch(
+            slow,
+            since="2026-12-05T10:00:01+00:00|m1",
+            timeout=1.0,
+            interval=2.0,
+            deadline=time.monotonic() + 0.05,
+        )
+
+    result = asyncio.run(bounded())
+    assert result["timed_out"] is True and result["items"] == []
