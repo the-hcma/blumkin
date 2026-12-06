@@ -537,13 +537,31 @@ async def chat_edit(
     cid = str(draft["chat_id"])
     mid = str(draft["message_id"])
     client_body = _chat_item_body(draft, config=cfg)
-    client = create_graph_client(cfg)
+    client = create_graph_client(cfg)  # before the claim, so a sign-in failure claims nothing
+    if not claim_draft(cfg, draft_id, ttl_seconds=_CLAIM_SECONDS):
+        raise ValueError(
+            f"draft {draft_id!r} is already being applied; check `chat last` or wait "
+            f"{_CLAIM_SECONDS} seconds"
+        )
     patch = ChatMessage(body=client_body)
-    updated = await client.me.chats.by_chat_id(cid).messages.by_chat_message_id(mid).patch(patch)
+    message = client.me.chats.by_chat_id(cid).messages.by_chat_message_id(mid)
+    try:
+        updated = await message.patch(patch, request_configuration=single_attempt())
+    except BaseException as err:
+        # Only a refusal or a failure before the request left frees the draft; a PATCH that may
+        # have applied keeps the claim, so a retry cannot overwrite a later edit.
+        if _provably_unsent(err, local_refusal=False):
+            release_claim(cfg, draft_id)
+        raise
+    # The edit has happened; the claim stays so the draft cannot be applied again over a later
+    # edit. Reading the result back is only for the report.
     if updated is None:
-        updated = await client.me.chats.by_chat_id(cid).messages.by_chat_message_id(mid).get()
+        try:
+            updated = await message.get()
+        except Exception:
+            updated = None
     if updated is None:
-        raise RuntimeError("chat message patch returned empty response")
+        return {"chat_id": cid, "edited": mid, "message": None}
     return {"chat_id": cid, "message": _message_to_dict(updated)}
 
 
@@ -847,18 +865,20 @@ async def chat_send(
     client = create_graph_client(cfg)
     new_chat = draft.get("new_chat")
     new_group = draft.get("new_group")
-    # A draft with files is claimed before anything is uploaded, so two sends of it cannot both
-    # upload; the claim is released when nothing was posted (a retry reuses the uploads).
-    claimed = False
+    # Every send claims its draft first, so two sends of it cannot both emit (issue #877). With
+    # files the claim also covers the uploads, so two cannot both upload. It is released when
+    # nothing was posted (a retry reuses the uploads, or posts into the group already created)
+    # and kept after an outcome nobody saw, until it lapses.
+    hold = _CLAIM_SECONDS
     if files:
-        # Long enough to outlast the uploads (assumed at least 200 KB a second) and the create.
-        hold = _CLAIM_SECONDS + min(6 * 3600, sum(int(f["size"]) for f in files) // 200_000)
-        if not claim_draft(cfg, draft_id, ttl_seconds=hold):
-            raise ValueError(
-                f"draft {draft_id!r} is already being sent, or an earlier send has an unknown "
-                f"result; check `chat find` before trying again, or wait {hold} seconds"
-            )
-        claimed = True
+        # Long enough to outlast the uploads (assumed at least 50 KB a second) and the create.
+        hold += min(6 * 3600, sum(int(f["size"]) for f in files) // 50_000)
+    if not claim_draft(cfg, draft_id, ttl_seconds=hold):
+        raise ValueError(
+            f"draft {draft_id!r} is already being sent, or an earlier send has an unknown "
+            f"result; check `chat last` before trying again, or wait {hold} seconds"
+        )
+    claimed = True
     try:
         if (
             files
@@ -1053,10 +1073,15 @@ def format_edit_draft_human(payload: dict[str, Any]) -> list[str]:
 def format_edit_human(payload: dict[str, Any]) -> list[str]:
     msg = payload.get("message") or {}
     text = sanitize_terminal(str(msg.get("body_text") or ""))
-    return [
-        f"Chat message updated: {msg.get('id')!r} (chat={payload.get('chat_id')!r})",
-        f"  text: {text}",
+    lines = [
+        f"Chat message updated: {(msg.get('id') or payload.get('edited'))!r} "
+        f"(chat={payload.get('chat_id')!r})"
     ]
+    if msg:
+        lines.append(f"  text: {text}")
+    else:
+        lines.append("  (the new text could not be read back)")
+    return lines
 
 
 def format_find_human(payload: dict[str, Any]) -> list[str]:

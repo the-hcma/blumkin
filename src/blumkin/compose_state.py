@@ -73,6 +73,30 @@ def clear_composed(config: BlumkinConfig, artifact_id: str) -> None:
 _CLAIM_TTL_SECONDS = 120
 
 
+class DraftClaimedError(ValueError):
+    """Another send holds the draft, or an earlier send of it has an outcome nobody saw."""
+
+
+def claim_for_emit(
+    config: BlumkinConfig, artifact_id: str, *, ttl_seconds: int = _CLAIM_TTL_SECONDS
+) -> bool:
+    """Claim a draft that may not have been composed here, just before emitting it.
+
+    Returns True when the draft is now claimed (release it when the emit provably did nothing,
+    keep it otherwise), and False when there is no record of the draft, which fails open like the
+    confirm cooldown: a server-side mail draft made elsewhere cannot be claimed, only refused
+    to be sent twice by the server itself. Raises ``DraftClaimedError`` when it is already held.
+    """
+    state = _claim_state(config, artifact_id, ttl_seconds)
+    if state == "held":
+        raise DraftClaimedError(
+            f"draft {artifact_id!r} is already being sent, or an earlier send of it has an "
+            f"unknown result; check the sent items before trying again, or wait {ttl_seconds} "
+            "seconds"
+        )
+    return state == "won"
+
+
 def claim_draft(
     config: BlumkinConfig, artifact_id: str, *, ttl_seconds: int = _CLAIM_TTL_SECONDS
 ) -> bool:
@@ -84,13 +108,19 @@ def claim_draft(
     cannot both win. A re-compose (``record_composed``) replaces the entry and so drops the
     claim; ``clear_composed`` after a successful emit removes it with the draft.
     """
-    won = False
+    return _claim_state(config, artifact_id, ttl_seconds) == "won"
+
+
+def _claim_state(config: BlumkinConfig, artifact_id: str, ttl_seconds: int) -> str:
+    """Try to claim in one locked transaction: ``won``, ``held`` or ``unknown`` (no record)."""
+    state = "unknown"
 
     def _claim(entries: dict[str, dict[str, Any]]) -> None:
-        nonlocal won
+        nonlocal state
         entry = entries.get(artifact_id)
         if entry is None:
             return
+        state = "held"
         held = entry.get("claimed_at")
         if isinstance(held, str):
             try:
@@ -99,10 +129,10 @@ def claim_draft(
             except ValueError, TypeError:
                 pass  # an unreadable claim is treated as lapsed
         entry["claimed_at"] = _now_iso()
-        won = True
+        state = "won"
 
     _locked_update(config, _claim)
-    return won
+    return state
 
 
 def release_claim(config: BlumkinConfig, artifact_id: str) -> None:

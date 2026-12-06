@@ -75,8 +75,15 @@ from blumkin.attachments import (
     unique_filename,
     write_new_private_file,
 )
+from blumkin.compose_state import claim_for_emit, release_claim
 from blumkin.config import BlumkinConfig, MailSignatureConfig, load_config
-from blumkin.graph import create_graph_client, is_id_lookup_failure, request_config
+from blumkin.graph import (
+    create_graph_client,
+    is_id_lookup_failure,
+    provably_unsent,
+    request_config,
+    single_attempt,
+)
 from blumkin.mail_signature_state import load_signature_state
 from blumkin.mail_sync import MailSyncResetError
 from blumkin.message_policy import (
@@ -113,6 +120,9 @@ _GRAPH_HOSTS = frozenset(
         "microsoftgraph.chinacloudapi.cn",
     }
 )
+# How long a send holds its draft: past the deferred-delivery hold and the one attempt, so the
+# claim cannot lapse while the send is in flight, but a send that died stops blocking a retry.
+_SEND_CLAIM_SECONDS = 900
 _SYNC_RESET_CODES = frozenset({"resyncrequired", "syncstateinvalid", "syncstatenotfound"})
 
 
@@ -1634,9 +1644,26 @@ async def mail_send_draft(
         raise ValueError("--id is required")
     mid = draft_id.strip()
     cfg = config or load_config()
-    client = create_graph_client(cfg)
-    held_until = await _defer_delivery(client, mid, cfg)
-    await client.me.messages.by_message_id(mid).send.post()
+    client = create_graph_client(cfg)  # before the claim, so a sign-in failure claims nothing
+    # A second send of one draft is refused while the first is in flight, or after an outcome
+    # nobody saw (issue #877). A draft with no record here (made elsewhere) cannot be claimed.
+    claimed = claim_for_emit(cfg, mid, ttl_seconds=_SEND_CLAIM_SECONDS)
+    try:
+        held_until = await _defer_delivery(client, mid, cfg)
+    except BaseException:
+        if claimed:
+            release_claim(cfg, mid)  # preparing the send failed; nothing was sent
+        raise
+    try:
+        # One attempt: the client's retry on 429/503/504 would re-send after a first attempt that
+        # may have gone out, and a final 4xx would then look like "nothing was sent".
+        await client.me.messages.by_message_id(mid).send.post(
+            request_configuration=single_attempt()
+        )
+    except BaseException as err:
+        if claimed and provably_unsent(err):
+            release_claim(cfg, mid)
+        raise
     return {"sent": mid, "held_until": held_until}
 
 

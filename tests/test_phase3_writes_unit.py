@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import tempfile
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from zoneinfo import ZoneInfo
@@ -48,8 +50,11 @@ from blumkin.skills.mail import (
 
 
 def _mail_config(*, confirm_cooldown_seconds: int = 20) -> SimpleNamespace:
+    scratch = Path(tempfile.mkdtemp())  # compose state (the send's claim) lives here
     return SimpleNamespace(
         client_id="x",
+        compose_state_path=scratch / "compose_state.json",
+        config_dir=scratch,
         default_tz="UTC",
         mail_signature=MailSignatureConfig(),
         message_policy=MessagePolicyConfig(),
