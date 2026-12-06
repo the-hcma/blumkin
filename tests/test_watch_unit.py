@@ -623,3 +623,47 @@ def test_the_human_output_strips_terminal_control_characters() -> None:
     hostile = {**_msg(1, "hi\x1b[31mred"), "from_name": "Sam\x07"}
     lines = format_chat_watch_human({"chat": _CHAT, "items": [hostile], "cursor": "c|1"})
     assert not any("\x1b" in line or "\x07" in line for line in lines)
+
+
+def test_retry_after_zero_means_retry_at_once_not_the_default_back_off() -> None:
+    clock = _Clock()
+    fetch = _flaky(_Throttle(429, "0"), then=[_msg(2), _msg(1)])
+    _run(fetch, clock, timeout=120.0, interval=10.0)
+    assert clock.sleeps == [0.0]
+
+
+def test_the_resolution_diagnostics_reach_the_final_payload() -> None:
+    async def last(**kwargs: Any) -> dict[str, Any]:
+        return {
+            "chat": _CHAT,
+            "items": [_msg(1)],
+            "partial": True,
+            "query": "Sam",
+            "skip_reasons": {"forbidden": 2},
+            "skipped": 2,
+        }
+
+    result = asyncio.run(
+        watch_chat(
+            last,
+            with_name="Sam",
+            chat_id=None,
+            since="2026-12-05T10:00:00+00:00|",
+            timeout=10.0,
+            interval=5.0,
+            allow_partial=True,
+        )
+    )
+    assert result["partial"] is True and result["skipped"] == 2
+    assert result["skip_reasons"] == {"forbidden": 2} and result["query"] == "Sam"
+
+
+def test_an_answer_that_arrives_after_the_deadline_is_not_used() -> None:
+    clock = _Clock()
+
+    async def fetch(n: int) -> dict[str, Any]:
+        clock.now += 100.0  # the read took longer than the whole timeout
+        return {"items": [_msg(2)]}
+
+    result = _run(fetch, clock, since="2026-12-05T10:00:01+00:00|m1", timeout=60.0)
+    assert result["timed_out"] is True and result["items"] == []

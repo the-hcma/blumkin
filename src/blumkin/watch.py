@@ -93,7 +93,7 @@ def _backoff(err: BaseException, failures: int, interval: float) -> float:
     """Seconds to wait after a throttle: its ``Retry-After``, else a doubling back-off."""
     found = throttle_of(err)
     asked = retry_after_seconds(found) if found is not None else None
-    return asked or min(interval * 2**failures, MAX_INTERVAL_SECONDS)
+    return asked if asked is not None else min(interval * 2**failures, MAX_INTERVAL_SECONDS)
 
 
 class _DeadlineError(Exception):
@@ -114,7 +114,10 @@ async def _bounded(
             close()  # the read never started
         raise _DeadlineError
     try:
-        return await asyncio.wait_for(call, remaining)
+        answer = await asyncio.wait_for(call, remaining)
+        if clock() > deadline:
+            raise _DeadlineError  # an answer that came after the deadline is not used
+        return answer
     except TimeoutError:
         if clock() >= deadline - 0.001 or deadline - clock() <= 0:
             raise _DeadlineError from None
@@ -385,7 +388,16 @@ async def watch_chat(
         deadline=deadline,
         baseline=first["items"],
     )
-    return {**result, "chat": chat}
+    return {
+        **result,
+        "chat": chat,
+        # How far the search for the chat got, as `chat last` reports it: with --allow-partial,
+        # another chat that could match may not have been checked.
+        "partial": first.get("partial"),
+        "query": first.get("query"),
+        "skip_reasons": first.get("skip_reasons"),
+        "skipped": first.get("skipped"),
+    }
 
 
 def _human(payload: Mapping[str, Any], where: str) -> list[str]:
