@@ -599,7 +599,7 @@ def test_the_human_output_flags_a_truncated_result() -> None:
         {**_CHANNEL, "items": [_msg(1)], "truncated": True, "cursor": "c|1"}
     )
     assert lines[0] == "New in Platform / General:"
-    assert any(f"more than {WINDOW} new" in line for line in lines)
+    assert any("there may be more new than the 1 shown" in line for line in lines)
 
 
 def test_the_human_output_says_when_the_target_could_not_be_read_in_time() -> None:

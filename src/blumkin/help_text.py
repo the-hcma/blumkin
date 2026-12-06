@@ -2383,7 +2383,8 @@ Waits for a new post: it polls every `--interval` seconds (2 to 300, default 10)
 the cursor appears. The JSON has `items` (oldest first), a `cursor` to pass back as `--since` so
 nothing is reported twice, `timed_out`, `throttled` (the timeout came while Graph was
 throttling; `Retry-After` is honoured, never past the timeout) and `truncated` (more new posts
-than 50; the cursor moves past the ones not returned, so read them with
+than 50, or a channel page that was all new with more behind it; the cursor moves past the
+ones not returned, so read them with
 `channel last`). Without `--since`, only posts that arrive after the watch starts count.
 
 Exit 0: something new, exit 6: nothing new before the timeout (the JSON carries the
@@ -2531,7 +2532,8 @@ Waits for a new message: it polls every `--interval` seconds (2 to 300, default 
 the cursor appears. The JSON has `items` (oldest first), a `cursor` to pass back as `--since` so
 nothing is reported twice, `timed_out`, `throttled` (the timeout came while Graph was
 throttling; `Retry-After` is honoured, never past the timeout) and `truncated` (more new messages
-than 50; the cursor moves past the ones not returned, so read them with
+than 50, or a channel page that was all new with more behind it; the cursor moves past the
+ones not returned, so read them with
 `chat last`). Without `--since`, only messages that arrive after the watch starts count.
 
 Exit 0: something new, exit 6: nothing new before the timeout (the JSON carries the

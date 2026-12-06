@@ -413,7 +413,7 @@ def _human(payload: Mapping[str, Any], where: str) -> list[str]:
             lines.append(f"  • {item.get('created')} {who}: {text}")
     if payload.get("truncated"):
         lines.append(
-            f"  (more than {WINDOW} new; the newest {WINDOW} are shown; the cursor is past them)"
+            f"  (there may be more new than the {len(items)} shown; the cursor is past them)"
         )
     lines.append(f"  cursor: {payload.get('cursor')}")
     return lines
