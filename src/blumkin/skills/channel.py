@@ -40,7 +40,11 @@ from blumkin.mentions import (
     mention_names,
     notified,
 )
-from blumkin.message_policy import sanitize_chat_html, validate_outbound_text
+from blumkin.message_policy import (
+    sanitize_chat_html,
+    validate_no_html_in_text,
+    validate_outbound_text,
+)
 from blumkin.output import sanitize_terminal
 from blumkin.reactions import normalize_reaction, wire_reaction
 from blumkin.skills.chat import (
@@ -55,6 +59,7 @@ from blumkin.skills.chat import (
     body_type_line,
     format_react_human,
     mention_lines,
+    refuse_html_text,
 )
 from blumkin.skills.errors import (
     ChannelAccessError,
@@ -424,6 +429,7 @@ async def channel_draft(
     cannot reply to a reply.
     """
     cfg = config or load_config()
+    refuse_html_text(text, body_type, config=cfg)  # before any lookup, so the hint is not hidden
     md = is_markdown(body_type)
     has_mentions = bool(mention_names(text, md))
     mentions: list[dict[str, Any]] = []
@@ -866,6 +872,7 @@ def _draft_body(cfg: BlumkinConfig, draft: dict[str, Any]) -> ItemBody:
     content = str(draft["text"])
     if kind != "text":
         content = sanitize_chat_html(content, allow_mentions=bool(draft.get("mentions")))
+    validate_no_html_in_text(content, config=cfg, body_type=kind)  # a draft stored earlier
     validate_outbound_text(content, config=cfg, field_name="chat text")
     return ItemBody(
         content=content, content_type=BodyType.Html if kind != "text" else BodyType.Text

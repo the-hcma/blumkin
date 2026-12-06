@@ -68,6 +68,9 @@ def _no_graph(monkeypatch: pytest.MonkeyPatch) -> None:
         "<h1>Title</h1>",
         "closing only</p>",
         "</a>",
+        'line<br title="a < b">two',
+        '<img alt="<3" src="image.png">',
+        "<a title='x > y' href='https://e.example'>l</a>",
     ],
 )
 def test_a_text_body_with_html_tags_is_refused_with_the_fix(tmp_path: Path, body: str) -> None:
@@ -105,7 +108,7 @@ def test_the_refusal_names_the_tag_and_every_way_out(tmp_path: Path) -> None:
     with pytest.raises(ValueError) as err:
         _compose_chat_body("<p>hello</p>", None, config=_cfg(tmp_path))
     text = str(err.value)
-    assert "<p>" in text and "--body-type html" in text and "--body-type markdown" in text
+    assert "<p>" in text and "--body-type html" in text and "markdown" in text
     assert "remove the tags" in text and "forbid_html_in_text = false" in text
 
 
@@ -166,3 +169,36 @@ def test_every_draft_says_which_body_type_it_will_send() -> None:
         {"current": {"body_text": "a"}, "draft": {"id": "d", "text": "b", "body_type": "text"}}
     )
     assert "  body type: text (sent as plain text)" in channel_edit
+
+
+@pytest.mark.parametrize(
+    "body", ["<p>hi</p> @[Sam Rivera]", "@[Sam Rivera] <b>x</b>", "<p>hi</p> @[channel]"]
+)
+def test_a_body_with_a_mention_is_refused_before_any_lookup(tmp_path: Path, body: str) -> None:
+    """The directory, team and channel lookups would reach Graph: the tag hint comes first."""
+    cfg = _cfg(tmp_path)
+    with pytest.raises(ValueError, match=_HINT):
+        asyncio.run(chat_draft(chat_id="chat-1", text=body, config=cfg))
+    with pytest.raises(ValueError, match=_HINT):
+        asyncio.run(channel_draft(team="P", channel="G", text=body, config=cfg))
+
+
+def test_a_stored_text_draft_with_tags_is_refused_when_it_is_sent(tmp_path: Path) -> None:
+    """A draft saved before the rule, or while it was off, is checked again at send and edit."""
+    from blumkin.skills.chat import _chat_item_body
+
+    draft = {"body_type": "text", "text": "<p>hi</p>"}
+    with pytest.raises(ValueError, match=_HINT):
+        _chat_item_body(draft, config=_cfg(tmp_path))
+    assert _chat_item_body(draft, config=_cfg(tmp_path, html_rule=False)).content == "<p>hi</p>"
+    plain = _chat_item_body({"body_type": "text", "text": "a < b"}, config=_cfg(tmp_path))
+    assert plain.content == "a < b"
+
+
+def test_a_stored_channel_text_draft_with_tags_is_refused_when_it_is_sent(tmp_path: Path) -> None:
+    from blumkin.skills.channel import _draft_body
+
+    draft = {"body_type": "text", "text": "<b>hi</b>"}
+    with pytest.raises(ValueError, match=_HINT):
+        _draft_body(_cfg(tmp_path), draft)
+    assert _draft_body(_cfg(tmp_path, html_rule=False), draft).content == "<b>hi</b>"

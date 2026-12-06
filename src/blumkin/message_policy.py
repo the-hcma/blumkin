@@ -408,10 +408,11 @@ _CHAT_INDENTED_RE = re.compile(r"^(?: {4}|\t)\s*\S")
 # A real tag name from the set Teams shows (and a few common ones), so `a < b` and an
 # email-style `<name@example.com>` are never matched: the name must be followed by whitespace,
 # `/` or `>`, and `<a` needs an `href`.
+_ATTRS = r"""(?:[^<>"']|"[^"]*"|'[^']*')*"""  # quote-aware: `title="a < b"` stays in the tag
 _HTML_TAG_RE = re.compile(
     r"</?(?:p|br|b|strong|i|em|u|s|ul|ol|li|pre|code|div|span|blockquote|h[1-6]|table|tr|td|img)"
-    r"(?:\s[^<>]*)?/?>"
-    r"|<a\s[^<>]*\bhref\b[^<>]*>"
+    rf"(?:\s{_ATTRS})?/?>"
+    rf"|<a\s{_ATTRS}\bhref\b{_ATTRS}>"
     r"|</a\s*>",
     re.IGNORECASE,
 )
@@ -620,7 +621,8 @@ def validate_no_html_in_text(text: str, *, config: BlumkinConfig, body_type: str
     if found:
         raise ValueError(
             f"the text contains the HTML tag {found.group(0)[:40]!r}, which Teams would show as "
-            "typed in a plain-text message; pass --body-type html to send it as formatting "
-            "(or --body-type markdown), remove the tags, or set forbid_html_in_text = false for "
+            "typed in a plain-text message; pass --body-type html to send the markup as "
+            "formatting, remove the tags (or rewrite the body in Markdown with --body-type "
+            "markdown, which shows raw HTML literally), or set forbid_html_in_text = false for "
             "the profile (see docs/outbound-message-policy.md)"
         )

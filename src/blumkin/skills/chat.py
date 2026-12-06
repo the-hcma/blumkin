@@ -299,6 +299,12 @@ async def chat_delete(
     return {"chat_id": cid, "deleted": mid}
 
 
+def refuse_html_text(text: str, body_type: str | None, *, config: BlumkinConfig) -> None:
+    """Refuse a plain-text body with HTML tags up front, before any mention or channel lookup."""
+    kind = (body_type or "text").strip().lower()
+    validate_no_html_in_text(text.strip(), config=config, body_type=kind)
+
+
 def _compose_chat_body(
     text: str, body_type: str | None, *, config: BlumkinConfig
 ) -> tuple[str, str]:
@@ -379,6 +385,7 @@ def _chat_item_body(draft: dict[str, Any], *, config: BlumkinConfig) -> ItemBody
     content = str(draft["text"])
     if kind != "text":
         content = sanitize_chat_html(content, allow_mentions=bool(draft.get("mentions")))
+    validate_no_html_in_text(content, config=config, body_type=kind)  # a draft stored earlier
     validate_outbound_text(content, config=config, field_name="chat text")
     return ItemBody(
         content=content, content_type=BodyType.Html if kind != "text" else BodyType.Text
@@ -414,6 +421,7 @@ async def chat_draft(
     OneDrive and shared read-only with the chat's members only when the draft is sent.
     """
     cfg = config or load_config()
+    refuse_html_text(text, body_type, config=cfg)  # before any lookup, so the hint is not hidden
     files = attachment_plan(attach, config=cfg)
     names = _with_names(with_name)
     group = len(names) > 1
