@@ -232,11 +232,65 @@ def test_a_shared_channel_gives_no_member_count(
     assert out["members"] is None and "outside the team" in out["who"]
 
 
-def test_an_expired_session_is_not_hidden_by_the_extras(cfg: BlumkinConfig, graph: _Graph) -> None:
+def test_a_failed_advisory_read_keeps_the_created_folder_in_the_result(
+    cfg: BlumkinConfig, graph: _Graph
+) -> None:
     graph.handlers["/children"] = lambda _ri: _folder("Drop")
     graph.handlers["/members"] = lambda _ri: _refused(401)
-    with pytest.raises(ODataError):
+    graph.handlers["/permissions"] = lambda _ri: TimeoutError("slow")
+    payload = _mkdir(cfg)
+    assert payload["created"]["name"] == "Drop"
+    assert payload["audience"]["members"] is None
+    assert payload["permissions"]["inherited"] is None
+
+
+def test_the_create_is_one_attempt_without_graph_retries(cfg: BlumkinConfig, graph: _Graph) -> None:
+    from kiota_http.middleware.options import RetryHandlerOption
+
+    graph.handlers["/children"] = lambda _ri: _folder("Drop")
+    _mkdir(cfg)
+    options = graph.sent("POST")[0].request_options.values()
+    retry = next(o for o in options if isinstance(o, RetryHandlerOption))
+    assert retry.max_retry == 0 and retry.should_retry is False
+
+
+@pytest.mark.parametrize("failure", [_refused(504), _refused(503), TimeoutError("no answer")])
+def test_a_create_whose_answer_was_not_seen_says_to_list_before_retrying(
+    cfg: BlumkinConfig, graph: _Graph, failure: BaseException
+) -> None:
+    graph.handlers["/children"] = lambda _ri: failure
+    with pytest.raises(RuntimeError, match="may or may not exist.*channel files list"):
         _mkdir(cfg)
+
+
+def test_a_clash_is_a_usage_error_even_when_the_name_has_words_the_auth_check_matches(
+    cfg: BlumkinConfig, graph: _Graph
+) -> None:
+    from blumkin.skills.errors import classify_exception
+
+    graph.handlers["/children"] = lambda _ri: _refused(409)
+    with pytest.raises(ValueError) as err:
+        _mkdir(cfg, "Missing Reports client_id")
+    info = classify_exception(err.value)
+    assert info.slug == "usage_error"
+
+
+def test_a_nested_folder_does_not_claim_the_channels_permissions(
+    cfg: BlumkinConfig, graph: _Graph
+) -> None:
+    graph.handlers["/children"] = lambda _ri: _folder("Drop")
+    out = _mkdir(cfg, "Restricted/Drop")["permissions"]
+    assert out["inherited"] is None and "parent folder" in out["note"]
+
+
+def test_a_permission_list_with_more_pages_is_not_confirmed(
+    cfg: BlumkinConfig, graph: _Graph
+) -> None:
+    graph.handlers["/children"] = lambda _ri: _folder("Drop")
+    graph.handlers["/permissions"] = lambda _ri: PermissionCollectionResponse(
+        value=[Permission(inherited_from=ItemReference(id="x"))], odata_next_link="https://n"
+    )
+    assert _mkdir(cfg)["permissions"]["inherited"] is None
 
 
 def test_mkdir_reports_the_audience_and_that_the_folder_inherits(
@@ -313,7 +367,7 @@ def test_a_non_member_of_a_private_channel_is_told_so(
     fake = _Graph(kind="private")
     fake.handlers["/filesFolder"] = lambda _ri: _refused(403, "Access denied")
     monkeypatch.setattr("blumkin.skills.channel_files.create_graph_client", lambda _c: fake.client)
-    with pytest.raises(ChannelAccessError, match="not a member of this private channel"):
+    with pytest.raises(ChannelAccessError, match="may not be a member of this private channel"):
         _list(cfg)
 
 

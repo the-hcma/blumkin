@@ -27,10 +27,10 @@ from msgraph.generated.models.permission_collection_response import (
 )
 
 from blumkin.config import BlumkinConfig, load_config
-from blumkin.graph import create_graph_client
+from blumkin.graph import create_graph_client, single_attempt
 from blumkin.skills.channel import _AUDIENCE, _resolve_channel, _resolve_team
 from blumkin.skills.drive import split_path
-from blumkin.skills.errors import ChannelAccessError, ScopeAddonDisabledError
+from blumkin.skills.errors import ChannelAccessError, FolderExistsError, ScopeAddonDisabledError
 
 _BASE = "https://graph.microsoft.com/v1.0"
 _ERROR_MAP: dict[str, Any] = {"4XX": ODataError, "5XX": ODataError}
@@ -51,6 +51,10 @@ _FILES_HINT = (
     "run `blumkin auth login`. If your profile's app cannot be granted it (a Microsoft-owned "
     "app such as the Azure CLI cannot, AADSTS65002), use an app registration of your own for "
     "this profile."
+)
+_NOT_CONFIRMED = (
+    "could not confirm that the folder inherits the channel's permissions; check who it is "
+    "shared with"
 )
 _SHARING_WARNING = "Members of the channel can edit and delete each other's files in this folder."
 
@@ -126,14 +130,18 @@ async def channel_files_mkdir(
     body = DriveItem(name=name, folder=Folder())
     body.additional_data = {"@microsoft.graph.conflictBehavior": "fail"}
     request = RequestInformation(Method.POST, url, params)
+    # One attempt: the client's retry after a 504 would re-send a create that may have worked,
+    # and the 409 it then gets would wrongly read as "already existed, nothing changed".
+    request.add_request_options(single_attempt().options)
     request.set_content_from_parsable(client.request_adapter, "application/json", body)
     channel_name = resolved_channel["name"]
+    shown = "/".join(segments)
     try:
         created = await client.request_adapter.send_async(request, DriveItem, _ERROR_MAP)
     except ODataError as err:
         status = getattr(err, "response_status_code", None)
         if status == 409:
-            raise ValueError(
+            raise FolderExistsError(
                 f"{'/'.join(segments)!r} already exists in the Files of {channel_name!r}; "
                 "nothing was changed"
             ) from err
@@ -142,19 +150,53 @@ async def channel_files_mkdir(
                 f"the parent folder {'/'.join(parent)!r} does not exist in the Files of "
                 f"{channel_name!r}; create it first"
             ) from err
-        raise _refusal(
-            err, what=f"creating {'/'.join(segments)!r}", channel=resolved_channel
-        ) from err
+        if status is not None and int(status) >= 500:
+            raise RuntimeError(_uncertain(shown, channel_name)) from err
+        raise _refusal(err, what=f"creating {shown!r}", channel=resolved_channel) from err
+    except ValueError, LookupError:
+        raise
+    except Exception as err:
+        # A timeout or dropped answer: the folder may exist, so a blind retry would hit a 409.
+        raise RuntimeError(_uncertain(shown, channel_name)) from err
     if created is None:
-        raise RuntimeError("Graph returned no folder for the create request")
+        raise RuntimeError(_uncertain(shown, channel_name))
+    # The folder exists now. The audience and permission reads are advisory: when they fail,
+    # the result still carries the created folder, with the details marked unknown.
+    try:
+        audience = await _audience(client, resolved_team, resolved_channel)
+    except Exception:
+        audience = _unknown_audience(resolved_channel)
+    try:
+        permissions = await _permissions(
+            client, drive, str(created.id or ""), nested=bool(parent), reachable=bool(created.id)
+        )
+    except Exception:
+        permissions = {"inherited": None, "note": _NOT_CONFIRMED}
     return {
-        "audience": await _audience(client, resolved_team, resolved_channel),
+        "audience": audience,
         "channel": resolved_channel,
         "created": _item(created),
         "drive_id": drive,
-        "permissions": await _permissions(client, drive, str(created.id or "")),
+        "permissions": permissions,
         "team": resolved_team,
         "warning": _SHARING_WARNING,
+    }
+
+
+def _uncertain(shown: str, channel_name: str) -> str:
+    return (
+        f"the answer to creating {shown!r} in the Files of {channel_name!r} was not seen, so "
+        "the folder may or may not exist; run `channel files list` to check before trying again"
+    )
+
+
+def _unknown_audience(channel: dict[str, Any]) -> dict[str, Any]:
+    kind = str(channel.get("type") or "standard")
+    return {
+        "channel": channel["name"],
+        "kind": kind,
+        "members": None,
+        "who": _AUDIENCE.get(kind, _AUDIENCE["standard"]),
     }
 
 
@@ -233,24 +275,33 @@ async def _files_root(
     return drive, str(folder.id)
 
 
-async def _permissions(client: Any, drive: str, item: str) -> dict[str, Any]:
-    """Whether the new folder inherits its permissions, when Graph shows it.
+async def _permissions(
+    client: Any, drive: str, item: str, *, nested: bool, reachable: bool
+) -> dict[str, Any]:
+    """Whether the new folder inherits the channel's permissions, only when that is shown.
 
-    Only an inherited entry on every permission is evidence of inheritance; an entry without it
-    proves nothing about unique permissions, so that case is reported as not confirmed.
+    Confirmed only for a folder directly under the channel's root whose every permission (one
+    complete page) is inherited. A nested folder inherits from its parent, which may have
+    permissions of its own, and an entry without an inherited marker proves nothing either way.
     """
+    if not reachable:
+        return {"inherited": None, "note": _NOT_CONFIRMED}
     try:
         page = await client.request_adapter.send_async(
             RequestInformation(Method.GET, _PERMISSIONS_URL, {"drive": drive, "item": item}),
             _PermissionsPage,
             _ERROR_MAP,
         )
-    except ODataError as err:
-        if getattr(err, "response_status_code", None) == 401:
-            raise
+    except ODataError:
         return {"inherited": None, "note": "Graph would not list the folder's permissions"}
     entries = getattr(page, "value", None) or []
-    if entries and all(getattr(entry, "inherited_from", None) is not None for entry in entries):
+    complete = page is not None and not getattr(page, "odata_next_link", None)
+    if (
+        not nested
+        and complete
+        and entries
+        and all(getattr(entry, "inherited_from", None) is not None for entry in entries)
+    ):
         return {
             "inherited": True,
             "note": (
@@ -258,13 +309,15 @@ async def _permissions(client: Any, drive: str, item: str) -> dict[str, Any]:
                 "full control)"
             ),
         }
-    return {
-        "inherited": None,
-        "note": (
-            "could not confirm that the folder inherits the channel's permissions; check who "
-            "it is shared with"
-        ),
-    }
+    if nested:
+        return {
+            "inherited": None,
+            "note": (
+                "the folder inherits from its parent folder, which may have permissions of "
+                "its own; check who it is shared with"
+            ),
+        }
+    return {"inherited": None, "note": _NOT_CONFIRMED}
 
 
 def _segments(path: str | None) -> list[str]:
@@ -312,12 +365,16 @@ def _refusal(err: ODataError, *, what: str, channel: dict[str, Any]) -> Exceptio
         )
     if status in (403, 404):
         who = (
-            "you are not a member of this private channel, so Teams does not let you use its Files"
-            if channel.get("type") == "private"
-            else "you may not be a member of this channel, or the tenant has not consented to "
+            "you may not be a member of this private channel, or the sign-in may lack "
             f"{_FILES_SCOPE}"
+            if channel.get("type") == "private"
+            else f"you may not be a member of this channel, or the sign-in may lack {_FILES_SCOPE}"
         )
-        return ChannelAccessError(f"Graph refused {what} ({status}): {who}")
+        return ChannelAccessError(
+            f"Graph refused {what} ({status}): {who}. If you are a member, set "
+            "channel_files_scopes = true, consent to Files.ReadWrite.All and run `blumkin auth "
+            "login`"
+        )
     return err
 
 
