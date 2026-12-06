@@ -67,7 +67,7 @@ def test_chat_send_mocked(monkeypatch, tmp_path) -> None:
 
     created = SimpleNamespace(
         id="msg-9",
-        body=SimpleNamespace(content="use <b> tags", content_type=BodyType.Text),
+        body=SimpleNamespace(content="use <tag> tags", content_type=BodyType.Text),
         created_date_time="2026-08-26T12:00:00Z",
         from_=None,
     )
@@ -76,15 +76,15 @@ def test_chat_send_mocked(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr("blumkin.skills.chat.chat_find", fake_find)
     monkeypatch.setattr("blumkin.skills.chat.create_graph_client", lambda _cfg: client)
     cfg = _cfg(tmp_path)
-    draft = asyncio.run(chat_draft(with_name="daniel", text="  use <b> tags  ", config=cfg))
+    draft = asyncio.run(chat_draft(with_name="daniel", text="  use <tag> tags  ", config=cfg))
     payload = asyncio.run(chat_send(draft_id=draft["draft"]["id"], config=cfg))
     assert payload["message"]["id"] == "msg-9"
-    assert payload["message"]["body_text"] == "use <b> tags"
+    assert payload["message"]["body_text"] == "use <tag> tags"
     assert payload["chat_id"] == "chat-1"
     post = client.me.chats.by_chat_id.return_value.messages.post
     post.assert_awaited_once()
     sent = post.await_args.args[0]  # type: ignore[union-attr]
-    assert sent.body.content == "use <b> tags"
+    assert sent.body.content == "use <tag> tags"
     assert sent.body.content_type == BodyType.Text
     assert "Sent message" in format_send_human(payload)[0]
 

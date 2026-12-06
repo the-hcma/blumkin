@@ -9,6 +9,7 @@ Rules are configured under `[profiles.<name>.message_policy]` in `config.toml`:
 ```toml
 [profiles.work.message_policy]
 forbid_double_signature = true
+forbid_html_in_text = true
 forbid_mass_mentions = true
 forbid_unicode_dashes = true
 honor_client_signature_suppression = true
@@ -18,7 +19,9 @@ require_teams_link = true
 require_threaded_replies = true
 ```
 
-Every rule defaults to `true`; set one to `false` to disable it for the profile. The full set is `forbid_double_signature`, `forbid_mass_mentions`, `forbid_unicode_dashes`, `honor_client_signature_suppression`, `require_consistent_mail_format`, `require_formatting_for_structured_chat`, `require_teams_link` and `require_threaded_replies`.
+Every rule defaults to `true`; set one to `false` to disable it for the profile. The full set is `forbid_double_signature`, `forbid_html_in_text`, `forbid_mass_mentions`, `forbid_unicode_dashes`, `honor_client_signature_suppression`, `require_consistent_mail_format`, `require_formatting_for_structured_chat`, `require_teams_link` and `require_threaded_replies`.
+
+`forbid_html_in_text` applies to `chat draft`, `chat edit-draft`, `channel draft` and `channel edit-draft` on Microsoft (Teams) profiles with the default `--body-type text` (Google Chat profiles do not apply it). It is checked first, before any mention, team or channel lookup, and again when a stored draft is sent or edited. A text body is sent as typed, so Teams would show tags such as `<p>`, `<b>`, `<br>`, `<a href=...>` or `<ul>` to every reader; the draft is refused with a message to pass `--body-type html` to send the markup as formatting, or to remove the tags (`--body-type markdown` renders Markdown and shows raw HTML literally, so it is for a body rewritten in Markdown). `a < b` and an email-style `<name@example.com>` are not tags and pass. Every draft also prints its body type (`text` is sent as plain text, the others as HTML) so it is seen before `--yes`.
 
 `forbid_mass_mentions` refuses `@[channel]` and `@[team]` in a `channel draft`, because they notify every member. Pass `--allow-mass-mention` on that one draft to mean it, or set the rule to `false` to allow them for the profile. The draft then lists the mass mention among who will be notified. Mass mentions do not exist in chats and are always refused there.
 

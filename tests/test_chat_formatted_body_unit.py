@@ -229,9 +229,9 @@ def test_text_draft_is_unchanged_and_sent_as_text(
     _one_chat(monkeypatch)
     client = _client(monkeypatch)
     cfg = _cfg(tmp_path)
-    draft = asyncio.run(chat_draft(with_name="Sam", text="**not bold** <b>", config=cfg))
+    draft = asyncio.run(chat_draft(with_name="Sam", text="**not bold** <tag>", config=cfg))
     assert draft["draft"]["body_type"] == "text"
-    assert draft["draft"]["text"] == "**not bold** <b>"
+    assert draft["draft"]["text"] == "**not bold** <tag>"
     asyncio.run(chat_send(draft_id=draft["draft"]["id"], config=cfg))
     sent = cast(Any, client.me.chats.by_chat_id.return_value.messages.post.await_args).args[0]
     assert sent.body.content_type == BodyType.Text

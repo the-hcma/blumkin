@@ -274,6 +274,7 @@ class MessagePolicyConfig:
     """Config-driven lint rules for outbound drafted text."""
 
     forbid_double_signature: bool = True
+    forbid_html_in_text: bool = True
     forbid_mass_mentions: bool = True
     forbid_unicode_dashes: bool = True
     honor_client_signature_suppression: bool = True
@@ -1353,6 +1354,7 @@ def _mail_signature_config(file_data: dict[str, Any]) -> MailSignatureConfig:
 
 _MESSAGE_POLICY_RULES = (
     "forbid_double_signature",
+    "forbid_html_in_text",
     "forbid_mass_mentions",
     "forbid_unicode_dashes",
     "honor_client_signature_suppression",

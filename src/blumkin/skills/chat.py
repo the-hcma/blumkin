@@ -75,6 +75,7 @@ from blumkin.message_policy import (
     chat_html_has_visible_text,
     fence_indented_code,
     sanitize_chat_html,
+    validate_no_html_in_text,
     validate_outbound_text,
     validate_structured_chat_has_formatting,
 )
@@ -298,6 +299,12 @@ async def chat_delete(
     return {"chat_id": cid, "deleted": mid}
 
 
+def refuse_html_text(text: str, body_type: str | None, *, config: BlumkinConfig) -> None:
+    """Refuse a plain-text body with HTML tags up front, before any mention or channel lookup."""
+    kind = (body_type or "text").strip().lower()
+    validate_no_html_in_text(text.strip(), config=config, body_type=kind)
+
+
 def _compose_chat_body(
     text: str, body_type: str | None, *, config: BlumkinConfig
 ) -> tuple[str, str]:
@@ -312,6 +319,7 @@ def _compose_chat_body(
     authored = text.strip()
     if not authored:
         raise ValueError("--text must be non-empty")
+    validate_no_html_in_text(authored, config=config, body_type=kind)
     validate_structured_chat_has_formatting(authored, config=config, body_type=kind)
     content = authored
     if kind == "markdown":
@@ -377,6 +385,7 @@ def _chat_item_body(draft: dict[str, Any], *, config: BlumkinConfig) -> ItemBody
     content = str(draft["text"])
     if kind != "text":
         content = sanitize_chat_html(content, allow_mentions=bool(draft.get("mentions")))
+    validate_no_html_in_text(content, config=config, body_type=kind)  # a draft stored earlier
     validate_outbound_text(content, config=config, field_name="chat text")
     return ItemBody(
         content=content, content_type=BodyType.Html if kind != "text" else BodyType.Text
@@ -412,6 +421,7 @@ async def chat_draft(
     OneDrive and shared read-only with the chat's members only when the draft is sent.
     """
     cfg = config or load_config()
+    refuse_html_text(text, body_type, config=cfg)  # before any lookup, so the hint is not hidden
     files = attachment_plan(attach, config=cfg)
     names = _with_names(with_name)
     group = len(names) > 1
@@ -991,6 +1001,12 @@ def mention_lines(notifies: Any, warnings: Any) -> list[str]:
     return lines
 
 
+def body_type_line(kind: Any) -> str:
+    """The draft line that says how the text will be sent, so it is seen before `--yes`."""
+    kind = str(kind or "text")
+    return f"  body type: {kind} ({'sent as plain text' if kind == 'text' else 'sent as HTML'})"
+
+
 def format_draft_human(payload: dict[str, Any]) -> list[str]:
     draft = payload.get("draft") or {}
     text = sanitize_terminal(str(draft.get("text") or ""))
@@ -998,8 +1014,7 @@ def format_draft_human(payload: dict[str, Any]) -> list[str]:
         f"Chat draft composed: {draft.get('id')!r} (chat={draft.get('chat_id')!r})",
         f"  text: {text}",
     ]
-    if draft.get("body_type", "text") != "text":
-        lines.insert(1, f"  body type: {draft.get('body_type')} (sent as HTML)")
+    lines.insert(1, body_type_line(draft.get("body_type")))
     lines.extend(mention_lines(payload.get("notifies"), payload.get("warnings")))
     new_chat = draft.get("new_chat")
     if draft.get("creates_chat") and isinstance(new_chat, dict):
@@ -1031,8 +1046,7 @@ def format_edit_draft_human(payload: dict[str, Any]) -> list[str]:
         f"(chat={draft.get('chat_id')!r}, message={draft.get('message_id')!r})",
         f"  text: {text}",
     ]
-    if draft.get("body_type", "text") != "text":
-        lines.insert(1, f"  body type: {draft.get('body_type')} (sent as HTML)")
+    lines.insert(1, body_type_line(draft.get("body_type")))
     return lines
 
 
