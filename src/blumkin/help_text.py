@@ -2371,6 +2371,32 @@ member of reads as "not a member". The JSON has a `next_before` cursor when olde
 pass it as `--before` to read the next older page, with no post repeated.
 """
 
+CHANNEL_WATCH_EPILOG = """
+Examples:
+
+\b
+  blumkin channel watch --team "Platform" --channel "General" --timeout 120 --json
+  blumkin channel watch --team "Platform" --channel "General" --since "CURSOR" --json
+
+Waits for a new post: it polls every `--interval` seconds (2 to 300, default 10) for at most
+`--timeout` seconds (default 300, at most 86400) and returns the moment something newer than
+the cursor appears. The JSON has `items` (oldest first), a `cursor` to pass back as `--since` so
+nothing is reported twice, `timed_out`, `throttled` (the timeout came while Graph was
+throttling; `Retry-After` is honoured, never past the timeout) and `truncated` (more new posts
+than 50, or a channel page that was all new with more behind it; the cursor moves past the
+ones not returned, so read them with
+`channel last`). Without `--since`, only posts that arrive after the watch starts count.
+
+Exit 0: something new, exit 6: nothing new before the timeout (the JSON carries the
+`cursor` to resume from, or null when nothing could be read), exit 5: the team or channel was
+not found. Read-only; it sends nothing.
+
+Only new top-level posts count: a reply in an old thread is not reported (read it with
+`channel thread`). Each poll reads the newest page of posts (Graph lists them by last activity),
+so `truncated` also means a whole page was new while more exist; a post pushed off that page by
+activity in about 50 other threads between two polls is missed.
+"""
+
 CHANNEL_THREAD_EPILOG = """
 Example:
 
@@ -2492,6 +2518,27 @@ same name, so `--with` is refused. `--allow-partial` accepts a unique match anyw
 or none stay as above), for a read when a 403 skips the same chats on every run; the
 result still says `partial`, `skipped` and `skip_reasons`. `chat send`, `edit` and
 `delete` have no such flag: they never act on a partial match.
+"""
+
+CHAT_WATCH_EPILOG = """
+Examples:
+
+\b
+  blumkin chat watch --with "Sam Rivera" --timeout 120 --json
+  blumkin chat watch --chat-id "19:...@unq.gbl.spaces" --since "CURSOR" --json
+
+Waits for a new message: it polls every `--interval` seconds (2 to 300, default 10) for at most
+`--timeout` seconds (default 300, at most 86400) and returns the moment something newer than
+the cursor appears. The JSON has `items` (oldest first), a `cursor` to pass back as `--since` so
+nothing is reported twice, `timed_out`, `throttled` (the timeout came while Graph was
+throttling; `Retry-After` is honoured, never past the timeout) and `truncated` (more new messages
+than 50, or a channel page that was all new with more behind it; the cursor moves past the
+ones not returned, so read them with
+`chat last`). Without `--since`, only messages that arrive after the watch starts count.
+
+Exit 0: something new, exit 6: nothing new before the timeout (the JSON carries the
+`cursor` to resume from, or null when nothing could be read), exit 5: no chat matched `--with`
+(a unique match is needed, as for `chat last`). Read-only; it sends nothing.
 """
 
 CHAT_SEND_EPILOG = """

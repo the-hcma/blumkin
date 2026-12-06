@@ -154,6 +154,8 @@ async def channel_last(
     replies: bool = False,
     before: str | None = None,
     config: BlumkinConfig | None = None,
+    resolved: tuple[dict[str, Any], dict[str, Any]] | None = None,
+    max_pages: int | None = None,
 ) -> dict[str, Any]:
     """The latest ``n`` posts of one channel, newest first, optionally with thread replies.
 
@@ -163,6 +165,9 @@ async def channel_last(
     thread past the scan window: Graph orders posts by last activity, not by creation, so each
     call rescans the same newest pages (so every cursor comes from one candidate set), and when
     the window is exhausted the result says so in ``notes`` instead of looking like the end.
+
+    ``resolved`` (the team and channel an earlier call returned) skips looking them up again, and
+    ``max_pages`` bounds the scan: a watch uses both, since it polls every few seconds.
     """
     if n < 1:
         raise ValueError("--n must be >= 1")
@@ -175,8 +180,11 @@ async def channel_last(
         )
     cfg = config or load_config()
     client = create_graph_client(cfg)
-    resolved_team = await _resolve_team(client, team)
-    resolved_channel = await _resolve_channel(client, resolved_team, channel)
+    if resolved is not None:
+        resolved_team, resolved_channel = resolved
+    else:
+        resolved_team = await _resolve_team(client, team)
+        resolved_channel = await _resolve_channel(client, resolved_team, channel)
     builder = client.teams.by_team_id(resolved_team["id"]).channels.by_channel_id(
         resolved_channel["id"]
     )
@@ -185,7 +193,7 @@ async def channel_last(
         rows, complete = await _collect(
             await builder.messages.get(request_config(query)),
             lambda link: builder.messages.with_url(link).get(),
-            max_pages=_MAX_POST_PAGES,
+            max_pages=_MAX_POST_PAGES if max_pages is None else max_pages,
         )
         seen: set[str] = set()
         roots = []

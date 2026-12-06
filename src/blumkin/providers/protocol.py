@@ -208,6 +208,16 @@ class WorkspaceProvider(Protocol):
         before: str | None = None,
     ) -> dict[str, Any]: ...
 
+    async def channel_watch(
+        self,
+        *,
+        team: str,
+        channel: str,
+        since: str | None = None,
+        timeout: float = 300.0,
+        interval: float = 10.0,
+    ) -> dict[str, Any]: ...
+
     async def channel_thread(
         self, *, team: str, channel: str, message_id: str
     ) -> dict[str, Any]: ...
@@ -309,6 +319,17 @@ class WorkspaceProvider(Protocol):
     ) -> dict[str, Any]: ...
 
     async def chat_send(self, *, draft_id: str) -> dict[str, Any]: ...
+
+    async def chat_watch(
+        self,
+        *,
+        with_name: str | None = None,
+        chat_id: str | None = None,
+        since: str | None = None,
+        timeout: float = 300.0,
+        interval: float = 10.0,
+        allow_partial: bool = False,
+    ) -> dict[str, Any]: ...
 
     async def docs_create(
         self,

@@ -25,7 +25,7 @@ from typing import Any
 
 from blumkin.config import list_profiles, load_config
 from blumkin.providers.kind import ProviderConfigError
-from blumkin.skills import BESPOKE_SKILLS, skills_catalog
+from blumkin.skills import BESPOKE_SKILLS, LONG_RUNNING_SKILLS, skills_catalog
 from blumkin.skills.dispatch import run_skill
 from blumkin.skills.errors import ServerOutdatedError, UnknownArgumentError, classify_exception
 from blumkin.version import build_version, read_installed_version, running_command
@@ -46,7 +46,8 @@ except ModuleNotFoundError as exc:  # pragma: no cover - the CLI wrapper re-rais
 
 # BESPOKE_SKILLS (auth verbs, doctor, skills.*, mail.signature, mcp.serve) have no
 # WorkspaceProvider method, so they can never be dispatched - never expose them.
-_EXCLUDED = BESPOKE_SKILLS
+# LONG_RUNNING_SKILLS (the watches) block for minutes and have no exit code over MCP: CLI only.
+_EXCLUDED = BESPOKE_SKILLS | LONG_RUNNING_SKILLS
 # Known wrong guesses: (tool, argument the caller sent) -> what to send instead (issue #456).
 _ARGUMENT_HINTS = {
     ("calendar.create", "attendees"): (

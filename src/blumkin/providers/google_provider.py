@@ -366,6 +366,17 @@ class GoogleWorkspaceProvider:
     ) -> dict[str, Any]:
         return self._channels_unsupported("channel react")
 
+    async def channel_watch(
+        self,
+        *,
+        team: str,
+        channel: str,
+        since: str | None = None,
+        timeout: float = 300.0,
+        interval: float = 10.0,
+    ) -> dict[str, Any]:
+        return self._channels_unsupported("channel watch")
+
     async def channel_last(
         self,
         *,
@@ -502,6 +513,19 @@ class GoogleWorkspaceProvider:
 
     async def chat_send(self, *, draft_id: str) -> dict[str, Any]:
         return await google_chat.chat_send(draft_id=draft_id, config=self._config)
+
+    async def chat_watch(
+        self,
+        *,
+        with_name: str | None = None,
+        chat_id: str | None = None,
+        since: str | None = None,
+        timeout: float = 300.0,
+        interval: float = 10.0,
+        allow_partial: bool = False,
+    ) -> dict[str, Any]:
+        # Google's reads block the event loop, so a watch could not honour its timeout.
+        return self._channels_unsupported("chat watch")
 
     async def docs_create(
         self,

@@ -24,6 +24,7 @@ from blumkin.exit_codes import (
     EXIT_OTHER,
     EXIT_SUCCESS,
     EXIT_USAGE,
+    EXIT_WATCH_TIMEOUT,
 )
 from blumkin.providers.protocol import WorkspaceProvider
 from blumkin.skills import (
@@ -321,6 +322,7 @@ def test_every_skill_is_classified_for_reaching_other_people() -> None:
 def test_exit_codes_are_stable() -> None:
     assert (EXIT_SUCCESS, EXIT_OTHER, EXIT_USAGE) == (0, 1, 2)
     assert (EXIT_AUTH, EXIT_MISSING_SCOPE, EXIT_NOT_FOUND) == (3, 4, 5)
+    assert EXIT_WATCH_TIMEOUT == 6
 
 
 def test_notifying_skills_require_explicit_consent() -> None:
@@ -526,6 +528,7 @@ _CONSENT = {
     "channel.react": (True, True),
     "channel.send": (True, True),
     "channel.thread": (False, False),
+    "channel.watch": (False, False),
     "team.list": (False, False),
     "chat.attachments": (False, False),
     "chat.attachments.download": (False, False),
@@ -537,6 +540,7 @@ _CONSENT = {
     "chat.last": (False, False),
     "chat.react": (True, True),
     "chat.send": (True, True),
+    "chat.watch": (False, False),
     "docs.create": (True, False),
     "docs.read": (False, False),
     "docs.update": (True, False),

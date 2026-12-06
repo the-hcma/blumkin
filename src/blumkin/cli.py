@@ -234,6 +234,7 @@ from blumkin.exit_codes import (
     EXIT_OTHER,
     EXIT_SUCCESS,
     EXIT_USAGE,
+    EXIT_WATCH_TIMEOUT,
 )
 from blumkin.install_method import (
     METHOD_EDITABLE_PIPX,
@@ -404,6 +405,7 @@ from blumkin.version import (
     running_command_path,
     source_tree,
 )
+from blumkin.watch import format_channel_watch_human, format_chat_watch_human
 
 # Fallback next-step guidance per error slug, used when a call site does not pass
 # its own more specific `hint=`. Keep every non-zero exit actionable (issue #97).
@@ -1860,7 +1862,7 @@ def _dispatch_soft(
     human: Any,
     as_json_flag: bool,
     is_failure: Any,
-    fail_exit: int,
+    fail_exit: Any,
 ) -> NoReturn:
     """Like :func:`_dispatch` but for skills that report a soft miss on stdout.
 
@@ -1880,7 +1882,8 @@ def _dispatch_soft(
         emit_json({**payload, "ok": not failed})
     else:
         emit_lines(human(payload))
-    raise SystemExit(fail_exit if failed else EXIT_SUCCESS)
+    code = fail_exit(payload) if callable(fail_exit) else fail_exit
+    raise SystemExit(code if failed else EXIT_SUCCESS)
 
 
 _GLOBAL_ONLY_OPTIONS = frozenset({"--profile", "--tz"})
@@ -8902,6 +8905,49 @@ def channel_last_cmd(
     )
 
 
+@channel.command("watch", epilog=help_text.CHANNEL_WATCH_EPILOG)
+@click.option("--team", required=True, help="Name or id of a team you belong to.")
+@click.option("--channel", "channel_name", required=True, help="Channel name or id.")
+@click.option(
+    "--since",
+    default=None,
+    help="Cursor of an earlier watch; default: only posts after the watch starts.",
+)
+@click.option(
+    "--timeout", default=300, show_default=True, type=int, help="Seconds to wait (max 86400)."
+)
+@click.option(
+    "--interval", default=10, show_default=True, type=int, help="Seconds between polls (2-300)."
+)
+@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
+@click.pass_context
+def channel_watch_cmd(
+    ctx: click.Context,
+    team: str,
+    channel_name: str,
+    since: str | None,
+    timeout: int,
+    interval: int,
+    as_json_flag: bool,
+) -> None:
+    """Wait for a new post in one channel; exit 6 when none arrives before --timeout."""
+    _dispatch_soft(
+        ctx,
+        "channel.watch",
+        {
+            "team": team,
+            "channel": channel_name,
+            "since": since,
+            "timeout": timeout,
+            "interval": interval,
+        },
+        human=format_channel_watch_human,
+        as_json_flag=as_json_flag,
+        is_failure=lambda payload: bool(payload.get("timed_out")),
+        fail_exit=EXIT_WATCH_TIMEOUT,
+    )
+
+
 @channel.command("thread", epilog=help_text.CHANNEL_THREAD_EPILOG)
 @click.option("--team", required=True, help="Name or id of a team you belong to.")
 @click.option("--channel", "channel_name", required=True, help="Channel name or id.")
@@ -9393,6 +9439,69 @@ def chat_last_cmd(
         as_json_flag=as_json_flag,
         is_failure=lambda payload: payload.get("chat") is None,
         fail_exit=EXIT_NOT_FOUND,
+    )
+
+
+@chat.command("watch", epilog=help_text.CHAT_WATCH_EPILOG)
+@click.option(
+    "--with",
+    "with_name",
+    default=None,
+    help="Display-name substring to match a chat (exclusive with --chat-id).",
+)
+@click.option(
+    "--chat-id",
+    "chat_id",
+    default=None,
+    help="Explicit chat id from `chat find` (exclusive with --with).",
+)
+@click.option(
+    "--since",
+    default=None,
+    help="Cursor of an earlier watch; default: only messages after the watch starts.",
+)
+@click.option(
+    "--timeout", default=300, show_default=True, type=int, help="Seconds to wait (max 86400)."
+)
+@click.option(
+    "--interval", default=10, show_default=True, type=int, help="Seconds between polls (2-300)."
+)
+@click.option(
+    "--allow-partial",
+    "allow_partial",
+    is_flag=True,
+    help="Accept a unique --with match although some chats could not be checked.",
+)
+@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
+@click.pass_context
+def chat_watch_cmd(
+    ctx: click.Context,
+    with_name: str | None,
+    chat_id: str | None,
+    since: str | None,
+    timeout: int,
+    interval: int,
+    allow_partial: bool,
+    as_json_flag: bool,
+) -> None:
+    """Wait for a new message in one chat; exit 6 when none arrives before --timeout."""
+    _dispatch_soft(
+        ctx,
+        "chat.watch",
+        {
+            "with": with_name,
+            "chat_id": chat_id,
+            "since": since,
+            "timeout": timeout,
+            "interval": interval,
+            "allow_partial": allow_partial,
+        },
+        human=format_chat_watch_human,
+        as_json_flag=as_json_flag,
+        is_failure=lambda payload: payload.get("chat") is None or bool(payload.get("timed_out")),
+        fail_exit=lambda payload: (
+            EXIT_WATCH_TIMEOUT if payload.get("timed_out") else EXIT_NOT_FOUND
+        ),
     )
 
 

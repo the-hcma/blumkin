@@ -81,6 +81,7 @@ from blumkin.skills.mail import (
 )
 from blumkin.skills.meeting import meeting_get, meeting_transcription
 from blumkin.skills.people import people_resolve
+from blumkin.watch import watch_channel, watch_chat
 
 
 class MicrosoftWorkspaceProvider:
@@ -462,6 +463,27 @@ class MicrosoftWorkspaceProvider:
             team=team, channel=channel, n=n, replies=replies, before=before, config=self._config
         )
 
+    async def channel_watch(
+        self,
+        *,
+        team: str,
+        channel: str,
+        since: str | None = None,
+        timeout: float = 300.0,
+        interval: float = 10.0,
+    ) -> dict[str, Any]:
+        async def last(**kwargs: Any) -> dict[str, Any]:
+            return await channel_last(config=self._config, **kwargs)
+
+        return await watch_channel(
+            last,
+            team=team,
+            channel=channel,
+            since=since,
+            timeout=timeout,
+            interval=interval,
+        )
+
     async def channel_edit_draft(
         self,
         *,
@@ -621,6 +643,26 @@ class MicrosoftWorkspaceProvider:
 
     async def chat_send(self, *, draft_id: str) -> dict[str, Any]:
         return await chat_send(draft_id=draft_id, config=self._config)
+
+    async def chat_watch(
+        self,
+        *,
+        with_name: str | None = None,
+        chat_id: str | None = None,
+        since: str | None = None,
+        timeout: float = 300.0,
+        interval: float = 10.0,
+        allow_partial: bool = False,
+    ) -> dict[str, Any]:
+        return await watch_chat(
+            self.chat_last,
+            with_name=with_name,
+            chat_id=chat_id,
+            since=since,
+            timeout=timeout,
+            interval=interval,
+            allow_partial=allow_partial,
+        )
 
     async def docs_create(
         self,
