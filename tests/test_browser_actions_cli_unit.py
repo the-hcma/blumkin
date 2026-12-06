@@ -200,8 +200,14 @@ class _Raw:
         self.net_installed += 1
 
     def checked_click(
-        self, name: str, role: str, vet: Callable[[ControlInfo], None], nth: int | None = None
+        self,
+        name: str,
+        role: str,
+        vet: Callable[[ControlInfo], None],
+        nth: int | None = None,
+        frame: Any = None,
     ) -> None:
+        self.targets.append(frame)
         default = ControlInfo(tag="button", input_type="button", in_form=False)
         # A page that repeats a name can describe each match differently: the vetting must see
         # the match that was chosen, not the first.
@@ -220,7 +226,9 @@ class _Raw:
         vet: Callable[[ControlInfo], None],
         nth: int | None = None,
         prefix: bool = False,
+        frame: Any = None,
     ) -> None:
+        self.targets.append(frame)
         vet(self.controls.get(name, ControlInfo(tag="tr", input_type="", in_form=False)))
         self.calls.append(("pick", role, name) if nth is None else ("pick", role, name, nth))
         self.prefixes.append(prefix)
@@ -228,7 +236,7 @@ class _Raw:
             self.url = self.lands_on
 
     def matching_roles(
-        self, name: str, roles: Any, wait_s: float, nth: int | None = None
+        self, name: str, roles: Any, wait_s: float, nth: int | None = None, frame: Any = None
     ) -> tuple[str, ...]:
         self.probes.append((name, wait_s))
         present = self.roles_present.get(name, tuple(roles) if len(roles) == 1 else ("button",))
@@ -2226,8 +2234,97 @@ def test_fill_prints_a_note_when_the_field_changed_the_value(raw: _Raw) -> None:
     assert "now holds 'San Francisco, CA'" in result.output
 
 
-def test_host_without_a_frame_is_a_usage_error(raw: _Raw) -> None:
-    result = _run("browser", "fill", "expense-report", "Title", "x", "--host", "a.example.com")
+def test_a_host_alone_selects_the_frame_without_a_number(raw: _Raw, _config_dir: Path) -> None:
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+
+    result = _run("browser", "fill", "expense-report", "Title", "x", "--host", "erp.example.com")
+
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    target = raw.targets[0]
+    assert (target.frame, target.frame_host) == (None, "erp.example.com")
+    assert target.in_frame is True
+    assert target.is_allowed("erp.example.com") is True
+    assert target.is_allowed("evil.example.net") is False
+    assert _json(result)["frame_host"] == "erp.example.com"
+
+
+def test_click_inside_a_frame_by_host_hands_the_driver_the_frame_target(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    _policy(_config_dir, 'allowed_controls = ["Add line"]\nallowed_hosts = ["erp.example.com"]')
+
+    result = _run(
+        "browser", "click", "expense-report", "Add line", "--host", "erp.example.com", "--json"
+    )
+
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    assert ("click", "button", "Add line") in raw.calls
+    target = raw.targets[0]
+    assert (target.frame, target.frame_host) == (None, "erp.example.com")
+    assert target.is_allowed("evil.example.net") is False
+    assert _json(result)["frame_host"] == "erp.example.com"
+
+
+def test_click_in_a_frame_by_number_reports_the_frame(raw: _Raw, _config_dir: Path) -> None:
+    _policy(_config_dir, 'allowed_controls = ["Add line"]')
+
+    result = _run("browser", "click", "expense-report", "Add line", "--frame", "2", "--json")
+
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    assert raw.targets[0].frame == 2
+    assert _json(result)["frame"] == 2
+
+
+def test_click_without_a_frame_option_gets_no_frame_target(raw: _Raw, _config_dir: Path) -> None:
+    _policy(_config_dir, 'allowed_controls = ["Add line"]')
+
+    result = _run("browser", "click", "expense-report", "Add line")
+
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    assert raw.targets[0] is None
+
+
+def test_an_undeclared_control_is_still_refused_inside_a_frame(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    _policy(_config_dir, 'allowed_controls = ["Add line"]')
+
+    result = _run("browser", "click", "expense-report", "Delete all", "--host", "a.example.com")
+
+    assert result.exit_code != EXIT_SUCCESS
+    assert not [call for call in raw.calls if call[0] == "click"]
+
+
+def test_a_finalizing_control_is_still_refused_inside_a_frame(raw: _Raw, _config_dir: Path) -> None:
+    _policy(_config_dir, 'allowed_controls = ["Submit report"]')
+
+    result = _run(
+        "browser", "click", "expense-report", "Submit report", "--host", "a.example.com", "--json"
+    )
+
+    assert result.exit_code == EXIT_OTHER
+    assert _json(result)["error"] == "submit_blocked"
+    assert not [call for call in raw.calls if call[0] == "click"]
+
+
+def test_pick_inside_a_frame_hands_the_driver_the_frame_target(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+
+    result = _run(
+        "browser", "pick", "expense-report", "Boston", "--host", "erp.example.com", "--json"
+    )
+
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    assert raw.targets[0].frame_host == "erp.example.com"
+    assert _json(result)["frame_host"] == "erp.example.com"
+
+
+def test_record_cannot_be_combined_with_a_frame_option(raw: _Raw) -> None:
+    result = _run(
+        "browser", "click", "expense-report", "Add line", "--record", "home", "--host", "a.example"
+    )
 
     assert result.exit_code == 2
     assert raw.calls == []
@@ -2342,9 +2439,9 @@ def test_a_role_that_is_not_a_field_role_is_refused_before_the_page_is_touched(r
     assert raw.calls == []
 
 
-def test_the_host_without_a_frame_error_is_a_usage_error_with_exit_2(raw: _Raw) -> None:
+def test_grid_still_needs_a_frame_for_a_host(raw: _Raw) -> None:
     result = CliRunner().invoke(
-        main, ["browser", "select", "expense-report", "Type", "Taxi", "--host", "a.example.com"]
+        main, ["browser", "grid", "expense-report", "--host", "a.example.com"]
     )
 
     assert result.exit_code == 2
@@ -6557,3 +6654,16 @@ def test_with_no_allowed_hosts_the_reload_check_refuses_only_sign_in_pages(
     check = _recovery_check_for(raw, command, _config_dir, "")
     assert check("https://anywhere.example.org/page") is True
     assert check("https://login.microsoftonline.com/common/reprocess") is False
+
+
+def test_a_frame_on_a_sign_in_host_is_not_driven_even_with_no_hosts_declared(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    _policy(_config_dir, 'allowed_controls = ["Add line"]')
+
+    result = _run("browser", "click", "expense-report", "Add line", "--frame", "1")
+
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    target = raw.targets[0]
+    assert target.is_allowed("login.microsoftonline.com") is False
+    assert target.is_allowed("erp.example.com") is True

@@ -232,8 +232,15 @@ def click_task(
     nth: int | None = None,
     expect_heading: str | None = None,
     wrong_role_fast: bool = False,
+    frame: int | None = None,
+    host: str | None = None,
 ) -> dict[str, Any]:
     """Click a control the task declared (never a submit control or a finalizing name).
+
+    `frame` (a child frame number, see `frames`) and `host` (the frame's host, alone or
+    pinning that number) look the control up inside a child frame, for a page that renders its
+    controls in a frame on another host. The frame's host must be one the task allows; the
+    control must still be declared and a finalizing name is still refused.
 
     Without `role` the control is found by name across the clickable roles and the role it
     was found in is reported. `wait_s` is how long to wait for it to appear: a few seconds
@@ -253,6 +260,11 @@ def click_task(
     recorded role (a ledger `apply` step) leaves it off and gets the whole wait.
     """
     waited = wait_s if wait_s is not None else _default_wait(role)
+    target = (
+        _field_target(config, task, "the click", False, frame, host, None, None)
+        if frame is not None or host is not None
+        else None
+    )
     if expect_heading is not None:
         expect_heading = " ".join(expect_heading.split())
         if not expect_heading or len(expect_heading) > EXPECT_HEADING_CHARS:
@@ -284,7 +296,12 @@ def click_task(
                     )
                 )
             previous_url = driver.url
-            found = driver.click(name, role, waited, nth=nth, wrong_role_fast=wrong_role_fast)
+            if target is None:
+                found = driver.click(name, role, waited, nth=nth, wrong_role_fast=wrong_role_fast)
+            else:
+                found = driver.click(
+                    name, role, waited, nth=nth, wrong_role_fast=wrong_role_fast, frame=target
+                )
             payload: dict[str, Any] = {
                 "action": "click",
                 "name": name,
@@ -294,6 +311,10 @@ def click_task(
             }
             if nth is not None:
                 payload["nth"] = nth
+            if target is not None:
+                payload["frame_host"] = target.frame_host
+                if target.frame is not None:
+                    payload["frame"] = target.frame
 
             def on_allowed_host(url: str) -> None:
                 _require_allowed_url(url, task, hosts, "the click")
@@ -581,7 +602,7 @@ def fill_task(
             # A value kept out of the result (a sensitive one) can come back in a heading.
             # A value kept out of the result (hidden, or a field that cannot be read back, such
             # as a password) can come back in a heading; a frame's own document is not watched.
-            quiet_only = not show_read_back or read_back is None or target.frame is not None
+            quiet_only = not show_read_back or read_back is None or target.in_frame
             payload.update(_settled_page(config, task, driver, "fill", private=quiet_only))
         return payload
 
@@ -997,8 +1018,12 @@ def pick_task(
     nth: int | None = None,
     prefix: bool = False,
     role: str = "row",
+    frame: int | None = None,
+    host: str | None = None,
 ) -> dict[str, Any]:
     """Choose a row, option, tree item or cell by its exact text, such as a search result.
+
+    `frame` and `host` look the row up inside a child frame, as for `click_task`.
 
     With `prefix` the element's name only has to start with the text, and a finalizing word
     anywhere in its names refuses it.
@@ -1016,10 +1041,18 @@ def pick_task(
     declared = config.browser.tasks.get(task)
     hosts = declared.allowed_hosts if declared else ()
     sign_in_hosts = sign_in_hosts_for(config, task)
+    target = (
+        _field_target(config, task, "the pick", False, frame, host, None, None)
+        if frame is not None or host is not None
+        else None
+    )
 
     def act(driver: GuardedDriver) -> dict[str, Any]:
         previous_url = driver.url
-        driver.pick(text, role, nth, prefix)
+        if target is None:
+            driver.pick(text, role, nth, prefix)
+        else:
+            driver.pick(text, role, nth, prefix, frame=target)
         payload: dict[str, Any] = {
             "action": "pick",
             "ok": True,
@@ -1029,6 +1062,10 @@ def pick_task(
         }
         if nth is not None:
             payload["nth"] = nth
+        if target is not None:
+            payload["frame_host"] = target.frame_host
+            if target.frame is not None:
+                payload["frame"] = target.frame
         # The page is on a host the task may use before it is waited on, again once the wait
         # has let the navigation commit and before anything reads it (the settle reads its
         # headings), and once more when it has settled.
@@ -1442,7 +1479,7 @@ def select_task(
         payload = _field_payload("select", task, label, target, read_back, option)
         if settle:
             payload.update(
-                _settled_page(config, task, driver, "selection", private=target.frame is not None)
+                _settled_page(config, task, driver, "selection", private=target.in_frame)
             )
         return payload
 
@@ -1679,9 +1716,7 @@ def upload_task(
         if settle:
             # A private upload shows no page text or address, only whether the page went quiet.
             payload.update(
-                _settled_page(
-                    config, task, driver, "upload", private=private or target.frame is not None
-                )
+                _settled_page(config, task, driver, "upload", private=private or target.in_frame)
             )
         return payload
 
@@ -1869,7 +1904,12 @@ def _field_payload(
     show_read_back: bool = True,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {"action": action, "label": label, "ok": True, "task": task}
-    for key, value in (("nth", target.nth), ("role", target.role), ("frame", target.frame)):
+    for key, value in (
+        ("nth", target.nth),
+        ("role", target.role),
+        ("frame", target.frame),
+        ("frame_host", target.frame_host),
+    ):
         if value is not None:
             payload[key] = value
     if target.exact:
@@ -1898,19 +1938,19 @@ def _field_target(
     roles: frozenset[str] = FIELD_ROLES,
 ) -> FieldTarget:
     """The narrowing for one field action, with the host check a frame needs."""
-    if host is not None and frame is None:
-        raise ValueError("Expected a frame number with a frame host, got none")
     if role is not None and role not in roles:
         noun = "field role" if roles is FIELD_ROLES else "role"
         raise ValueError(f"Expected a {noun} ({', '.join(sorted(roles))}), got {role!r}")
-    if frame is None:
+    if frame is None and host is None:
         return FieldTarget(exact=exact, nth=nth, role=role)
-    hosts = _declared_hosts(config, task)
+    # The same rule as a frame read: the task's hosts, or with none declared any host that is not
+    # a sign-in host (a frame there shows the user's sign-in, which is handed over).
+    allowed = _frame_allowed(_declared_hosts(config, task), sign_in_hosts_for(config, task))
     return FieldTarget(
         exact=exact,
         frame=frame,
         frame_host=host,
-        is_allowed=lambda name: not hosts or host_allowed(name, hosts),
+        is_allowed=allowed,
         nth=nth,
         role=role,
     )

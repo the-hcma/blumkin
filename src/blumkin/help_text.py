@@ -324,7 +324,13 @@ Examples:
   blumkin browser click meeting-notes Transcript --wait 15
   blumkin browser click meeting-notes "More actions" --role button --nth 3
   blumkin browser click expense-report "Save and Close" --expect-heading "Edit Expense Report"
+  blumkin browser click azure-costs "Add filter" --host sandbox-1.reactblade.portal.azure.net
 
+`--host H` (or `--frame N`, a number from `browser frames`) clicks inside a child frame, for a page
+that renders its controls in a frame on another host: `--host` alone selects the one frame on that
+host, and the frame's host must be in the task's `allowed_hosts` when it declares any (with none,
+any frame that is not a sign-in page). The same declared-control and
+finalizing-name rules apply in a frame.
 After the click the page is given a moment to settle (network idle and a DOM that stays still for
 half a second, at most four seconds; neither is an error), and the output says where it ended:
 `url` (no query or fragment), `heading` (the first visible heading, page text and so untrusted)
@@ -1445,6 +1451,7 @@ Examples:
   blumkin browser pick expense-report "Boston, MA, United States" --nth 2 --json
   blumkin browser pick expense-report "Boston MA" --role gridcell
   blumkin browser pick m365-billing "Microsoft Entra ID P1" --role rowheader
+  blumkin browser pick azure-costs "Resource group" --host sandbox-1.reactblade.portal.azure.net
 
 Chooses one row (or a cell, a grid cell or a row header, with `--role cell|gridcell|rowheader`)
 by its exact text, the way you choose a search result in a list-of-values dialog: fill the
@@ -1456,7 +1463,9 @@ that merely starts with such a word, such as Payne: fill the exact value instead
 is vetted like a click, and anything that is, holds or sits inside a button, link, field or
 other control is refused (click that control by its own declared name instead). An option or a
 tree item is never picked this way: `click` makes the task declare those. `--nth` picks one of
-several rows with the same text. Confirming the dialog is still an ordinary declared `click`.
+several rows with the same text. `--host H` (or `--frame N`) picks inside a child frame on another
+host, which must be in the task's `allowed_hosts` when it declares any. Confirming the dialog is
+still an ordinary declared `click`.
 """
 
 BROWSER_PRESS_EPILOG = """
