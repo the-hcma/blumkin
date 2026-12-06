@@ -2383,10 +2383,10 @@ Waits for a new post: it polls every `--interval` seconds (2 to 300, default 10)
 the cursor appears. The JSON has `items` (oldest first), a `cursor` to pass back as `--since` so
 nothing is reported twice, `timed_out`, `throttled` (the timeout came while Graph was
 throttling; `Retry-After` is honoured, never past the timeout) and `truncated` (more new posts
-than one poll reads, 50; the cursor moves past the ones not returned, so read them with
+than 50; the cursor moves past the ones not returned, so read them with
 `channel last`). Without `--since`, only posts that arrive after the watch starts count.
 
-Exit 0: something new, exit 6 (watch_timeout): nothing new before the timeout (the JSON still
+Exit 0: something new, exit 6: nothing new before the timeout (the JSON still
 carries the `cursor` to resume from), exit 5: the team or channel was not found.
 Read-only; it sends nothing.
 
@@ -2529,10 +2529,10 @@ Waits for a new message: it polls every `--interval` seconds (2 to 300, default 
 the cursor appears. The JSON has `items` (oldest first), a `cursor` to pass back as `--since` so
 nothing is reported twice, `timed_out`, `throttled` (the timeout came while Graph was
 throttling; `Retry-After` is honoured, never past the timeout) and `truncated` (more new messages
-than one poll reads, 50; the cursor moves past the ones not returned, so read them with
+than 50; the cursor moves past the ones not returned, so read them with
 `chat last`). Without `--since`, only messages that arrive after the watch starts count.
 
-Exit 0: something new, exit 6 (watch_timeout): nothing new before the timeout (the JSON still
+Exit 0: something new, exit 6: nothing new before the timeout (the JSON still
 carries the `cursor` to resume from), exit 5: no chat matched `--with`
 (a unique match is needed, as for `chat last`). Read-only; it sends nothing.
 """

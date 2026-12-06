@@ -6,12 +6,13 @@ import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from click.testing import CliRunner
 
 from blumkin.cli import main
-from blumkin.exit_codes import EXIT_NOT_FOUND, EXIT_SUCCESS, EXIT_WATCH_TIMEOUT
+from blumkin.exit_codes import EXIT_NOT_FOUND, EXIT_SUCCESS, EXIT_USAGE, EXIT_WATCH_TIMEOUT
 from blumkin.watch import (
     WINDOW,
     parse_cursor,
@@ -108,13 +109,20 @@ def test_since_skips_the_baseline_read() -> None:
     fetch = _feed([_msg(2), _msg(1)])
     result = _run(fetch, _Clock(), since="2026-12-05T10:00:01+00:00|m1")
     assert [i["id"] for i in result["items"]] == ["m2"]
-    assert fetch.calls == [WINDOW]
+    assert fetch.calls == [WINDOW + 1]
+
+
+def test_exactly_a_window_of_new_messages_is_not_flagged() -> None:
+    rows = [_msg(n) for n in range(WINDOW, 0, -1)]
+    result = _run(_feed([_msg(0)], rows), _Clock())
+    assert result["truncated"] is False and len(result["items"]) == WINDOW
 
 
 def test_more_new_messages_than_one_poll_reads_are_flagged() -> None:
     rows = [_msg(n) for n in range(WINDOW + 5, 0, -1)]
     result = _run(_feed([_msg(0)], rows), _Clock())
     assert result["truncated"] is True and len(result["items"]) == WINDOW
+    assert result["items"][-1]["id"] == f"m{WINDOW + 5}"  # the newest are the ones kept
 
 
 class _Throttle(Exception):
@@ -297,3 +305,149 @@ def test_the_chat_watch_exit_code_says_what_happened(
     assert result.exit_code == code
     body = json.loads(result.stdout)
     assert body["ok"] is ok and result.stderr == ""
+
+
+def test_a_throttle_on_the_starting_read_is_waited_out_too() -> None:
+    clock = _Clock()
+    calls: list[int] = []
+
+    async def fetch(n: int) -> dict[str, Any]:
+        calls.append(n)
+        if len(calls) == 1:
+            raise _Throttle(429, "15")
+        return {"items": [_msg(2), _msg(1)] if n > 1 else [_msg(1)]}
+
+    result = _run(fetch, clock, timeout=120.0)
+    assert clock.sleeps[0] == 15.0
+    assert [i["id"] for i in result["items"]] == ["m2"]
+
+
+def test_a_throttle_on_the_read_that_finds_the_chat_is_waited_out() -> None:
+    clock = _Clock()
+    attempts: list[int] = []
+
+    async def last(**kwargs: Any) -> dict[str, Any]:
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise _Throttle(503, "9")
+        return {"chat": {"id": "chat-1", "topic": "t"}, "items": [_msg(1)]}
+
+    result = asyncio.run(
+        watch_chat(
+            last,
+            with_name="Sam",
+            chat_id=None,
+            since="2026-12-05T10:00:00+00:00|",
+            timeout=60.0,
+            interval=5.0,
+            allow_partial=False,
+            sleep=clock.sleep,
+            clock=clock,
+        )
+    )
+    assert clock.sleeps == [9.0] and result["items"][0]["id"] == "m1"
+
+
+def test_a_throttle_that_never_ends_on_the_first_read_is_raised() -> None:
+    clock = _Clock()
+
+    async def last(**kwargs: Any) -> dict[str, Any]:
+        raise _Throttle(429, "500")
+
+    with pytest.raises(_Throttle):
+        asyncio.run(
+            watch_channel(
+                last,
+                team="t",
+                channel="c",
+                since=None,
+                timeout=60.0,
+                interval=5.0,
+                sleep=clock.sleep,
+                clock=clock,
+            )
+        )
+
+
+def _cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Any, args: list[str], **config: str) -> Any:
+    monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
+    lines = "".join(f"{k} = {v}\n" for k, v in config.items())
+    (tmp_path / "config.toml").write_text(f'[profiles.default]\ndefault_tz = "UTC"\n{lines}')
+    return CliRunner().invoke(main, args)
+
+
+_CHANNEL_NEW = {
+    "channel": {"id": "c", "name": "General"},
+    "team": {"id": "t", "name": "Platform"},
+    "items": [_msg(1)],
+    "timed_out": False,
+    "cursor": "x|y",
+}
+
+
+@pytest.mark.parametrize(
+    ("payload", "code", "ok"),
+    [
+        (_CHANNEL_NEW, EXIT_SUCCESS, True),
+        ({**_CHANNEL_NEW, "items": [], "timed_out": True}, EXIT_WATCH_TIMEOUT, False),
+    ],
+)
+def test_the_channel_watch_exit_code_says_what_happened(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, payload: dict, code: int, ok: bool
+) -> None:
+    async def fake(*_args: object, **_kwargs: object) -> dict[str, object]:
+        return payload
+
+    monkeypatch.setattr("blumkin.providers.microsoft.watch_channel", fake)
+    result = _cli(
+        monkeypatch,
+        tmp_path,
+        ["channel", "watch", "--team", "Platform", "--channel", "General", "--json"],
+        channel_scopes="true",
+    )
+    assert result.exit_code == code
+    assert json.loads(result.stdout)["ok"] is ok
+
+
+def test_channel_watch_is_refused_with_the_read_toggle_off(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    forbidden = AsyncMock(side_effect=AssertionError("no Graph call with the toggle off"))
+    monkeypatch.setattr("blumkin.providers.microsoft.watch_channel", forbidden)
+    result = _cli(
+        monkeypatch,
+        tmp_path,
+        ["channel", "watch", "--team", "Platform", "--channel", "General", "--json"],
+    )
+    assert result.exit_code == EXIT_USAGE
+    forbidden.assert_not_called()
+
+
+@pytest.mark.parametrize("option", [["--timeout", "0"], ["--interval", "1"], ["--since", "x"]])
+def test_bad_watch_options_are_usage_errors_through_the_cli(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, option: list[str]
+) -> None:
+    async def last(**_kwargs: object) -> dict[str, object]:
+        return {"chat": {"id": "c", "topic": "t"}, "items": []}
+
+    monkeypatch.setattr("blumkin.providers.microsoft.MicrosoftWorkspaceProvider.chat_last", last)
+    result = _cli(monkeypatch, tmp_path, ["chat", "watch", "--chat-id", "c", *option, "--json"])
+    assert result.exit_code == EXIT_USAGE
+
+
+def test_the_google_provider_watches_a_chat_through_its_own_chat_last(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from blumkin.providers.google_provider import GoogleWorkspaceProvider
+
+    seen: dict[str, Any] = {}
+
+    async def fake(last: Any, **kwargs: Any) -> dict[str, Any]:
+        seen["last"] = last
+        seen.update(kwargs)
+        return {"chat": None}
+
+    monkeypatch.setattr("blumkin.providers.google_provider.watch_chat", fake)
+    provider = object.__new__(GoogleWorkspaceProvider)
+    asyncio.run(provider.chat_watch(chat_id="spaces/x", timeout=30.0, interval=5.0))
+    assert seen["last"] == provider.chat_last and seen["chat_id"] == "spaces/x"

@@ -19,7 +19,7 @@ from typing import Any
 
 from blumkin.output import sanitize_terminal
 
-#: How many of the newest messages each poll reads; more new ones than this are flagged.
+#: How many new messages one result carries; more than this are flagged (``truncated``).
 WINDOW = 50
 
 MAX_INTERVAL_SECONDS = 300.0
@@ -91,7 +91,7 @@ def _key(item: Mapping[str, Any]) -> Key | None:
         return None
 
 
-def _validate(timeout: float, interval: float) -> None:
+def _validate(timeout: float, interval: float, since: str | None = None) -> None:
     if not 0 < timeout <= MAX_TIMEOUT_SECONDS:
         raise ValueError(f"--timeout must be between 1 second and {int(MAX_TIMEOUT_SECONDS)}")
     if not MIN_INTERVAL_SECONDS <= interval <= MAX_INTERVAL_SECONDS:
@@ -99,6 +99,8 @@ def _validate(timeout: float, interval: float) -> None:
             f"--interval must be between {int(MIN_INTERVAL_SECONDS)} and "
             f"{int(MAX_INTERVAL_SECONDS)} seconds"
         )
+    if since and since.strip():
+        parse_cursor(since)  # a bad cursor is refused before anything is read
 
 
 async def watch(
@@ -109,6 +111,7 @@ async def watch(
     interval: float,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     clock: Callable[[], float] = time.monotonic,
+    deadline: float | None = None,
 ) -> dict[str, Any]:
     """Poll ``fetch(n)`` (newest-first ``items``) until a message newer than the cursor appears.
 
@@ -116,18 +119,22 @@ async def watch(
     and ``throttled`` (the timeout came while Graph was throttling), and ``truncated`` (more new
     messages than one poll reads: the cursor then moves past the ones not returned).
     """
-    _validate(timeout, interval)
-    deadline = clock() + timeout
+    _validate(timeout, interval, since)
+    if deadline is None:
+        deadline = clock() + timeout
     cursor = parse_cursor(since) if since and since.strip() else None
-    if cursor is None:
-        newest = [key for item in (await fetch(1))["items"] if (key := _key(item))]
-        cursor = max(newest) if newest else (datetime.min.replace(tzinfo=UTC), "")
     failures = 0
     last_throttled = False
     while True:
         wait = interval
         try:
-            rows = list((await fetch(WINDOW))["items"])
+            if cursor is None:  # the starting read: only what arrives after it counts
+                newest = [key for item in (await fetch(1))["items"] if (key := _key(item))]
+                cursor = max(newest) if newest else (datetime.min.replace(tzinfo=UTC), "")
+                failures = 0
+                last_throttled = False
+                continue
+            rows = list((await fetch(WINDOW + 1))["items"])
         except Exception as err:
             if not throttled(err):
                 raise
@@ -143,26 +150,54 @@ async def watch(
                 if key is not None and key > cursor:
                     fresh.append((key, item))
             fresh.sort(key=lambda pair: pair[0])
+            more = len(fresh) > WINDOW
+            fresh = fresh[-WINDOW:]  # the newest WINDOW; the cursor moves past any older ones
             if fresh:
                 return {
                     "cursor": cursor_text(fresh[-1][0]),
                     "items": [item for _, item in fresh],
                     "throttled": False,
                     "timed_out": False,
-                    "truncated": len(fresh) >= WINDOW,
+                    "truncated": more,
                 }
         remaining = deadline - clock()
         if remaining <= 0 or wait >= remaining:
             if remaining > 0:
                 await sleep(remaining)  # nothing more can happen before the deadline
             return {
-                "cursor": cursor_text(cursor),
+                "cursor": cursor_text(cursor) if cursor is not None else since,
                 "items": [],
                 "throttled": last_throttled,
                 "timed_out": True,
                 "truncated": False,
             }
         await sleep(wait)
+
+
+async def _first_read(
+    call: Callable[[], Awaitable[Mapping[str, Any]]],
+    *,
+    interval: float,
+    deadline: float,
+    sleep: Callable[[float], Awaitable[None]],
+    clock: Callable[[], float],
+) -> Mapping[str, Any]:
+    """The read that finds the chat or channel, waiting out Graph throttling like a poll does.
+
+    A throttle that lasts past the deadline is raised, since there is nothing to watch yet.
+    """
+    failures = 0
+    while True:
+        try:
+            return await call()
+        except Exception as err:
+            if not throttled(err):
+                raise
+            failures += 1
+            wait = retry_after_seconds(err) or min(interval * 2**failures, MAX_INTERVAL_SECONDS)
+            if clock() + wait >= deadline:
+                raise
+            await sleep(wait)
 
 
 async def watch_channel(
@@ -173,20 +208,37 @@ async def watch_channel(
     since: str | None,
     timeout: float,
     interval: float,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
     """Watch the top-level posts of a channel (``last`` is the provider's ``channel_last``).
 
     The team and channel are resolved once, then read by id on every poll. A new reply in an
     old thread is not a new post, so it is not reported.
     """
-    _validate(timeout, interval)
-    first = await last(team=team, channel=channel, n=1)
+    _validate(timeout, interval, since)
+    deadline = clock() + timeout
+    first = await _first_read(
+        lambda: last(team=team, channel=channel, n=1),
+        interval=interval,
+        deadline=deadline,
+        sleep=sleep,
+        clock=clock,
+    )
     team_id, channel_id = str(first["team"]["id"]), str(first["channel"]["id"])
 
     async def fetch(n: int) -> Mapping[str, Any]:
         return await last(team=team_id, channel=channel_id, n=n)
 
-    result = await watch(fetch, since=since, timeout=timeout, interval=interval)
+    result = await watch(
+        fetch,
+        since=since,
+        timeout=timeout,
+        interval=interval,
+        sleep=sleep,
+        clock=clock,
+        deadline=deadline,
+    )
     return {**result, "channel": first["channel"], "team": first["team"]}
 
 
@@ -199,14 +251,23 @@ async def watch_chat(
     timeout: float,
     interval: float,
     allow_partial: bool,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
     """Watch one chat (``last`` is the provider's ``chat_last``).
 
     The chat is found once, then read by id on every poll. When ``--with`` matches no chat, the
     result has ``chat: null`` and nothing is watched.
     """
-    _validate(timeout, interval)
-    first = await last(with_name=with_name, chat_id=chat_id, n=1, allow_partial=allow_partial)
+    _validate(timeout, interval, since)
+    deadline = clock() + timeout
+    first = await _first_read(
+        lambda: last(with_name=with_name, chat_id=chat_id, n=1, allow_partial=allow_partial),
+        interval=interval,
+        deadline=deadline,
+        sleep=sleep,
+        clock=clock,
+    )
     chat = first.get("chat")
     if chat is None:
         return {
@@ -225,7 +286,15 @@ async def watch_chat(
     async def fetch(n: int) -> Mapping[str, Any]:
         return await last(chat_id=str(chat["id"]), n=n)
 
-    result = await watch(fetch, since=since, timeout=timeout, interval=interval)
+    result = await watch(
+        fetch,
+        since=since,
+        timeout=timeout,
+        interval=interval,
+        sleep=sleep,
+        clock=clock,
+        deadline=deadline,
+    )
     return {**result, "chat": chat}
 
 
