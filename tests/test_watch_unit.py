@@ -467,6 +467,8 @@ def test_a_throttle_past_the_timeout_on_the_finding_read_is_a_timeout_payload() 
     )
     assert result["timed_out"] is True and result["throttled"] is True
     assert result["chat"] is None and result["query"] == "Sam"
+    assert result["cursor"] is None
+    assert clock.now == pytest.approx(60.0)  # waited the whole timeout, not a tight exit
 
 
 def test_a_finding_read_that_never_answers_is_a_timeout_payload() -> None:

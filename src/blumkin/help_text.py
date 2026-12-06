@@ -2386,9 +2386,9 @@ throttling; `Retry-After` is honoured, never past the timeout) and `truncated` (
 than 50; the cursor moves past the ones not returned, so read them with
 `channel last`). Without `--since`, only posts that arrive after the watch starts count.
 
-Exit 0: something new, exit 6: nothing new before the timeout (the JSON still
-carries the `cursor` to resume from), exit 5: the team or channel was not found.
-Read-only; it sends nothing.
+Exit 0: something new, exit 6: nothing new before the timeout (the JSON carries the
+`cursor` to resume from, or null when nothing could be read), exit 5: the team or channel was
+not found. Read-only; it sends nothing.
 
 Only new top-level posts count: a reply in an old thread is not reported (read it with
 `channel thread`). Each poll reads the newest page of posts (Graph lists them by last activity),
@@ -2534,8 +2534,8 @@ throttling; `Retry-After` is honoured, never past the timeout) and `truncated` (
 than 50; the cursor moves past the ones not returned, so read them with
 `chat last`). Without `--since`, only messages that arrive after the watch starts count.
 
-Exit 0: something new, exit 6: nothing new before the timeout (the JSON still
-carries the `cursor` to resume from), exit 5: no chat matched `--with`
+Exit 0: something new, exit 6: nothing new before the timeout (the JSON carries the
+`cursor` to resume from, or null when nothing could be read), exit 5: no chat matched `--with`
 (a unique match is needed, as for `chat last`). Read-only; it sends nothing.
 """
 

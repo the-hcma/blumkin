@@ -311,7 +311,7 @@ Branch on the **exit code first** — it is the only signal present on every fai
 | 3 | `auth_required`, `keychain_not_authorized` | Run `blumkin auth login` on this machine; for `keychain_not_authorized` (macOS, no terminal to answer the keychain prompt) run `blumkin auth keychain` in your own terminal once |
 | 4 | `missing_scope` | A scope is unavailable — the tenant has not granted it, or `files_scopes` is off |
 | 5 | `not_found` | The named thing does not exist (for `chat last --with --allow-partial`, only when `partial` is false: with `partial: true` some chats could not be checked, so the chat may exist) |
-| 6 | none | `chat watch` / `channel watch` waited the whole `--timeout` and nothing new arrived (also when the chat or channel itself could not be read in time, e.g. Graph was throttling: `throttled: true`, `chat` or `team` null). Not a failure: stdout still carries the `cursor` to resume from, with `ok: false`, `timed_out: true` (named `EXIT_WATCH_TIMEOUT` in the code) |
+| 6 | none | `chat watch` / `channel watch` waited the whole `--timeout` and nothing new arrived (also when the chat or channel itself could not be read in time, e.g. Graph was throttling: `throttled: true`, `chat` or `team` null). Not a failure: stdout carries the `cursor` to resume from (null when the chat or channel could not be read and no `--since` was given, so nothing was watched), with `ok: false`, `timed_out: true` (named `EXIT_WATCH_TIMEOUT` in the code) |
 
 The config opt-ins do **not** share an exit code, so do not treat "opt-in is off" as a single condition:
 

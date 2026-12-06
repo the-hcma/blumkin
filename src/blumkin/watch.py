@@ -261,7 +261,10 @@ async def _first_read(
             was_throttled = True
             failures += 1
             wait = _backoff(err, failures, interval)
-            if clock() + wait >= deadline:
+            remaining = deadline - clock()
+            if wait >= remaining:
+                if remaining > 0:
+                    await sleep(remaining)  # a timeout waits the whole time, like a poll
                 return None, True
             await sleep(wait)
 
