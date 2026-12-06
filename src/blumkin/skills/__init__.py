@@ -126,6 +126,11 @@ BESPOKE_SKILLS: frozenset[str] = frozenset(
     }
 )
 
+# Skills that wait for minutes or hours (a watch): one call outlasts what an MCP client waits for,
+# and the MCP result has no exit code to say "nothing new". They are CLI-only; an agent runs them
+# as a command and branches on the exit code.
+LONG_RUNNING_SKILLS: frozenset[str] = frozenset({"channel.watch", "chat.watch"})
+
 # Skills backed by an operator markdown file in the config dir, not a
 # `WorkspaceProvider` method. `run_skill` routes these to a local handler (no
 # token, no network); they are NOT in `BESPOKE_SKILLS`, so their args get normal

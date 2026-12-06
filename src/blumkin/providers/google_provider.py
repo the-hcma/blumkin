@@ -18,7 +18,6 @@ from blumkin.providers.google import people as google_people
 from blumkin.providers.google_http import build_api_service, execute
 from blumkin.providers.kind import ProviderKind
 from blumkin.skills.calendar_writes import Recurrence
-from blumkin.watch import watch_chat
 
 
 class GoogleWorkspaceProvider:
@@ -525,15 +524,8 @@ class GoogleWorkspaceProvider:
         interval: float = 10.0,
         allow_partial: bool = False,
     ) -> dict[str, Any]:
-        return await watch_chat(
-            self.chat_last,
-            with_name=with_name,
-            chat_id=chat_id,
-            since=since,
-            timeout=timeout,
-            interval=interval,
-            allow_partial=allow_partial,
-        )
+        # Google's reads block the event loop, so a watch could not honour its timeout.
+        return self._channels_unsupported("chat watch")
 
     async def docs_create(
         self,

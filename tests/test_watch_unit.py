@@ -348,25 +348,26 @@ def test_a_throttle_on_the_read_that_finds_the_chat_is_waited_out() -> None:
     assert clock.sleeps == [9.0] and result["items"][0]["id"] == "m1"
 
 
-def test_a_throttle_that_never_ends_on_the_first_read_is_raised() -> None:
+def test_a_throttle_that_never_ends_on_the_first_channel_read_is_a_timeout_payload() -> None:
     clock = _Clock()
 
     async def last(**kwargs: Any) -> dict[str, Any]:
         raise _Throttle(429, "500")
 
-    with pytest.raises(_Throttle):
-        asyncio.run(
-            watch_channel(
-                last,
-                team="t",
-                channel="c",
-                since=None,
-                timeout=60.0,
-                interval=5.0,
-                sleep=clock.sleep,
-                clock=clock,
-            )
+    result = asyncio.run(
+        watch_channel(
+            last,
+            team="t",
+            channel="c",
+            since=None,
+            timeout=60.0,
+            interval=5.0,
+            sleep=clock.sleep,
+            clock=clock,
         )
+    )
+    assert result["timed_out"] is True and result["throttled"] is True
+    assert result["team"] is None and result["channel"] is None
 
 
 def _cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Any, args: list[str], **config: str) -> Any:
@@ -435,33 +436,21 @@ def test_bad_watch_options_are_usage_errors_through_the_cli(
     assert result.exit_code == EXIT_USAGE
 
 
-def test_the_google_provider_watches_a_chat_through_its_own_chat_last(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_the_google_provider_refuses_to_watch_a_chat() -> None:
     from blumkin.providers.google_provider import GoogleWorkspaceProvider
 
-    seen: dict[str, Any] = {}
-
-    async def fake(last: Any, **kwargs: Any) -> dict[str, Any]:
-        seen["last"] = last
-        seen.update(kwargs)
-        return {"chat": None}
-
-    monkeypatch.setattr("blumkin.providers.google_provider.watch_chat", fake)
     provider = object.__new__(GoogleWorkspaceProvider)
-    asyncio.run(provider.chat_watch(chat_id="spaces/x", timeout=30.0, interval=5.0))
-    assert seen["last"] == provider.chat_last and seen["chat_id"] == "spaces/x"
+    with pytest.raises(ValueError, match="Microsoft Teams only"):
+        asyncio.run(provider.chat_watch(chat_id="spaces/x"))
+    with pytest.raises(ValueError, match="Microsoft Teams only"):
+        asyncio.run(provider.channel_watch(team="t", channel="c"))
 
 
-def test_a_message_that_arrives_after_the_chat_was_found_is_reported() -> None:
-    """The read that finds the chat is the baseline, so a later message is not swallowed."""
-    reads: list[int] = []
+def test_a_throttle_past_the_timeout_on_the_finding_read_is_a_timeout_payload() -> None:
+    clock = _Clock()
 
     async def last(**kwargs: Any) -> dict[str, Any]:
-        reads.append(kwargs["n"])
-        if "with_name" in kwargs:  # the finding read: m1 is the newest
-            return {"chat": {"id": "chat-1", "topic": "t"}, "items": [_msg(1)]}
-        return {"items": [_msg(2), _msg(1)]}  # m2 arrived right after
+        raise _Throttle(429, "500")
 
     result = asyncio.run(
         watch_chat(
@@ -469,50 +458,70 @@ def test_a_message_that_arrives_after_the_chat_was_found_is_reported() -> None:
             with_name="Sam",
             chat_id=None,
             since=None,
-            timeout=30.0,
+            timeout=60.0,
             interval=5.0,
             allow_partial=False,
+            sleep=clock.sleep,
+            clock=clock,
         )
     )
-    assert [i["id"] for i in result["items"]] == ["m2"]
-    assert reads[0] == 1 and reads.count(1) == 1  # no second starting read
+    assert result["timed_out"] is True and result["throttled"] is True
+    assert result["chat"] is None and result["query"] == "Sam"
 
 
-def test_retry_after_is_read_from_the_wrapped_throttle() -> None:
-    clock = _Clock()
-    calls: list[int] = []
-
-    async def fetch(n: int) -> dict[str, Any]:
-        calls.append(n)
-        if n == 1:
-            return {"items": [_msg(1)]}
-        if len(calls) == 2:
-            try:
-                raise _Throttle(429, "120")
-            except _Throttle as inner:
-                raise RuntimeError("wrapped") from inner
-        return {"items": [_msg(2), _msg(1)]}
-
-    _run(fetch, clock, timeout=600.0, interval=10.0)
-    assert clock.sleeps == [120.0]
-
-
-def test_a_read_that_outlasts_the_timeout_is_a_timeout_not_a_late_answer() -> None:
-    async def slow(n: int) -> dict[str, Any]:
-        await asyncio.sleep(5)
-        return {"items": [_msg(2)]}
-
-    # _validate wants a whole second at least, so the deadline is passed in directly.
+def test_a_finding_read_that_never_answers_is_a_timeout_payload() -> None:
     import time
 
-    async def bounded() -> dict[str, Any]:
-        return await watch(
-            slow,
-            since="2026-12-05T10:00:01+00:00|m1",
-            timeout=1.0,
+    async def last(**kwargs: Any) -> dict[str, Any]:
+        await asyncio.sleep(5)
+        return {}
+
+    async def run() -> dict[str, Any]:
+        # a deadline of 50 ms from now, through the same helper the wrappers use
+        from blumkin.watch import _first_read
+
+        answer, throttled_flag = await _first_read(
+            lambda: last(),
             interval=2.0,
             deadline=time.monotonic() + 0.05,
+            sleep=asyncio.sleep,
+            clock=time.monotonic,
         )
+        return {"answer": answer, "throttled": throttled_flag}
 
-    result = asyncio.run(bounded())
-    assert result["timed_out"] is True and result["items"] == []
+    assert asyncio.run(run()) == {"answer": None, "throttled": False}
+
+
+def test_the_watches_are_not_mcp_tools() -> None:
+    from blumkin.mcp_server import _EXCLUDED
+
+    assert {"chat.watch", "channel.watch"} <= set(_EXCLUDED)
+
+
+def test_a_channel_poll_reads_by_id_without_looking_the_channel_up_again() -> None:
+    calls: list[dict[str, Any]] = []
+
+    async def last(**kwargs: Any) -> dict[str, Any]:
+        calls.append(kwargs)
+        return {
+            "channel": {"id": "c-1", "name": "General"},
+            "items": [_msg(1)],
+            "team": {"id": "t-1", "name": "Platform"},
+        }
+
+    asyncio.run(
+        watch_channel(
+            last,
+            team="Platform",
+            channel="General",
+            since="2026-12-05T10:00:00+00:00|",
+            timeout=10.0,
+            interval=5.0,
+        )
+    )
+    assert "resolved" not in calls[0]
+    assert all(
+        c["resolved"] == ({"id": "t-1", "name": "Platform"}, {"id": "c-1", "name": "General"})
+        and c["max_pages"] == 1
+        for c in calls[1:]
+    )

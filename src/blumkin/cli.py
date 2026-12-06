@@ -9500,7 +9500,7 @@ def chat_watch_cmd(
         as_json_flag=as_json_flag,
         is_failure=lambda payload: payload.get("chat") is None or bool(payload.get("timed_out")),
         fail_exit=lambda payload: (
-            EXIT_NOT_FOUND if payload.get("chat") is None else EXIT_WATCH_TIMEOUT
+            EXIT_WATCH_TIMEOUT if payload.get("timed_out") else EXIT_NOT_FOUND
         ),
     )
 

@@ -472,8 +472,11 @@ class MicrosoftWorkspaceProvider:
         timeout: float = 300.0,
         interval: float = 10.0,
     ) -> dict[str, Any]:
+        async def last(**kwargs: Any) -> dict[str, Any]:
+            return await channel_last(config=self._config, **kwargs)
+
         return await watch_channel(
-            self.channel_last,
+            last,
             team=team,
             channel=channel,
             since=since,

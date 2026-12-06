@@ -239,27 +239,28 @@ async def _first_read(
     deadline: float,
     sleep: Callable[[float], Awaitable[None]],
     clock: Callable[[], float],
-) -> Mapping[str, Any]:
+) -> tuple[Mapping[str, Any] | None, bool]:
     """The read that finds the chat or channel, waiting out Graph throttling like a poll does.
 
-    A throttle that lasts past the deadline, or a read still unanswered at it, is raised as a
-    timeout, since there is nothing to watch yet.
+    Returns ``(answer, throttled)``. The answer is None when the timeout passed first, whether
+    the read was still unanswered at the deadline or Graph was throttling past it: that is a
+    timeout like any other, so the caller reports it as one.
     """
     failures = 0
+    was_throttled = False
     while True:
         try:
-            return await _bounded(call(), deadline=deadline, clock=clock)
+            return await _bounded(call(), deadline=deadline, clock=clock), False
         except _DeadlineError:
-            raise TimeoutError(
-                "the timeout passed before the chat or channel could be read"
-            ) from None
+            return None, was_throttled
         except Exception as err:
             if not throttled(err):
                 raise
+            was_throttled = True
             failures += 1
             wait = _backoff(err, failures, interval)
             if clock() + wait >= deadline:
-                raise
+                return None, True
             await sleep(wait)
 
 
@@ -276,22 +277,32 @@ async def watch_channel(
 ) -> dict[str, Any]:
     """Watch the top-level posts of a channel (``last`` is the provider's ``channel_last``).
 
-    The team and channel are resolved once, then read by id on every poll. A new reply in an
-    old thread is not a new post, so it is not reported.
+    The team and channel are resolved once, then read by id (one page, no lookup) on every poll.
+    A new reply in an old thread is not a new post, so it is not reported.
     """
     _validate(timeout, interval, since)
     deadline = clock() + timeout
-    first = await _first_read(
+    first, was_throttled = await _first_read(
         lambda: last(team=team, channel=channel, n=1),
         interval=interval,
         deadline=deadline,
         sleep=sleep,
         clock=clock,
     )
+    if first is None:
+        return {**_timed_out(None, since, was_throttled), "channel": None, "team": None}
     team_id, channel_id = str(first["team"]["id"]), str(first["channel"]["id"])
 
     async def fetch(n: int) -> Mapping[str, Any]:
-        return await last(team=team_id, channel=channel_id, n=n)
+        # By id, with the lookup done and one page scanned: new posts are at the top of the
+        # list (Graph orders by activity), and a poll every few seconds must stay cheap.
+        return await last(
+            team=team_id,
+            channel=channel_id,
+            n=n,
+            resolved=(first["team"], first["channel"]),
+            max_pages=1,
+        )
 
     result = await watch(
         fetch,
@@ -325,13 +336,19 @@ async def watch_chat(
     """
     _validate(timeout, interval, since)
     deadline = clock() + timeout
-    first = await _first_read(
+    first, was_throttled = await _first_read(
         lambda: last(with_name=with_name, chat_id=chat_id, n=1, allow_partial=allow_partial),
         interval=interval,
         deadline=deadline,
         sleep=sleep,
         clock=clock,
     )
+    if first is None:
+        return {
+            **_timed_out(None, since, was_throttled),
+            "chat": None,
+            "query": with_name or chat_id,
+        }
     chat = first.get("chat")
     if chat is None:
         return {
@@ -383,6 +400,9 @@ def _human(payload: Mapping[str, Any], where: str) -> list[str]:
 
 
 def format_channel_watch_human(payload: Mapping[str, Any]) -> list[str]:
+    if payload.get("team") is None and payload.get("timed_out"):
+        why = " (Graph was throttling)" if payload.get("throttled") else ""
+        return [f"Timed out before the channel could be read{why}."]
     team = sanitize_terminal(str((payload.get("team") or {}).get("name") or ""))
     channel = sanitize_terminal(str((payload.get("channel") or {}).get("name") or ""))
     return _human(payload, f"{team} / {channel}")
@@ -390,6 +410,9 @@ def format_channel_watch_human(payload: Mapping[str, Any]) -> list[str]:
 
 def format_chat_watch_human(payload: Mapping[str, Any]) -> list[str]:
     chat = payload.get("chat")
+    if chat is None and payload.get("timed_out"):
+        why = " (Graph was throttling)" if payload.get("throttled") else ""
+        return [f"Timed out before the chat {payload.get('query')!r} could be read{why}."]
     if chat is None:
         return [f"No chat matched {payload.get('query')!r}"]
     topic = sanitize_terminal(str(chat.get("topic") or "(no topic)"))
