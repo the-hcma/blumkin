@@ -6,6 +6,7 @@ import asyncio
 import base64
 import html as html_lib
 import re
+import time
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
@@ -54,6 +55,7 @@ from blumkin.chat_match import partial_message, skip_reasons, skipped_summary
 from blumkin.compose_state import (
     claim_draft,
     composed_content,
+    lease_seconds,
     record_composed,
     release_claim,
 )
@@ -537,13 +539,37 @@ async def chat_edit(
     cid = str(draft["chat_id"])
     mid = str(draft["message_id"])
     client_body = _chat_item_body(draft, config=cfg)
-    client = create_graph_client(cfg)
+    client = create_graph_client(cfg)  # before the claim, so a sign-in failure claims nothing
+    lease = lease_seconds(cfg, _CLAIM_SECONDS)
+    if not claim_draft(cfg, draft_id, ttl_seconds=lease):
+        raise ValueError(
+            f"draft {draft_id!r} is already being applied; check `chat last` or wait "
+            f"{lease} seconds"
+        )
     patch = ChatMessage(body=client_body)
-    updated = await client.me.chats.by_chat_id(cid).messages.by_chat_message_id(mid).patch(patch)
+    budget = lease - _CLAIM_MARGIN_SECONDS
+    message = client.me.chats.by_chat_id(cid).messages.by_chat_message_id(mid)
+    try:
+        # Bounded inside the claim, so it cannot lapse while this edit is still in flight; a
+        # timeout keeps the claim (the PATCH may have applied).
+        updated = await asyncio.wait_for(
+            message.patch(patch, request_configuration=single_attempt()), timeout=budget
+        )
+    except BaseException as err:
+        # Only a refusal or a failure before the request left frees the draft; a PATCH that may
+        # have applied keeps the claim, so a retry cannot overwrite a later edit.
+        if _provably_unsent(err, local_refusal=False):
+            release_claim(cfg, draft_id)
+        raise
+    # The edit has happened; the claim stays so the draft cannot be applied again over a later
+    # edit. Reading the result back is only for the report.
     if updated is None:
-        updated = await client.me.chats.by_chat_id(cid).messages.by_chat_message_id(mid).get()
+        try:
+            updated = await message.get()
+        except Exception:
+            updated = None
     if updated is None:
-        raise RuntimeError("chat message patch returned empty response")
+        return {"chat_id": cid, "edited": mid, "message": None}
     return {"chat_id": cid, "message": _message_to_dict(updated)}
 
 
@@ -847,18 +873,21 @@ async def chat_send(
     client = create_graph_client(cfg)
     new_chat = draft.get("new_chat")
     new_group = draft.get("new_group")
-    # A draft with files is claimed before anything is uploaded, so two sends of it cannot both
-    # upload; the claim is released when nothing was posted (a retry reuses the uploads).
-    claimed = False
+    # Every send claims its draft first, so two sends of it cannot both emit (issue #877). With
+    # files the claim also covers the uploads, so two cannot both upload. It is released when
+    # nothing was posted (a retry reuses the uploads, or posts into the group already created)
+    # and kept after an outcome nobody saw, until it lapses.
+    hold = lease_seconds(cfg, _CLAIM_SECONDS)
+    started = time.monotonic()
     if files:
-        # Long enough to outlast the uploads (assumed at least 200 KB a second) and the create.
-        hold = _CLAIM_SECONDS + min(6 * 3600, sum(int(f["size"]) for f in files) // 200_000)
-        if not claim_draft(cfg, draft_id, ttl_seconds=hold):
-            raise ValueError(
-                f"draft {draft_id!r} is already being sent, or an earlier send has an unknown "
-                f"result; check `chat find` before trying again, or wait {hold} seconds"
-            )
-        claimed = True
+        # Long enough to outlast the uploads (assumed at least 50 KB a second) and the create.
+        hold += min(6 * 3600, sum(int(f["size"]) for f in files) // 50_000)
+    if not claim_draft(cfg, draft_id, ttl_seconds=hold):
+        raise ValueError(
+            f"draft {draft_id!r} is already being sent, or an earlier send has an unknown "
+            f"result; check `chat last` before trying again, or wait {hold} seconds"
+        )
+    claimed = True
     try:
         if (
             files
@@ -918,16 +947,25 @@ async def chat_send(
 
     try:
         if uploaded:
-            await share_with_members(client, target_id, uploaded, config=cfg)
+            await asyncio.wait_for(
+                share_with_members(client, target_id, uploaded, config=cfg),
+                timeout=_remaining(started, hold),
+            )
             message.body, message.attachments = message_with_files(item_body, uploaded)
+        # Checked before the post, where nothing is yet sent: a spent lease stops here.
+        post_budget = _remaining(started, hold)
     except BaseException as err:
         settle(err, may_have_posted=False)  # nothing has been posted yet
         raise
     try:
         # One attempt: the client's automatic retry would re-send a message that may have gone
         # out, and then a final 4xx would look like "nothing was posted".
-        created = await client.me.chats.by_chat_id(target_id).messages.post(
-            message, request_configuration=single_attempt()
+        # Bounded inside the claim, so it cannot lapse while the post is in flight.
+        created = await asyncio.wait_for(
+            client.me.chats.by_chat_id(target_id).messages.post(
+                message, request_configuration=single_attempt()
+            ),
+            timeout=post_budget,
         )
     except BaseException as err:
         settle(err, may_have_posted=True)
@@ -1053,10 +1091,15 @@ def format_edit_draft_human(payload: dict[str, Any]) -> list[str]:
 def format_edit_human(payload: dict[str, Any]) -> list[str]:
     msg = payload.get("message") or {}
     text = sanitize_terminal(str(msg.get("body_text") or ""))
-    return [
-        f"Chat message updated: {msg.get('id')!r} (chat={payload.get('chat_id')!r})",
-        f"  text: {text}",
+    lines = [
+        f"Chat message updated: {(msg.get('id') or payload.get('edited'))!r} "
+        f"(chat={payload.get('chat_id')!r})"
     ]
+    if msg:
+        lines.append(f"  text: {text}")
+    else:
+        lines.append("  (the new text could not be read back)")
+    return lines
 
 
 def format_find_human(payload: dict[str, Any]) -> list[str]:
@@ -1557,6 +1600,23 @@ def _member_bind(user: str, role: str = "owner") -> ConversationMember:
 #: How long one group-chat create may take, well inside the claim so it cannot lapse mid-send.
 _CREATE_BUDGET_SECONDS = 120
 _CLAIM_SECONDS = 600
+#: Kept between a request's deadline and the end of its claim.
+_CLAIM_MARGIN_SECONDS = 60
+
+
+def _remaining(started: float, lease: int) -> float:
+    """What is left of a claim's lease, less the margin.
+
+    Raises before a request starts once the lease is spent (preparation took too long): nothing
+    was sent, so the caller releases the claim and a retry reuses the work already done.
+    """
+    left = lease - _CLAIM_MARGIN_SECONDS - (time.monotonic() - started)
+    if left < 1:
+        raise ValueError(
+            "the claim on this draft ran out while preparing the send; nothing was sent, so "
+            "try again"
+        )
+    return left
 
 
 async def _claimed_group_chat(

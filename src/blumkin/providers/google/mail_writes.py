@@ -32,6 +32,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from googleapiclient.errors import HttpError
 
+from blumkin.compose_state import DraftClaimedError, claim_for_emit, lease_seconds, release_claim
 from blumkin.config import BlumkinConfig, load_config
 from blumkin.message_policy import validate_outbound_text
 from blumkin.providers.google.mail import (
@@ -630,6 +631,23 @@ async def mail_reply(
     }
 
 
+# Holds a send's claim past the one attempt, so it cannot lapse in flight; a send that died stops
+# blocking a retry once it passes.
+_SEND_CLAIM_SECONDS = 900
+
+
+def google_send_refused(err: BaseException) -> bool:
+    """True when Gmail refused the send with a 4xx, so nothing went out.
+
+    A transport error proves nothing: the HTTP client may reconnect after the request was sent,
+    and the server may have processed it before the connection dropped.
+    """
+    if isinstance(err, HttpError):
+        status = getattr(getattr(err, "resp", None), "status", None)
+        return status is not None and 400 <= int(status) < 500
+    return False
+
+
 async def mail_send_draft(
     *,
     draft_id: str,
@@ -641,12 +659,32 @@ async def mail_send_draft(
     cfg = config or load_config()
     service = _gmail_service(cfg)
     draft, _ = _resolve_draft(service, mid)
-    # Let an HttpError propagate: the CLI maps 404 -> not_found, 403 -> missing_scope.
-    sent = execute(
-        service.users().drafts().send(userId="me", body={"id": draft}),
-        # send is non-idempotent — a retry could deliver the mail twice.
-        num_retries=0,
-    )
+    # A second send of one draft is refused while the first is in flight, or after an outcome
+    # nobody saw (issue #877). A draft with no record here cannot be claimed.
+    # The record may sit under the id the caller passed or the draft id it resolves to.
+    lease = lease_seconds(cfg, _SEND_CLAIM_SECONDS)
+    keys = list(dict.fromkeys([draft, mid]))
+    claimed: list[str] = []
+    try:
+        for key in keys:
+            if claim_for_emit(cfg, key, ttl_seconds=lease):
+                claimed.append(key)
+    except DraftClaimedError:
+        for key in claimed:
+            release_claim(cfg, key)
+        raise
+    try:
+        # Let an HttpError propagate: the CLI maps 404 -> not_found, 403 -> missing_scope.
+        sent = execute(
+            service.users().drafts().send(userId="me", body={"id": draft}),
+            # send is non-idempotent — a retry could deliver the mail twice.
+            num_retries=0,
+        )
+    except BaseException as err:
+        if google_send_refused(err):
+            for key in claimed:
+                release_claim(cfg, key)
+        raise
     # `sent` is the draft id (what the caller passed); the delivered message has its own id and
     # thread, which is what to look up in the mailbox afterwards.
     message = sent if isinstance(sent, dict) else {}

@@ -81,6 +81,17 @@ def failed_before_send(err: BaseException) -> bool:
     return isinstance(err, ClientAuthenticationError | httpx.ConnectError | httpx.ConnectTimeout)
 
 
+def provably_unsent(err: BaseException) -> bool:
+    """True when ``err`` shows a send never took effect: a Graph 4xx, or a failure before it left.
+
+    A timeout, a 5xx or any other failure may have gone through, so it proves nothing. Used for
+    a request made as a single attempt (see ``single_attempt``).
+    """
+    status = getattr(err, "response_status_code", None)
+    refused = status is not None and 400 <= int(status) < 500
+    return refused or failed_before_send(err)
+
+
 def single_attempt() -> RequestConfiguration:
     """Request options that turn off the Graph client's automatic retry for one POST.
 
