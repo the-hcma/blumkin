@@ -15,6 +15,8 @@ from blumkin.cli import main
 from blumkin.exit_codes import EXIT_NOT_FOUND, EXIT_SUCCESS, EXIT_USAGE, EXIT_WATCH_TIMEOUT
 from blumkin.watch import (
     WINDOW,
+    format_channel_watch_human,
+    format_chat_watch_human,
     parse_cursor,
     retry_after_seconds,
     throttled,
@@ -569,3 +571,55 @@ def test_a_channel_page_with_old_posts_on_it_is_not_flagged() -> None:
         )
     )
     assert result["truncated"] is False and [i["id"] for i in result["items"]] == ["m2"]
+
+
+_CHAT = {"id": "chat-1", "topic": "Launch"}
+_CHANNEL = {
+    "channel": {"id": "c", "name": "General"},
+    "team": {"id": "t", "name": "Platform"},
+}
+
+
+def test_the_human_output_lists_new_messages_and_the_cursor() -> None:
+    lines = format_chat_watch_human({"chat": _CHAT, "items": [_msg(1, "hello")], "cursor": "c|1"})
+    assert lines[0] == "New in 'Launch' (chat-1):"
+    assert any("Sam: hello" in line for line in lines)
+    assert lines[-1] == "  cursor: c|1"
+
+
+def test_the_human_output_says_nothing_new_and_when_graph_was_throttling() -> None:
+    plain = format_chat_watch_human({"chat": _CHAT, "items": [], "cursor": "c|1"})
+    assert plain[0] == "Nothing new in 'Launch' (chat-1) before the timeout."
+    slow = format_chat_watch_human({"chat": _CHAT, "items": [], "throttled": True, "cursor": "x"})
+    assert "Graph was throttling" in slow[0]
+
+
+def test_the_human_output_flags_a_truncated_result() -> None:
+    lines = format_channel_watch_human(
+        {**_CHANNEL, "items": [_msg(1)], "truncated": True, "cursor": "c|1"}
+    )
+    assert lines[0] == "New in Platform / General:"
+    assert any(f"more than {WINDOW} new" in line for line in lines)
+
+
+def test_the_human_output_says_when_the_target_could_not_be_read_in_time() -> None:
+    chat = format_chat_watch_human(
+        {"chat": None, "items": [], "timed_out": True, "throttled": True, "query": "Sam"}
+    )
+    assert chat == ["Timed out before the chat 'Sam' could be read (Graph was throttling)."]
+    channel = format_channel_watch_human(
+        {"channel": None, "team": None, "items": [], "timed_out": True}
+    )
+    assert channel == ["Timed out before the channel could be read."]
+
+
+def test_the_human_output_says_when_no_chat_matched() -> None:
+    assert format_chat_watch_human({"chat": None, "items": [], "query": "nobody"}) == [
+        "No chat matched 'nobody'"
+    ]
+
+
+def test_the_human_output_strips_terminal_control_characters() -> None:
+    hostile = {**_msg(1, "hi\x1b[31mred"), "from_name": "Sam\x07"}
+    lines = format_chat_watch_human({"chat": _CHAT, "items": [hostile], "cursor": "c|1"})
+    assert not any("\x1b" in line or "\x07" in line for line in lines)
