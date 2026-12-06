@@ -75,6 +75,7 @@ from blumkin.message_policy import (
     chat_html_has_visible_text,
     fence_indented_code,
     sanitize_chat_html,
+    validate_no_html_in_text,
     validate_outbound_text,
     validate_structured_chat_has_formatting,
 )
@@ -312,6 +313,7 @@ def _compose_chat_body(
     authored = text.strip()
     if not authored:
         raise ValueError("--text must be non-empty")
+    validate_no_html_in_text(authored, config=config, body_type=kind)
     validate_structured_chat_has_formatting(authored, config=config, body_type=kind)
     content = authored
     if kind == "markdown":
@@ -991,6 +993,12 @@ def mention_lines(notifies: Any, warnings: Any) -> list[str]:
     return lines
 
 
+def body_type_line(kind: Any) -> str:
+    """The draft line that says how the text will be sent, so it is seen before `--yes`."""
+    kind = str(kind or "text")
+    return f"  body type: {kind} ({'sent as plain text' if kind == 'text' else 'sent as HTML'})"
+
+
 def format_draft_human(payload: dict[str, Any]) -> list[str]:
     draft = payload.get("draft") or {}
     text = sanitize_terminal(str(draft.get("text") or ""))
@@ -998,8 +1006,7 @@ def format_draft_human(payload: dict[str, Any]) -> list[str]:
         f"Chat draft composed: {draft.get('id')!r} (chat={draft.get('chat_id')!r})",
         f"  text: {text}",
     ]
-    if draft.get("body_type", "text") != "text":
-        lines.insert(1, f"  body type: {draft.get('body_type')} (sent as HTML)")
+    lines.insert(1, body_type_line(draft.get("body_type")))
     lines.extend(mention_lines(payload.get("notifies"), payload.get("warnings")))
     new_chat = draft.get("new_chat")
     if draft.get("creates_chat") and isinstance(new_chat, dict):
@@ -1031,8 +1038,7 @@ def format_edit_draft_human(payload: dict[str, Any]) -> list[str]:
         f"(chat={draft.get('chat_id')!r}, message={draft.get('message_id')!r})",
         f"  text: {text}",
     ]
-    if draft.get("body_type", "text") != "text":
-        lines.insert(1, f"  body type: {draft.get('body_type')} (sent as HTML)")
+    lines.insert(1, body_type_line(draft.get("body_type")))
     return lines
 
 

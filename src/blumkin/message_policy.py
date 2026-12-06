@@ -405,6 +405,16 @@ _CHAT_SAFE_HREF_RE = re.compile(r"^(https?://|mailto:)", re.IGNORECASE)
 _CHAT_LIST_MARKER_RE = re.compile(r"^\s*(?:[-*\u2022]|\d+[.)])\s+\S")
 _CHAT_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+\S")
 _CHAT_INDENTED_RE = re.compile(r"^(?: {4}|\t)\s*\S")
+# A real tag name from the set Teams shows (and a few common ones), so `a < b` and an
+# email-style `<name@example.com>` are never matched: the name must be followed by whitespace,
+# `/` or `>`, and `<a` needs an `href`.
+_HTML_TAG_RE = re.compile(
+    r"</?(?:p|br|b|strong|i|em|u|s|ul|ol|li|pre|code|div|span|blockquote|h[1-6]|table|tr|td|img)"
+    r"(?:\s[^<>]*)?/?>"
+    r"|<a\s[^<>]*\bhref\b[^<>]*>"
+    r"|</a\s*>",
+    re.IGNORECASE,
+)
 
 
 class _ChatHtmlSanitizer(HTMLParser):
@@ -595,4 +605,22 @@ def validate_structured_chat_has_formatting(
             "shows cramped in a plain-text message; pass --body-type markdown (or html), or "
             "set require_formatting_for_structured_chat = false for the profile "
             "(see docs/outbound-message-policy.md)"
+        )
+
+
+def validate_no_html_in_text(text: str, *, config: BlumkinConfig, body_type: str) -> None:
+    """Refuse a plain-text chat body that holds HTML tags.
+
+    A ``text`` body is sent as typed, so Teams shows the tags themselves to every reader (issue
+    #875). ``a < b`` and ``<name@example.com>`` are not tags and pass.
+    """
+    if body_type != "text" or not config.message_policy.forbid_html_in_text:
+        return
+    found = _HTML_TAG_RE.search(text)
+    if found:
+        raise ValueError(
+            f"the text contains the HTML tag {found.group(0)[:40]!r}, which Teams would show as "
+            "typed in a plain-text message; pass --body-type html to send it as formatting "
+            "(or --body-type markdown), remove the tags, or set forbid_html_in_text = false for "
+            "the profile (see docs/outbound-message-policy.md)"
         )

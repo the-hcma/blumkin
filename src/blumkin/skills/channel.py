@@ -52,6 +52,7 @@ from blumkin.skills.chat import (
     _reacted_text,
     _require_expected_text,
     _save_attachments,
+    body_type_line,
     format_react_human,
     mention_lines,
 )
@@ -1144,8 +1145,7 @@ def format_channel_draft_human(payload: dict[str, Any]) -> list[str]:
     ]
     if draft.get("reply_to"):
         lines.insert(2, f"  in the thread of message {draft.get('reply_to')}")
-    if draft.get("body_type", "text") != "text":
-        lines.append(f"  body type: {draft.get('body_type')} (sent as HTML)")
+    lines.append(body_type_line(draft.get("body_type")))
     lines.extend(mention_lines(payload.get("notifies"), payload.get("warnings")))
     return lines
 
@@ -1268,6 +1268,7 @@ def format_channel_edit_draft_human(payload: dict[str, Any]) -> list[str]:
         f"Channel edit draft composed: {draft.get('id')!r} (nothing changed yet)",
         f"  current: {sanitize_terminal(str(current.get('body_text') or ''))}",
         f"  new: {sanitize_terminal(str(draft.get('text') or ''))}",
+        body_type_line(draft.get("body_type")),
         "  everyone who can read the channel will see the edited post",
     ]
 
