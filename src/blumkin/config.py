@@ -84,6 +84,11 @@ class BlumkinConfig:
     # ChannelMessage.ReadWrite for those calls (ChannelMessage.Edit is refused), which needs
     # tenant admin consent, so it is a separate toggle from posting. It implies the read toggle.
     channel_edit_scopes: bool = False
+    # Opt-in Microsoft add-on for listing and creating folders in a team's or channel's Files
+    # (issue #874): Graph needs Files.ReadWrite.All for the channel's SharePoint library, which
+    # may need tenant admin consent (depending on tenant policy). It implies the read toggle (the
+    # team and channel are resolved through the channel read scopes).
+    channel_files_scopes: bool = False
     # Opt-in Microsoft add-on (User.ReadBasic.All, which a user can consent to alone): lets chat
     # drafts look up a guest's directory object id, so blumkin can start chats with guest
     # accounts (issue #862). Members are still bound by UPN.
@@ -527,10 +532,12 @@ def load_config(*, profile: str | None = None) -> BlumkinConfig:
         address=string_values.get("address", "").strip(),
         browser=_browser_config(file_data),
         channel_edit_scopes=_channel_edit_scopes_enabled(table),
+        channel_files_scopes=_channel_files_scopes_enabled(table),
         channel_scopes=(
             _channel_scopes_enabled(table)
             or _channel_write_scopes_enabled(table)
             or _channel_edit_scopes_enabled(table)
+            or _channel_files_scopes_enabled(table)
         ),
         channel_write_scopes=_channel_write_scopes_enabled(table),
         client_id=client_id,
@@ -1203,6 +1210,10 @@ def _channel_scopes_enabled(file_data: dict[str, Any]) -> bool:
 
 def _channel_edit_scopes_enabled(file_data: dict[str, Any]) -> bool:
     return _strict_bool_key(file_data, "channel_edit_scopes")
+
+
+def _channel_files_scopes_enabled(file_data: dict[str, Any]) -> bool:
+    return _strict_bool_key(file_data, "channel_files_scopes")
 
 
 def _channel_write_scopes_enabled(file_data: dict[str, Any]) -> bool:

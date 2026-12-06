@@ -523,6 +523,8 @@ _CONSENT = {
     "channel.draft": (True, False),
     "channel.edit": (True, True),
     "channel.edit-draft": (True, False),
+    "channel.files.list": (False, False),
+    "channel.files.mkdir": (True, False),
     "channel.last": (False, False),
     "channel.list": (False, False),
     "channel.react": (True, True),

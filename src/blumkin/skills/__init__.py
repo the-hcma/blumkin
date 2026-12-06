@@ -57,6 +57,11 @@ CHANNEL_EDIT_SKILLS: frozenset[str] = frozenset(
     {"channel.delete", "channel.edit", "channel.edit-draft"}
 )
 
+# Skills that need the Microsoft `channel_files_scopes` opt-in (issue #874): listing and
+# creating folders in a channel's Files, which Graph guards with Files.ReadWrite.All (tenant
+# admin consent), so it is separate from the chat-file read and OneDrive toggles.
+CHANNEL_FILES_SKILLS: frozenset[str] = frozenset({"channel.files.list", "channel.files.mkdir"})
+
 # Skills gated on `wo1162425_scopes` (Microsoft add-on grant). `mail.auto-reply` is
 # gated only when it is actually changing a setting - handled in the dispatch layer.
 WO1162425_SKILLS: frozenset[str] = frozenset(
@@ -85,6 +90,8 @@ PERSONAL_ACCOUNT_UNSUPPORTED_SKILLS: frozenset[str] = frozenset(
         "channel.draft",
         "channel.edit",
         "channel.edit-draft",
+        "channel.files.list",
+        "channel.files.mkdir",
         "channel.last",
         "channel.list",
         "channel.react",
@@ -972,6 +979,71 @@ SKILLS: list[SkillSpec] = [
                 "note": "name or id of a team you belong to; refuses if several match",
             },
             {"name": "--text", "required": True, "type": "string"},
+        ],
+    ),
+    SkillSpec(
+        id="channel.files.list",
+        cli=["blumkin", "channel", "files", "list"],
+        summary=(
+            "List the files and folders in a channel's Files, optionally under --path "
+            "(requires channel_files_scopes; Microsoft only)"
+        ),
+        mutates=False,
+        notifies_others=False,
+        scopes=["Files.ReadWrite.All"],
+        args=[
+            {"name": "--channel", "required": True, "type": "string", "note": "name or id"},
+            {
+                "name": "--drive-id",
+                "required": False,
+                "type": "string",
+                "note": "a known drive id; refused unless it is the channel's own drive",
+            },
+            {
+                "name": "--path",
+                "required": False,
+                "type": "string",
+                "note": "folder under the channel's root; default the root",
+            },
+            {
+                "name": "--team",
+                "required": True,
+                "type": "string",
+                "note": "name or id of a team you belong to; refuses if several match",
+            },
+        ],
+    ),
+    SkillSpec(
+        id="channel.files.mkdir",
+        cli=["blumkin", "channel", "files", "mkdir"],
+        summary=(
+            "Create one folder in a channel's Files (parent must exist; an existing name is "
+            "refused) and report who can see it (requires channel_files_scopes; Microsoft only)"
+        ),
+        mutates=True,
+        notifies_others=False,
+        scopes=["Files.ReadWrite.All"],
+        args=[
+            {"name": "--channel", "required": True, "type": "string", "note": "name or id"},
+            {
+                "name": "--drive-id",
+                "required": False,
+                "type": "string",
+                "note": "a known drive id; refused unless it is the channel's own drive",
+            },
+            {
+                "name": "--path",
+                "required": True,
+                "type": "string",
+                "note": "folder to create; its parent must already exist",
+            },
+            {
+                "name": "--team",
+                "required": True,
+                "type": "string",
+                "note": "name or id of a team you belong to; refuses if several match",
+            },
+            {"name": "--yes", "required": True, "type": "flag"},
         ],
     ),
     SkillSpec(
