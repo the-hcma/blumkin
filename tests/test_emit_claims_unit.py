@@ -349,3 +349,51 @@ def test_google_chat_edit_refuses_a_second_call_and_a_timeout_keeps_the_claim(
     with pytest.raises(Exception, match="claimed|already"):
         asyncio.run(google_chat.chat_edit(draft_id="g-edit-1", config=cfg))
     assert len(calls) == 1
+
+
+def test_google_chat_a_draft_already_retired_is_refused_not_posted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from blumkin.compose_state import record_composed
+    from blumkin.providers.google import chat as google_chat
+
+    cfg = _cfg(tmp_path)
+    record_composed(cfg, "g-2", content={"chat_id": "spaces/A", "kind": "send", "text": "hi"})
+    calls: list[int] = []
+    monkeypatch.setattr(google_chat, "_chat_service", lambda _cfg: MagicMock())
+    monkeypatch.setattr(google_chat, "execute", lambda *_a, **_k: calls.append(1) or {})
+    monkeypatch.setattr(
+        google_chat, "_require_chat_draft", lambda *_a, **_k: {"chat_id": "spaces/A", "text": "hi"}
+    )
+    from blumkin.compose_state import clear_composed
+
+    clear_composed(cfg, "g-2")  # another call succeeded and retired the draft after this read it
+    with pytest.raises(ValueError, match="already sent or applied"):
+        asyncio.run(google_chat.chat_send(draft_id="g-2", config=cfg))
+    assert calls == []
+
+
+def test_the_lease_outlasts_the_configured_request_timeout() -> None:
+    from blumkin.compose_state import lease_seconds
+
+    cfg = cast(BlumkinConfig, SimpleNamespace(graph_timeout_seconds=1800))
+    assert lease_seconds(cfg, 600) >= 600 + 1800
+    assert lease_seconds(cast(BlumkinConfig, SimpleNamespace()), 600) == 600
+
+
+def test_a_chat_edit_is_bounded_inside_its_claim_and_a_timeout_keeps_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    cfg = _cfg(tmp_path)
+    draft_id = _edit_draft(cfg)
+    client = _client(monkeypatch)
+    monkeypatch.setattr("blumkin.skills.chat._CLAIM_MARGIN_SECONDS", 599)  # a one second budget
+
+    async def hang(*_a: Any, **_k: Any) -> None:
+        await asyncio.sleep(30)
+
+    _patch(client).side_effect = hang
+    with pytest.raises(TimeoutError):
+        asyncio.run(chat_edit(draft_id=draft_id, config=cfg))
+    with pytest.raises(ValueError, match="already being applied"):
+        asyncio.run(chat_edit(draft_id=draft_id, config=cfg))

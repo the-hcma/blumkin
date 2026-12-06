@@ -77,6 +77,16 @@ class DraftClaimedError(ValueError):
     """Another send holds the draft, or an earlier send of it has an outcome nobody saw."""
 
 
+def lease_seconds(config: BlumkinConfig, base: int) -> int:
+    """A claim lease that outlasts the configured request timeout (connect plus read).
+
+    A claim that lapses while its request is still in flight lets a second process emit the same
+    draft, so the lease is never shorter than what one request can take.
+    """
+    timeout = float(getattr(config, "graph_timeout_seconds", 0) or 0)
+    return base + int(2 * timeout)
+
+
 def claim_for_emit(
     config: BlumkinConfig, artifact_id: str, *, ttl_seconds: int = _CLAIM_TTL_SECONDS
 ) -> bool:

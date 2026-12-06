@@ -29,7 +29,7 @@ from blumkin.attachments import (
     write_new_private_file,
 )
 from blumkin.chat_match import partial_message, skip_reasons
-from blumkin.compose_state import claim_for_emit, record_composed, release_claim
+from blumkin.compose_state import claim_for_emit, lease_seconds, record_composed, release_claim
 from blumkin.config import BlumkinConfig, load_config
 from blumkin.message_policy import validate_outbound_text
 from blumkin.providers.google.mail_writes import google_send_refused
@@ -406,7 +406,7 @@ async def chat_edit(
     validate_outbound_text(body_text, config=cfg, field_name="chat text")
     service = _chat_service(cfg)
     _require_message_in_chat(service, cid, mid)
-    claimed = claim_for_emit(cfg, draft_id, ttl_seconds=_CLAIM_SECONDS)
+    claimed = _claim_local_draft(cfg, draft_id)
     try:
         updated = execute(
             service.spaces()
@@ -462,7 +462,7 @@ async def chat_send(
     service = _chat_service(cfg)
     # A second send of one draft is refused while the first is in flight, or after an outcome
     # nobody saw (issue #877).
-    claimed = claim_for_emit(cfg, draft_id, ttl_seconds=_CLAIM_SECONDS)
+    claimed = _claim_local_draft(cfg, draft_id)
     try:
         created = execute(
             service.spaces().messages().create(parent=target_id, body={"text": body_text}),
@@ -478,6 +478,16 @@ async def chat_send(
         "chat_id": target_id,
         "message": _message_to_dict(created),
     }
+
+
+def _claim_local_draft(cfg: BlumkinConfig, draft_id: str) -> bool:
+    """Claim a chat draft; one that is gone was already sent or edited by another call."""
+    if not claim_for_emit(cfg, draft_id, ttl_seconds=lease_seconds(cfg, _CLAIM_SECONDS)):
+        raise ValueError(
+            f"draft {draft_id!r} was already sent or applied; check `chat last` before drafting "
+            "again"
+        )
+    return True
 
 
 #: How long a send or edit holds its draft; a send that died stops blocking a retry after this.

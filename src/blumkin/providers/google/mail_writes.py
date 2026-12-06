@@ -34,7 +34,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import httplib2
 from googleapiclient.errors import HttpError
 
-from blumkin.compose_state import DraftClaimedError, claim_for_emit, release_claim
+from blumkin.compose_state import DraftClaimedError, claim_for_emit, lease_seconds, release_claim
 from blumkin.config import BlumkinConfig, load_config
 from blumkin.message_policy import validate_outbound_text
 from blumkin.providers.google.mail import (
@@ -661,11 +661,12 @@ async def mail_send_draft(
     # A second send of one draft is refused while the first is in flight, or after an outcome
     # nobody saw (issue #877). A draft with no record here cannot be claimed.
     # The record may sit under the id the caller passed or the draft id it resolves to.
+    lease = lease_seconds(cfg, _SEND_CLAIM_SECONDS)
     keys = list(dict.fromkeys([draft, mid]))
     claimed: list[str] = []
     try:
         for key in keys:
-            if claim_for_emit(cfg, key, ttl_seconds=_SEND_CLAIM_SECONDS):
+            if claim_for_emit(cfg, key, ttl_seconds=lease):
                 claimed.append(key)
     except DraftClaimedError:
         for key in claimed:

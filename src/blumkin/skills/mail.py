@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import html as html_lib
 import re
+import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -75,7 +77,7 @@ from blumkin.attachments import (
     unique_filename,
     write_new_private_file,
 )
-from blumkin.compose_state import claim_for_emit, release_claim
+from blumkin.compose_state import claim_for_emit, lease_seconds, release_claim
 from blumkin.config import BlumkinConfig, MailSignatureConfig, load_config
 from blumkin.graph import (
     create_graph_client,
@@ -1647,9 +1649,15 @@ async def mail_send_draft(
     client = create_graph_client(cfg)  # before the claim, so a sign-in failure claims nothing
     # A second send of one draft is refused while the first is in flight, or after an outcome
     # nobody saw (issue #877). A draft with no record here (made elsewhere) cannot be claimed.
-    claimed = claim_for_emit(cfg, mid, ttl_seconds=_SEND_CLAIM_SECONDS)
+    lease = lease_seconds(cfg, _SEND_CLAIM_SECONDS)
+    claimed = claim_for_emit(cfg, mid, ttl_seconds=lease)
+    started = time.monotonic()
     try:
-        held_until = await _defer_delivery(client, mid, cfg)
+        # Preparation and the send share one budget inside the claim, so it cannot lapse
+        # while either is in flight.
+        held_until = await asyncio.wait_for(
+            _defer_delivery(client, mid, cfg), timeout=max(1.0, (lease - 60) / 2)
+        )
     except BaseException:
         if claimed:
             release_claim(cfg, mid)  # preparing the send failed; nothing was sent
@@ -1657,8 +1665,9 @@ async def mail_send_draft(
     try:
         # One attempt: the client's retry on 429/503/504 would re-send after a first attempt that
         # may have gone out, and a final 4xx would then look like "nothing was sent".
-        await client.me.messages.by_message_id(mid).send.post(
-            request_configuration=single_attempt()
+        await asyncio.wait_for(
+            client.me.messages.by_message_id(mid).send.post(request_configuration=single_attempt()),
+            timeout=max(1.0, lease - 60 - (time.monotonic() - started)),
         )
     except BaseException as err:
         if claimed and provably_unsent(err):
