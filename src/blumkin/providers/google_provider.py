@@ -414,6 +414,21 @@ class GoogleWorkspaceProvider:
     ) -> dict[str, Any]:
         return self._channels_unsupported("channel delete")
 
+    async def channel_files_list(
+        self,
+        *,
+        team: str,
+        channel: str,
+        path: str | None = None,
+        drive_id: str | None = None,
+    ) -> dict[str, Any]:
+        return self._channels_unsupported("channel files list")
+
+    async def channel_files_mkdir(
+        self, *, team: str, channel: str, path: str, drive_id: str | None = None
+    ) -> dict[str, Any]:
+        return self._channels_unsupported("channel files mkdir")
+
     async def channel_thread(self, *, team: str, channel: str, message_id: str) -> dict[str, Any]:
         return self._channels_unsupported("channel thread")
 

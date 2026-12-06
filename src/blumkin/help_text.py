@@ -2420,6 +2420,43 @@ downloaded). Pass the id of a post from `channel last --json`. Use the `download
 fetch the bytes.
 """
 
+CHANNEL_FILES_EPILOG = """
+Examples:
+
+\b
+  blumkin channel files list --team "Platform" --channel "General"
+\b
+  blumkin channel files mkdir --team "Platform" --channel "General" --path "Drop" --yes
+
+A channel's Files live in a SharePoint library (a private channel's, in the channel's own
+site). Both commands need `channel_files_scopes = true` (Files.ReadWrite.All, which may need tenant
+admin consent, depending on tenant policy); with it off they refuse before any Graph call.
+"""
+
+CHANNEL_FILES_LIST_EPILOG = """
+Examples:
+
+\b
+  blumkin channel files list --team "Platform" --channel "General"
+\b
+  blumkin channel files list --team "Platform" --channel "General" --path "Drop/2026" --json
+
+--drive-id is only a check: it must be the channel's own drive, so a wrong id cannot reach
+another library. A refused read names the scope or the membership that is missing.
+"""
+
+CHANNEL_FILES_MKDIR_EPILOG = """
+Examples:
+
+\b
+  blumkin channel files mkdir --team "Platform" --channel "General" --path "Drop" --yes
+
+Creates one folder; the parent must already exist. A name that is already there (file or
+folder) is refused and nothing is replaced. The result says who can see the folder (the
+channel's kind and member count), whether it inherits the channel's permissions, and warns that
+members can edit and delete each other's files.
+"""
+
 CHANNEL_ATTACHMENTS_DOWNLOAD_EPILOG = """
 Examples:
 

@@ -203,6 +203,14 @@ class ChannelAccessError(Exception):
     """
 
 
+class FolderExistsError(ValueError):
+    """A folder (or file) of that name is already in the channel's Files; nothing was changed.
+
+    Typed so its message, which carries the user's folder name, is never mistaken for an
+    authentication failure by the text checks on a plain ``ValueError``.
+    """
+
+
 class ChannelSelectorError(ValueError):
     """A ``channel`` team or channel name that matches more than one team or channel.
 
@@ -387,6 +395,8 @@ def classify_exception(exc: BaseException) -> ErrorInfo:  # noqa: PLR0911 - a fl
         return ErrorInfo("transient_error", EXIT_OTHER, str(exc))
     if isinstance(exc, AuthRequiredError):
         return ErrorInfo("auth_required", EXIT_AUTH, str(exc))
+    if isinstance(exc, FolderExistsError):
+        return ErrorInfo("usage_error", EXIT_USAGE, str(exc))
     if isinstance(exc, ValueError):
         msg = str(exc)
         if msg.startswith("freebusy lookup failed"):

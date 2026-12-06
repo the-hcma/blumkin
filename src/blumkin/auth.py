@@ -105,6 +105,15 @@ DIRECTORY_SCOPES = [
     "User.ReadBasic.All",
 ]
 
+# Creating and listing folders in a team's or channel's Files (issue #874). The files of a
+# channel live in a SharePoint document library that Graph guards with the all-sites scope, so
+# the toggle (`channel_files_scopes`) is separate from `files_scopes` (chat-file reads) and from
+# `docs_scopes` (your own OneDrive), and it may need tenant admin consent (depending on the
+# tenant's policy).
+CHANNEL_FILES_SCOPES = [
+    "Files.ReadWrite.All",
+]
+
 
 class MissingScopeError(AuthError):
     """The stored grant does not cover every scope this build requests.
@@ -145,6 +154,7 @@ PERSONAL_ACCOUNT_UNSUPPORTED_SCOPES = frozenset(
         "ChannelMessage.Send",
         "Chat.Read",
         "Chat.ReadWrite",
+        "Files.ReadWrite.All",
         "OnlineMeetings.ReadWrite",
         "People.Read",
         "Team.ReadBasic.All",
@@ -299,6 +309,8 @@ def effective_scopes(config: BlumkinConfig | None = None) -> list[str]:
         scopes.extend(CHANNEL_WRITE_SCOPES)
     if cfg.channel_edit_scopes:
         scopes.extend(CHANNEL_EDIT_SCOPES)
+    if cfg.channel_files_scopes:
+        scopes.extend(CHANNEL_FILES_SCOPES)
     if cfg.files_scopes:
         scopes.extend(FILES_SCOPES)
     if cfg.directory_scopes:
@@ -425,6 +437,7 @@ def status_dict(config: BlumkinConfig | None = None) -> dict[str, Any]:
         "client_id_configured": bool(cfg.client_id),
         "channel_scopes": cfg.channel_scopes,
         "channel_edit_scopes": cfg.channel_edit_scopes,
+        "channel_files_scopes": cfg.channel_files_scopes,
         "channel_write_scopes": cfg.channel_write_scopes,
         "directory_scopes": cfg.directory_scopes,
         "config_dir": str(cfg.config_dir),

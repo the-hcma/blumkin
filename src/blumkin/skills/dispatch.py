@@ -26,6 +26,7 @@ from blumkin.providers.kind import ProviderKind
 from blumkin.read_state import record_read, seconds_since_read
 from blumkin.skills import (
     CHANNEL_EDIT_SKILLS,
+    CHANNEL_FILES_SKILLS,
     CHANNEL_SKILLS,
     CHANNEL_WRITE_SKILLS,
     CONFIG_SKILLS,
@@ -211,6 +212,19 @@ _CHANNEL_EDIT_HINT = (
     "Set channel_edit_scopes = true in config.toml once the tenant admin has consented to "
     "ChannelMessage.ReadWrite, delete the token cache and auth record, then run `blumkin auth "
     "login`. Nothing was sent to Graph. Channels are Microsoft Teams only."
+)
+_CHANNEL_FILES_MESSAGE = (
+    "channel files list / mkdir need the Files.ReadWrite.All scope (plus the channel read "
+    "scopes), which is off. Files.ReadWrite.All may need tenant admin consent, depending on "
+    "tenant policy."
+)
+_CHANNEL_FILES_HINT = (
+    "Set channel_files_scopes = true in config.toml once Files.ReadWrite.All is consented to "
+    "(your tenant may need an admin for that), delete the token cache and auth record, then "
+    "run `blumkin auth login`. Nothing was sent to Graph. If your profile's app cannot be "
+    "granted it (a Microsoft-owned app such as the Azure CLI cannot), use an app registration "
+    "of your own. "
+    "Channels are Microsoft Teams only."
 )
 _CHANNEL_WRITE_HINT = (
     "Set channel_write_scopes = true in config.toml, delete the token cache and auth record, "
@@ -608,6 +622,15 @@ def _run_gates(
         and not config.channel_edit_scopes
     ):
         raise ScopeAddonDisabledError(_CHANNEL_EDIT_MESSAGE, hint=_CHANNEL_EDIT_HINT)
+
+    # a channel's Files need Files.ReadWrite.All (issue #874).
+    if (
+        skill_id in CHANNEL_FILES_SKILLS
+        and config.provider is ProviderKind.MICROSOFT
+        and config.account_type != "personal"
+        and not config.channel_files_scopes
+    ):
+        raise ScopeAddonDisabledError(_CHANNEL_FILES_MESSAGE, hint=_CHANNEL_FILES_HINT)
 
     # drive skills reuse the same Microsoft grant (Files.ReadWrite via docs_scopes);
     # Google carries `drive` in its standard scope set (fail-fast in get_credentials).

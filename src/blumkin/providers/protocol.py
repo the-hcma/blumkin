@@ -271,6 +271,19 @@ class WorkspaceProvider(Protocol):
         reply_to: str | None = None,
     ) -> dict[str, Any]: ...
 
+    async def channel_files_list(
+        self,
+        *,
+        team: str,
+        channel: str,
+        path: str | None = None,
+        drive_id: str | None = None,
+    ) -> dict[str, Any]: ...
+
+    async def channel_files_mkdir(
+        self, *, team: str, channel: str, path: str, drive_id: str | None = None
+    ) -> dict[str, Any]: ...
+
     async def channel_list(self, *, team: str) -> dict[str, Any]: ...
 
     async def channel_react(

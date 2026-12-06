@@ -315,6 +315,10 @@ from blumkin.skills.channel import (
     format_channel_thread_human,
     format_team_list_human,
 )
+from blumkin.skills.channel_files import (
+    format_channel_files_list_human,
+    format_channel_files_mkdir_human,
+)
 from blumkin.skills.chat import (
     format_attachments_download_human as format_chat_attachments_download_human,
 )
@@ -9040,6 +9044,77 @@ def channel_attachments_download_cmd(
             "team": team,
         },
         human=format_channel_attachments_download_human,
+        as_json_flag=as_json_flag,
+    )
+
+
+@channel.group("files", epilog=help_text.CHANNEL_FILES_EPILOG)
+def channel_files_group() -> None:
+    """List and create folders in the Files of a Teams channel.
+
+    Needs `channel_files_scopes = true` (Files.ReadWrite.All, which may need tenant admin
+    consent, depending on tenant policy).
+    """
+
+
+@channel_files_group.command("list", epilog=help_text.CHANNEL_FILES_LIST_EPILOG)
+@click.option("--team", required=True, help="Name or id of a team you belong to.")
+@click.option("--channel", "channel_name", required=True, help="Channel name or id.")
+@click.option("--path", default=None, help="Folder under the channel's root; default the root.")
+@click.option("--drive-id", default=None, help="A known drive id (must be the channel's own).")
+@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
+@click.pass_context
+def channel_files_list_cmd(
+    ctx: click.Context,
+    team: str,
+    channel_name: str,
+    path: str | None,
+    drive_id: str | None,
+    as_json_flag: bool,
+) -> None:
+    """List the files and folders directly under --path in a channel's Files."""
+    _dispatch(
+        ctx,
+        "channel.files.list",
+        {"team": team, "channel": channel_name, "path": path, "drive_id": drive_id},
+        human=format_channel_files_list_human,
+        as_json_flag=as_json_flag,
+    )
+
+
+@channel_files_group.command("mkdir", epilog=help_text.CHANNEL_FILES_MKDIR_EPILOG)
+@click.option("--team", required=True, help="Name or id of a team you belong to.")
+@click.option("--channel", "channel_name", required=True, help="Channel name or id.")
+@click.option("--path", required=True, help="Folder to create; its parent must already exist.")
+@click.option("--drive-id", default=None, help="A known drive id (must be the channel's own).")
+@click.option("--yes", is_flag=True, help="Confirm: this changes a space shared with the channel.")
+@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
+@click.pass_context
+def channel_files_mkdir_cmd(
+    ctx: click.Context,
+    team: str,
+    channel_name: str,
+    path: str,
+    drive_id: str | None,
+    yes: bool,
+    as_json_flag: bool,
+) -> None:
+    """Create one folder in a channel's Files and report who can see it.
+
+    An existing name is refused and nothing is replaced. Members of the channel can edit and
+    delete each other's files in the folder.
+    """
+    _dispatch(
+        ctx,
+        "channel.files.mkdir",
+        {
+            "team": team,
+            "channel": channel_name,
+            "path": path,
+            "drive_id": drive_id,
+            "yes": yes,
+        },
+        human=format_channel_files_mkdir_human,
         as_json_flag=as_json_flag,
     )
 

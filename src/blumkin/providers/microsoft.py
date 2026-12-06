@@ -45,6 +45,7 @@ from blumkin.skills.channel import (
     channel_thread,
     team_list,
 )
+from blumkin.skills.channel_files import channel_files_list, channel_files_mkdir
 from blumkin.skills.chat import (
     chat_attachments_download,
     chat_attachments_list,
@@ -523,6 +524,25 @@ class MicrosoftWorkspaceProvider:
             expected_text=expected_text,
             reply_to=reply_to,
             config=self._config,
+        )
+
+    async def channel_files_list(
+        self,
+        *,
+        team: str,
+        channel: str,
+        path: str | None = None,
+        drive_id: str | None = None,
+    ) -> dict[str, Any]:
+        return await channel_files_list(
+            team=team, channel=channel, path=path, drive_id=drive_id, config=self._config
+        )
+
+    async def channel_files_mkdir(
+        self, *, team: str, channel: str, path: str, drive_id: str | None = None
+    ) -> dict[str, Any]:
+        return await channel_files_mkdir(
+            team=team, channel=channel, path=path, drive_id=drive_id, config=self._config
         )
 
     async def channel_thread(self, *, team: str, channel: str, message_id: str) -> dict[str, Any]:
