@@ -584,6 +584,10 @@ class NoSuchFrameError(BrowserActionError):
 
 DEFAULT_FRAME_WAIT_S = 30.0
 
+#: How long an action waits for a child frame that is still attaching (a read or a fill into a
+#: frame the page has only just added); `click --wait` keeps its own, longer deadline.
+FRAME_ATTACH_WAIT_S = 5.0
+
 
 DEFAULT_SCROLL_MAX_STEPS = 400
 
@@ -1449,7 +1453,7 @@ class PlaywrightDriver:
         short: tuple[int, str] | None = None
         while True:
             try:
-                scope = self._scope(frame) if frame is not None else self._page
+                scope = self._scope(frame, wait_s=0.0) if frame is not None else self._page
             except NoSuchFrameError:
                 if time.monotonic() >= deadline:
                     raise
@@ -3302,13 +3306,26 @@ class PlaywrightDriver:
             return None
         return None if value is None else str(value)[:_MAX_READ_BACK]
 
-    def _scope(self, target: FieldTarget) -> Any:
-        """The page, or the child frame `target` names (refused unless its host is allowed)."""
+    def _scope(self, target: FieldTarget, *, wait_s: float = FRAME_ATTACH_WAIT_S) -> Any:
+        """The page, or the child frame `target` names (refused unless its host is allowed).
+
+        A frame that is still attaching (not there yet, or there with no address yet) is waited
+        for up to `wait_s`; a frame that is on a disallowed host, or one of several on a host,
+        is refused at once. `matching_roles` passes 0 because it keeps its own, longer wait.
+        """
         if not target.in_frame:
             return self._page
         if target.is_allowed is None:
             raise BrowserActionError("Expected allowed hosts to use a frame, got none")
-        frame = self._child_frame(target.frame, target.is_allowed, target.frame_host)
+        deadline = time.monotonic() + clamp_wait(wait_s)
+        while True:
+            try:
+                frame = self._child_frame(target.frame, target.is_allowed, target.frame_host)
+                break
+            except NoSuchFrameError:
+                if time.monotonic() >= deadline:
+                    raise
+                self._pause()
         if not hasattr(frame, "get_by_label"):
             # A cross-origin frame reached over its own DevTools socket can be read, not driven.
             which = target.frame if target.frame is not None else target.frame_host
@@ -3482,6 +3499,13 @@ class PlaywrightDriver:
                 f"Expected a frame number between 1 and {len(frames)}, got {index}"
             )
         frame = frames[index - 1]
+        if str(frame.url or "") in ("", "about:blank"):
+            # An attached frame reports no address for a moment; that is not a refusal (a
+            # data: or blob: frame, which stays one, has an address).
+            try:
+                self._require_allowed_frame_host(frame, is_allowed)
+            except BrowserActionError as err:
+                raise NoSuchFrameError(str(err)) from err
         self._require_allowed_frame_host(frame, is_allowed)
         host = _web_host(frame.url)
         if expect_host is not None and host.lower() != expect_host.strip().lower():

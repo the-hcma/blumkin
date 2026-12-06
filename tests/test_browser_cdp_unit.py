@@ -5272,3 +5272,44 @@ def test_matching_roles_gives_up_on_a_frame_that_never_attaches() -> None:
     driver = _driver(_Playwright(_LateFramesPage(late, after=10**9)))[1]
     with pytest.raises(NoSuchFrameError):
         driver.matching_roles("Go", ["button"], 0.3, frame=_frame_target("a.example.com"))
+
+
+def test_a_numbered_frame_with_no_address_yet_is_waited_for_by_a_frame_action() -> None:
+    page = _FramesPage()
+    frame = _DrivableFrame("", {("button", "Go"): 1})
+
+    class _Attaching(_FramesPage):
+        reads = 0
+
+        @property
+        def frames(self) -> list[Any]:  # type: ignore[override]
+            _Attaching.reads += 1
+            if _Attaching.reads > 3:
+                frame.url = "https://a.example.com/x"
+            return [self, frame]
+
+        @frames.setter
+        def frames(self, _value: Any) -> None:
+            pass
+
+    del page
+    driver = _driver(_Playwright(_Attaching()))[1]
+    found = driver.matching_roles(
+        "Go", ["button"], 5.0, frame=_frame_target("a.example.com", frame=1)
+    )
+    assert found == ("button",)
+
+
+def test_a_direct_frame_action_waits_for_a_frame_that_attaches_late() -> None:
+    late = _DrivableFrame("https://a.example.com/x", {("row", "Go"): 1})
+    page = _LateFramesPage(late, after=3)
+    driver = _driver(_Playwright(page))[1]
+    scope = driver._scope(_frame_target("a.example.com"))  # noqa: SLF001
+    assert scope is late
+
+
+def test_a_data_frame_is_still_refused_at_once_not_waited_for() -> None:
+    driver = _frames_driver(_PlainFrame("data:text/html,SECRET"))
+    with pytest.raises(BrowserActionError) as excinfo:
+        driver._scope(_frame_target("a.example.com", frame=1))  # noqa: SLF001
+    assert "SECRET" not in str(excinfo.value)
