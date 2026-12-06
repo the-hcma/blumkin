@@ -287,7 +287,7 @@ def test_gmail_a_draft_with_no_record_is_still_sent(
         httplib2.ServerNotFoundError("x"),
     ],
 )
-def test_gmail_a_failure_before_the_request_left_releases_the_claim(
+def test_gmail_a_transport_error_keeps_the_claim_because_the_send_may_have_gone_out(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, error: BaseException
 ) -> None:
     cfg = _cfg(tmp_path)
@@ -295,7 +295,8 @@ def test_gmail_a_failure_before_the_request_left_releases_the_claim(
     _gmail(monkeypatch, error)
     with pytest.raises(type(error)):
         _gmail_send(cfg)
-    assert claim_draft(cfg, _DRAFT, ttl_seconds=600) is True  # nothing went out: free to retry
+    with pytest.raises(DraftClaimedError):
+        _gmail_send(cfg)  # the client may have reconnected after the request was processed
 
 
 def test_gmail_a_timeout_may_have_sent_so_it_keeps_the_claim(

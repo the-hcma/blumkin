@@ -20,7 +20,6 @@ import base64
 import html as html_lib
 import mimetypes
 import pathlib
-import socket
 from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from email.message import EmailMessage, Message
@@ -31,7 +30,6 @@ from email.utils import getaddresses
 from typing import Any, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-import httplib2
 from googleapiclient.errors import HttpError
 
 from blumkin.compose_state import DraftClaimedError, claim_for_emit, lease_seconds, release_claim
@@ -639,12 +637,15 @@ _SEND_CLAIM_SECONDS = 900
 
 
 def google_send_refused(err: BaseException) -> bool:
-    """True when the send provably did not go out: Gmail refused it with a 4xx, or the request
-    never left (a refused connection, an unresolvable host). A timeout proves nothing."""
+    """True when Gmail refused the send with a 4xx, so nothing went out.
+
+    A transport error proves nothing: the HTTP client may reconnect after the request was sent,
+    and the server may have processed it before the connection dropped.
+    """
     if isinstance(err, HttpError):
         status = getattr(getattr(err, "resp", None), "status", None)
         return status is not None and 400 <= int(status) < 500
-    return isinstance(err, ConnectionRefusedError | socket.gaierror | httplib2.ServerNotFoundError)
+    return False
 
 
 async def mail_send_draft(

@@ -397,3 +397,35 @@ def test_a_chat_edit_is_bounded_inside_its_claim_and_a_timeout_keeps_it(
         asyncio.run(chat_edit(draft_id=draft_id, config=cfg))
     with pytest.raises(ValueError, match="already being applied"):
         asyncio.run(chat_edit(draft_id=draft_id, config=cfg))
+
+
+def test_a_claim_keeps_its_owners_lease_when_a_contender_asks_for_less(tmp_path: Path) -> None:
+    import datetime as dt
+
+    from blumkin.compose_state import claim_draft, record_composed
+
+    cfg = _cfg(tmp_path)
+    record_composed(cfg, "lease-1")
+    assert claim_draft(cfg, "lease-1", ttl_seconds=4500) is True
+    import json
+
+    path = cfg.compose_state_path
+    data = json.loads(path.read_text())
+    entry = data["entries"]["lease-1"] if "entries" in data else data["lease-1"]
+    entry["claimed_at"] = (dt.datetime.now(dt.UTC) - dt.timedelta(seconds=1100)).isoformat()
+    path.write_text(json.dumps(data))
+    assert claim_draft(cfg, "lease-1", ttl_seconds=1020) is False  # the owner's 4500 still holds
+
+
+def test_a_spent_lease_stops_the_send_before_the_post_and_frees_the_draft(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    cfg = _cfg(tmp_path)
+    draft_id = _send_draft(cfg)
+    client = _client(monkeypatch)
+    monkeypatch.setattr("blumkin.skills.chat._CLAIM_MARGIN_SECONDS", 10_000)  # nothing left
+    with pytest.raises(ValueError, match="ran out while preparing"):
+        asyncio.run(chat_send(draft_id=draft_id, config=cfg))
+    _post(client).assert_not_awaited()
+    monkeypatch.setattr("blumkin.skills.chat._CLAIM_MARGIN_SECONDS", 60)
+    assert asyncio.run(chat_send(draft_id=draft_id, config=cfg))["chat_id"] == "chat-1"

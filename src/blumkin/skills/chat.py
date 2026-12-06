@@ -952,6 +952,8 @@ async def chat_send(
                 timeout=_remaining(started, hold),
             )
             message.body, message.attachments = message_with_files(item_body, uploaded)
+        # Checked before the post, where nothing is yet sent: a spent lease stops here.
+        post_budget = _remaining(started, hold)
     except BaseException as err:
         settle(err, may_have_posted=False)  # nothing has been posted yet
         raise
@@ -963,7 +965,7 @@ async def chat_send(
             client.me.chats.by_chat_id(target_id).messages.post(
                 message, request_configuration=single_attempt()
             ),
-            timeout=_remaining(started, hold),
+            timeout=post_budget,
         )
     except BaseException as err:
         settle(err, may_have_posted=True)
@@ -1603,8 +1605,18 @@ _CLAIM_MARGIN_SECONDS = 60
 
 
 def _remaining(started: float, lease: int) -> float:
-    """What is left of a claim's lease, less the margin, never under a second."""
-    return max(1.0, lease - _CLAIM_MARGIN_SECONDS - (time.monotonic() - started))
+    """What is left of a claim's lease, less the margin.
+
+    Raises before a request starts once the lease is spent (preparation took too long): nothing
+    was sent, so the caller releases the claim and a retry reuses the work already done.
+    """
+    left = lease - _CLAIM_MARGIN_SECONDS - (time.monotonic() - started)
+    if left < 1:
+        raise ValueError(
+            "the claim on this draft ran out while preparing the send; nothing was sent, so "
+            "try again"
+        )
+    return left
 
 
 async def _claimed_group_chat(

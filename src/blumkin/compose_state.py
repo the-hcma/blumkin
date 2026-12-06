@@ -133,12 +133,17 @@ def _claim_state(config: BlumkinConfig, artifact_id: str, ttl_seconds: int) -> s
         state = "held"
         held = entry.get("claimed_at")
         if isinstance(held, str):
+            # The owner's lease counts, not the contender's: a config change between two commands
+            # (a shorter request timeout) must not shorten a claim already granted.
+            owner = entry.get("claim_ttl")
+            window = max(ttl_seconds, owner) if isinstance(owner, int | float) else ttl_seconds
             try:
-                if (datetime.now(UTC) - datetime.fromisoformat(held)).total_seconds() < ttl_seconds:
+                if (datetime.now(UTC) - datetime.fromisoformat(held)).total_seconds() < window:
                     return
             except ValueError, TypeError:
                 pass  # an unreadable claim is treated as lapsed
         entry["claimed_at"] = _now_iso()
+        entry["claim_ttl"] = ttl_seconds
         state = "won"
 
     _locked_update(config, _claim)
@@ -152,6 +157,7 @@ def release_claim(config: BlumkinConfig, artifact_id: str) -> None:
         entry = entries.get(artifact_id)
         if entry is not None:
             entry.pop("claimed_at", None)
+            entry.pop("claim_ttl", None)
 
     _locked_update(config, _release)
 
