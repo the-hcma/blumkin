@@ -15,6 +15,12 @@ from urllib.parse import urlparse
 from kiota_abstractions.method import Method
 from kiota_abstractions.request_information import RequestInformation
 from kiota_abstractions.serialization.parsable_factory import ParsableFactory
+from msgraph.generated.chats.item.messages.item.set_reaction import (
+    set_reaction_post_request_body as _set_body,
+)
+from msgraph.generated.chats.item.messages.item.unset_reaction import (
+    unset_reaction_post_request_body as _unset_body,
+)
 from msgraph.generated.models.aad_user_conversation_member import AadUserConversationMember
 from msgraph.generated.models.body_type import BodyType
 from msgraph.generated.models.chat import Chat
@@ -23,12 +29,6 @@ from msgraph.generated.models.chat_type import ChatType
 from msgraph.generated.models.conversation_member import ConversationMember
 from msgraph.generated.models.item_body import ItemBody
 from msgraph.generated.models.o_data_errors.o_data_error import ODataError
-from msgraph.generated.users.item.chats.item.messages.item.set_reaction import (
-    set_reaction_post_request_body as _set_body,
-)
-from msgraph.generated.users.item.chats.item.messages.item.unset_reaction import (
-    unset_reaction_post_request_body as _unset_body,
-)
 from msgraph.generated.users.item.chats.item.messages.messages_request_builder import (
     MessagesRequestBuilder,
 )
@@ -835,7 +835,9 @@ async def chat_react(
     if getattr(message, "deleted_date_time", None):
         raise ValueError(f"message {mid!r} is deleted, so it cannot be reacted to")
     _require_expected_text(message, expected_text)
-    target = client.me.chats.by_chat_id(cid).messages.by_chat_message_id(mid)
+    # Graph documents setReaction/unsetReaction on /chats/...; /me/chats/... answers 404 for them
+    # (found live, #896), so the write goes through the top-level chats builder.
+    target = client.chats.by_chat_id(cid).messages.by_chat_message_id(mid)
     if remove:
         await target.unset_reaction.post(
             _unset_body.UnsetReactionPostRequestBody(reaction_type=wire_reaction(kind))

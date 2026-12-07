@@ -49,16 +49,22 @@ def cfg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> BlumkinConfig:
 
 def _chat_client(monkeypatch: pytest.MonkeyPatch, message: Any = None) -> MagicMock:
     client = MagicMock()
-    target = client.me.chats.by_chat_id.return_value.messages.by_chat_message_id.return_value
-    target.get = AsyncMock(return_value=message or _message())
+    read = client.me.chats.by_chat_id.return_value.messages.by_chat_message_id.return_value
+    read.get = AsyncMock(return_value=message or _message())
+    # setReaction / unsetReaction live on /chats/..., not /me/chats/... (404 there, #896).
+    target = _chat_target(client)
     target.set_reaction.post = AsyncMock(return_value=None)
     target.unset_reaction.post = AsyncMock(return_value=None)
     monkeypatch.setattr("blumkin.skills.chat.create_graph_client", lambda _cfg: client)
     return client
 
 
-def _chat_target(client: MagicMock) -> Any:
+def _chat_read(client: MagicMock) -> Any:
     return client.me.chats.by_chat_id.return_value.messages.by_chat_message_id.return_value
+
+
+def _chat_target(client: MagicMock) -> Any:
+    return client.chats.by_chat_id.return_value.messages.by_chat_message_id.return_value
 
 
 def _channel_client(monkeypatch: pytest.MonkeyPatch, message: Any = None) -> MagicMock:
@@ -134,7 +140,8 @@ def test_chat_react_sets_the_reaction_after_reading_the_message(
         chat_react(expected_text="ship it", chat_id="c", message_id="m1", reaction="👍", config=cfg)
     )
     target = _chat_target(client)
-    target.get.assert_awaited_once()
+    _chat_read(client).get.assert_awaited_once()
+    _chat_read(client).set_reaction.post.assert_not_called()
     assert _body(target.set_reaction.post).reaction_type == "👍"
     target.unset_reaction.post.assert_not_called()
     assert payload["reaction"] == "like" and payload["removed"] is False
@@ -183,7 +190,7 @@ def test_chat_react_refuses_a_bad_reaction_before_any_call(
                 expected_text="ship it", chat_id="c", message_id="m1", reaction="nope", config=cfg
             )
         )
-    _chat_target(client).get.assert_not_called()
+    _chat_read(client).get.assert_not_called()
 
 
 def test_chat_react_needs_both_ids(cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch) -> None:
