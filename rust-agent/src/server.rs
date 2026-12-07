@@ -37,6 +37,7 @@ use serde_json::{json, Value};
 
 use crate::keychain::KeychainError;
 use crate::presence::PresenceError;
+use crate::presence_stats::PresenceStats;
 use crate::protocol::{self, ProtocolError};
 use crate::secret_cache::SecretCache;
 use crate::{paths, version};
@@ -98,7 +99,11 @@ pub fn run() {
         .set_nonblocking(true)
         .expect("set_nonblocking failed");
 
-    let cache = Arc::new(SecretCache::new(DEFAULT_SECRET_TTL));
+    // Presence counters live next to the socket so a restart keeps them (issue #897).
+    let stats = Arc::new(PresenceStats::persisted_at(
+        sock_path.with_file_name("presence-stats.json"),
+    ));
+    let cache = Arc::new(SecretCache::new(DEFAULT_SECRET_TTL).with_stats(stats));
     let shutdown_requested = Arc::new(AtomicBool::new(false));
     let mut last_activity = Instant::now();
     // Reaped opportunistically on each loop iteration (never joined
@@ -354,6 +359,7 @@ fn handle_status(cache: &SecretCache) -> Value {
         "agent_pid": process::id(),
         "protocol_version": protocol::PROTOCOL_VERSION,
         "cached_profiles": cache.cached_profiles(),
+        "presence": cache.stats().summary(),
     })
 }
 
