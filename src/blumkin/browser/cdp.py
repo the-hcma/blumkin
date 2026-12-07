@@ -1453,7 +1453,12 @@ class PlaywrightDriver:
         short: tuple[int, str] | None = None
         while True:
             try:
-                scope = self._scope(frame, wait_s=0.0) if frame is not None else self._page
+                if frame is None:
+                    scope = self._page
+                else:
+                    # Finding the frame asks DevTools, which may never answer.
+                    with self._bounded(self._call_deadline_s(), "find the frame"):
+                        scope = self._scope(frame, wait_s=0.0)
             except NoSuchFrameError:
                 if time.monotonic() >= deadline:
                     raise

@@ -4863,6 +4863,24 @@ def test_a_grid_frame_read_is_refused_on_a_sign_in_page_without_declared_hosts(
     assert ("frame-aria", 1) not in raw.calls
 
 
+def test_a_frame_write_is_refused_on_a_sign_in_page_without_declared_hosts(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    _policy(_config_dir, 'allowed_controls = ["Add line", "Amount"]')
+    raw.url = _SIGN_IN_URL
+    raw.child_frames = [("https://tenant.example.org", "hello")]
+
+    for args in (
+        ("fill", "expense-report", "Amount", "8", "--frame", "1"),
+        ("click", "expense-report", "Add line", "--frame", "1"),
+        ("press", "expense-report", "Amount", "Enter", "--frame", "1"),
+    ):
+        result = _run("browser", *args)
+        assert result.exit_code == EXIT_OTHER, args
+        assert _json(result)["error"] == "host_blocked", args
+    assert [call for call in raw.calls if call[0] in ("click", "fill", "press")] == []
+
+
 def test_where_reports_host_path_and_title_without_the_query_or_fragment(
     raw: _Raw, _config_dir: Path
 ) -> None:

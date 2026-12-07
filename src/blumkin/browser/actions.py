@@ -296,6 +296,7 @@ def click_task(
                     )
                 )
             previous_url = driver.url
+            _refuse_frame_write(config, task, driver, target)
             if target is None:
                 found = driver.click(name, role, waited, nth=nth, wrong_role_fast=wrong_role_fast)
             else:
@@ -594,6 +595,7 @@ def fill_task(
     target = _field_target(config, task, "filling", exact, frame, host, nth, role)
 
     def act(driver: GuardedDriver) -> dict[str, Any]:
+        _refuse_frame_write(config, task, driver, target)
         read_back = driver.fill(label, value, target)
         payload = _field_payload(
             "fill", task, label, target, read_back, value, show_read_back=show_read_back
@@ -1049,6 +1051,7 @@ def pick_task(
 
     def act(driver: GuardedDriver) -> dict[str, Any]:
         previous_url = driver.url
+        _refuse_frame_write(config, task, driver, target)
         if target is None:
             driver.pick(text, role, nth, prefix)
         else:
@@ -1104,6 +1107,7 @@ def press_task(
     target = _field_target(config, task, "pressing a key", exact, frame, host, nth, role)
 
     def act(driver: GuardedDriver) -> dict[str, Any]:
+        _refuse_frame_write(config, task, driver, target)
         driver.press(label, key, target)
         payload = _field_payload("press", task, label, target, None, None)
         payload["key"] = key
@@ -1475,6 +1479,7 @@ def select_task(
     target = _field_target(config, task, "selecting", exact, frame, host, nth, role)
 
     def act(driver: GuardedDriver) -> dict[str, Any]:
+        _refuse_frame_write(config, task, driver, target)
         read_back = driver.select(label, option, target, private=private)
         payload = _field_payload("select", task, label, target, read_back, option)
         if settle:
@@ -1685,6 +1690,7 @@ def upload_task(
                 f"Expected the page on an allowed_hosts host of task {task!r} before uploading, "
                 f"got {page_host or 'no host'!r}"
             )
+        _refuse_frame_write(config, task, driver, target)
         try:
             seen = driver.upload(label, resolved, target)
         except BrowserActionError as exc:
@@ -2200,6 +2206,16 @@ def _refuse_frame_on_sign_in(
         raise HostBlockedError(
             f"Expected a page that is not a sign-in page of task {task!r} for a frame read, "
             "got one (the user signs in by hand)"
+        )
+
+
+def _refuse_frame_write(
+    config: BrowserSetup, task: str, driver: GuardedDriver, target: FieldTarget | None
+) -> None:
+    """Refuse a frame write while the top page is a sign-in page and no hosts are declared."""
+    if target is not None and target.in_frame:
+        _refuse_frame_on_sign_in(
+            driver, task, _declared_hosts(config, task), sign_in_hosts_for(config, task)
         )
 
 
