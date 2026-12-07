@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import http.server
 import json
 import os
@@ -50,6 +51,9 @@ class _Handle:
 
     def click(self, *, timeout: float, no_wait_after: bool = False) -> None:
         self._page.calls.append(("handle-click", timeout, no_wait_after))
+
+    def owner_frame(self) -> Any:
+        return getattr(self._page, "owner", None)
 
     def set_input_files(self, path: str, *, timeout: float) -> None:
         self._page.calls.append(("upload", self._label, path, timeout))
@@ -187,6 +191,8 @@ _PLAIN_ELEMENT = {
 class _Page:
     def __init__(self, body: str = "hello", title: str = "A page") -> None:
         self.element_info: dict[str, dict[str, Any]] = {}
+        #: The frame an element handle reports as its own (None: detached).
+        self.owner: Any = None
         self.context: _Context | None = None
         self.body = body
         self._title = title
@@ -5084,3 +5090,226 @@ def test_the_document_watch_removes_its_listeners_even_when_the_block_raises() -
             raise KeyboardInterrupt
 
     assert {event for event, _ in removed} == {"frameattached", "framedetached", "framenavigated"}
+
+
+class _CountLocator:
+    def __init__(self, count: int) -> None:
+        self._count = count
+
+    def count(self) -> int:
+        return self._count
+
+
+class _DrivableFrame(_PlainFrame):
+    """A child frame that can be searched for controls (a read-only one cannot)."""
+
+    def __init__(self, url: str, counts: dict[tuple[str, str], int] | None = None) -> None:
+        super().__init__(url)
+        self.counts = counts or {}
+
+    def get_by_label(self, *_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("not used")
+
+    def get_by_role(self, role: str, *, name: str, exact: bool) -> _CountLocator:
+        self.calls.append(("get_by_role", role, name))
+        return _CountLocator(self.counts.get((role, name), 0))
+
+
+def _frame_target(host: str | None = None, frame: int | None = None, allowed: bool = True):
+    from blumkin.browser.cdp import FieldTarget
+
+    return FieldTarget(frame=frame, frame_host=host, is_allowed=lambda _host: allowed)
+
+
+def test_matching_roles_counts_inside_the_one_frame_on_the_host() -> None:
+    from blumkin.browser.cdp import FieldTarget  # noqa: F401
+
+    portal = _DrivableFrame(
+        "https://sandbox-1.reactblade.portal.azure.net/x", {("button", "Add filter"): 1}
+    )
+    other = _DrivableFrame("https://ads.example.net/slot", {("button", "Add filter"): 5})
+    driver = _frames_driver(other, portal)
+    found = driver.matching_roles(
+        "Add filter", ["button"], 0.0, frame=_frame_target("sandbox-1.reactblade.portal.azure.net")
+    )
+    assert found == ("button",)
+    assert ("get_by_role", "button", "Add filter") in portal.calls
+    assert other.calls == []  # the other frame, and the page itself, were not searched
+
+
+def test_matching_roles_in_a_frame_never_counts_the_top_page() -> None:
+    page = _FramesPage(_DrivableFrame("https://a.example.com/x"))
+    page.role_counts = {("button", "Add filter"): [1]}
+    driver = _driver(_Playwright(page))[1]
+    found = driver.matching_roles(
+        "Add filter", ["button"], 0.0, frame=_frame_target("a.example.com")
+    )
+    assert found == ()
+
+
+def test_two_frames_on_one_host_are_refused_until_a_number_says_which() -> None:
+    first = _DrivableFrame("https://a.example.com/1", {("button", "Go"): 1})
+    second = _DrivableFrame("https://a.example.com/2", {("button", "Go"): 1})
+    driver = _frames_driver(first, second)
+    with pytest.raises(BrowserActionError, match="one child frame on 'a.example.com', got 2"):
+        driver.matching_roles("Go", ["button"], 0.0, frame=_frame_target("a.example.com"))
+    assert driver.matching_roles(
+        "Go", ["button"], 0.0, frame=_frame_target("a.example.com", frame=2)
+    ) == ("button",)
+    assert first.calls == [] and ("get_by_role", "button", "Go") in second.calls
+
+
+def test_a_frame_on_a_host_the_task_does_not_allow_is_refused_at_once() -> None:
+    frame = _DrivableFrame("https://evil.example.net/x", {("button", "Go"): 1})
+    driver = _frames_driver(frame)
+    with pytest.raises(BrowserActionError, match="evil.example.net"):
+        driver.matching_roles(
+            "Go", ["button"], 5.0, frame=_frame_target("evil.example.net", allowed=False)
+        )
+    assert frame.calls == []
+
+
+def test_a_host_with_no_frame_says_so_after_the_wait() -> None:
+    from blumkin.browser.cdp import NoSuchFrameError
+
+    driver = _frames_driver(_DrivableFrame("https://a.example.com/x"))
+    with pytest.raises(NoSuchFrameError, match="child frame on 'b.example.com'"):
+        driver.matching_roles("Go", ["button"], 0.0, frame=_frame_target("b.example.com"))
+
+
+def test_a_frame_that_can_only_be_read_is_not_driven() -> None:
+    read_only = _PlainFrame("https://a.example.com/x")
+    driver = _frames_driver(read_only)
+    with pytest.raises(BrowserActionError, match="can only be read"):
+        driver.matching_roles("Go", ["button"], 0.0, frame=_frame_target("a.example.com"))
+
+
+class _FrameOverPage(_PlainFrame):
+    """A drivable child frame whose controls are a `_Page`'s, so clicks are recorded there."""
+
+    def __init__(self, url: str, page: _Page) -> None:
+        super().__init__(url)
+        self.page = page
+
+    def get_by_label(self, *_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("not used")
+
+    def get_by_role(self, role: str, *, name: str, exact: bool) -> _Locator:
+        return self.page.get_by_role(role, name=name, exact=exact)
+
+    def locator(self, selector: str) -> Any:
+        return self.page.locator(selector)
+
+
+def _click_in_frame(owner: Any, *, allowed_host: str = "a.example.com", pick: bool = False):
+    inner = _Page()
+    inner.role_counts[("row" if pick else "button", "Go")] = [1]
+    frame = _FrameOverPage("https://a.example.com/x", inner)
+    inner.owner = frame if owner == "same" else owner
+    driver = _frames_driver(frame)
+    target = _frame_target("a.example.com")
+    target = dataclasses.replace(target, is_allowed=lambda host: host == allowed_host)
+    if pick:
+        driver.checked_pick("Go", "row", lambda info: None, frame=target)
+    else:
+        driver.checked_click("Go", "button", lambda info: None, frame=target)
+    return inner
+
+
+@pytest.mark.parametrize("pick", [False, True])
+def test_a_click_or_pick_in_a_frame_goes_through_when_the_elements_own_frame_is_allowed(
+    pick: bool,
+) -> None:
+    inner = _click_in_frame("same", pick=pick)
+    assert any(call[0] == "handle-click" for call in inner.calls)
+
+
+@pytest.mark.parametrize("pick", [False, True])
+def test_the_elements_own_frame_is_checked_not_a_fresh_lookup(pick: bool) -> None:
+    # The frame looked up by host is fine, but the element sits in a frame that moved to
+    # another host: nothing is clicked.
+    moved = _PlainFrame("https://evil.example.net/x")
+    with pytest.raises(BrowserActionError, match="allowed host"):
+        _click_in_frame(moved, pick=pick)
+
+
+@pytest.mark.parametrize("pick", [False, True])
+def test_an_element_whose_frame_is_gone_is_not_clicked(pick: bool) -> None:
+    with pytest.raises(BrowserActionError, match="frame to still exist"):
+        _click_in_frame(None, pick=pick)
+
+
+class _LateFramesPage(_FramesPage):
+    """A page whose child frame attaches only after the frame list has been read a few times."""
+
+    def __init__(self, late: _DrivableFrame, *, after: int) -> None:
+        super().__init__()
+        self._late = late
+        self._after = after
+        self._reads = 0
+
+    @property
+    def frames(self) -> list[Any]:  # type: ignore[override]
+        self._reads += 1
+        return [self, self._late] if self._reads > self._after else [self]
+
+    @frames.setter
+    def frames(self, _value: Any) -> None:
+        pass
+
+
+def test_matching_roles_waits_for_a_frame_that_attaches_late() -> None:
+    late = _DrivableFrame("https://a.example.com/x", {("button", "Go"): 1})
+    driver = _driver(_Playwright(_LateFramesPage(late, after=3)))[1]
+    found = driver.matching_roles("Go", ["button"], 5.0, frame=_frame_target("a.example.com"))
+    assert found == ("button",)
+
+
+def test_matching_roles_gives_up_on_a_frame_that_never_attaches() -> None:
+    from blumkin.browser.cdp import NoSuchFrameError
+
+    late = _DrivableFrame("https://a.example.com/x", {("button", "Go"): 1})
+    driver = _driver(_Playwright(_LateFramesPage(late, after=10**9)))[1]
+    with pytest.raises(NoSuchFrameError):
+        driver.matching_roles("Go", ["button"], 0.3, frame=_frame_target("a.example.com"))
+
+
+def test_a_numbered_frame_with_no_address_yet_is_waited_for_by_a_frame_action() -> None:
+    page = _FramesPage()
+    frame = _DrivableFrame("", {("button", "Go"): 1})
+
+    class _Attaching(_FramesPage):
+        reads = 0
+
+        @property
+        def frames(self) -> list[Any]:  # type: ignore[override]
+            _Attaching.reads += 1
+            if _Attaching.reads > 3:
+                frame.url = "https://a.example.com/x"
+            return [self, frame]
+
+        @frames.setter
+        def frames(self, _value: Any) -> None:
+            pass
+
+    del page
+    driver = _driver(_Playwright(_Attaching()))[1]
+    found = driver.matching_roles(
+        "Go", ["button"], 5.0, frame=_frame_target("a.example.com", frame=1)
+    )
+    assert found == ("button",)
+
+
+def test_a_direct_frame_action_waits_for_a_frame_that_attaches_late() -> None:
+    late = _DrivableFrame("https://a.example.com/x", {("row", "Go"): 1})
+    page = _LateFramesPage(late, after=3)
+    driver = _driver(_Playwright(page))[1]
+    scope = driver._scope(_frame_target("a.example.com"))  # noqa: SLF001
+    assert scope is late
+
+
+def test_a_data_frame_is_still_refused_at_once_not_waited_for() -> None:
+    driver = _frames_driver(_PlainFrame("data:text/html,SECRET"))
+    with pytest.raises(BrowserActionError) as excinfo:
+        driver._scope(_frame_target("a.example.com", frame=1))  # noqa: SLF001
+    assert "SECRET" not in str(excinfo.value)

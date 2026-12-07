@@ -765,6 +765,31 @@ def _settle_option[F: Callable[..., Any]](command: F) -> F:
     )(command)
 
 
+def _frame_options[F: Callable[..., Any]](command: F) -> F:
+    """`--frame` and `--host`: act inside a child frame, which a page on another host may use."""
+    for option in (
+        click.option(
+            "--host",
+            default=None,
+            help=(
+                "Act inside the one child frame on this host (the order of the frames does not "
+                "matter); with --frame, refuse unless that frame is on this host."
+            ),
+        ),
+        click.option(
+            "--frame",
+            type=click.IntRange(min=1),
+            default=None,
+            help=(
+                "Act inside child frame N (see `browser frames`); with allowed_hosts declared "
+                "it must be on one."
+            ),
+        ),
+    ):
+        command = option(command)
+    return command
+
+
 def _field_options[F: Callable[..., Any]](command: F) -> F:
     """The options `browser fill`, `select` and `upload` share to single out one field."""
     options = [
@@ -785,7 +810,10 @@ def _field_options[F: Callable[..., Any]](command: F) -> F:
         click.option(
             "--host",
             default=None,
-            help="With --frame: refuse unless that frame is on this host (numbers can shift).",
+            help=(
+                "Work inside the one child frame on this host (the order of the frames does not "
+                "matter); with --frame, refuse unless that frame is on this host."
+            ),
         ),
         click.option(
             "--nth",
@@ -3177,6 +3205,7 @@ def browser_address(ctx: click.Context, task: str, as_json_flag: bool) -> None:
     help="Also record the click as the next step of the exploration draft, on this page "
     "(observe it first); checked before the click is made.",
 )
+@_frame_options
 @click.pass_context
 def browser_click(
     ctx: click.Context,
@@ -3188,9 +3217,18 @@ def browser_click(
     nth: int | None,
     expect_heading: str | None,
     record_page: str | None,
+    frame: int | None,
+    host: str | None,
 ) -> None:
-    """Click a control the task declared (never a submit or finalizing control)."""
+    """Click a control the task declared (never a submit or finalizing control).
+
+    For a page that renders its controls in a child frame on another host, --host (or
+    --frame) clicks inside that frame; the control must still be declared and the frame's host
+    allowed.
+    """
     as_json = _as_json(ctx, as_json_flag)
+    if record_page is not None and (frame is not None or host is not None):
+        raise click.UsageError("--record cannot be combined with --frame or --host")
     try:
         setup = load_browser_setup()
         if record_page is not None:
@@ -3198,7 +3236,16 @@ def browser_click(
                 setup, task, record_page, name, expect_heading=expect_heading, nth=nth, role=role
             )
         payload = click_task(
-            setup, task, name, role, wait_s, nth, expect_heading, wrong_role_fast=True
+            setup,
+            task,
+            name,
+            role,
+            wait_s,
+            nth,
+            expect_heading,
+            wrong_role_fast=True,
+            frame=frame,
+            host=host,
         )
     except Exception as exc:  # noqa: BLE001 - _browser_fail owns the mapping
         _browser_fail(exc, as_json=as_json, task=task)
@@ -3663,7 +3710,6 @@ def browser_fill(
     settle: bool,
 ) -> None:
     """Fill the field with that label and report the value it holds afterwards."""
-    _require_frame_for_host(frame, host)
     json_mode = _as_json(ctx, as_json_flag)
     secret = _private_value(value, from_stdin, "Value", as_json=json_mode)
     if value is None:
@@ -5149,14 +5195,27 @@ def browser_model_versions(ctx: click.Context, task: str, as_json_flag: bool) ->
     show_default=True,
     help="What the thing to choose is.",
 )
+@_frame_options
 @click.pass_context
 def browser_pick(
-    ctx: click.Context, task: str, text: str, as_json_flag: bool, nth: int | None, role: str
+    ctx: click.Context,
+    task: str,
+    text: str,
+    as_json_flag: bool,
+    nth: int | None,
+    role: str,
+    frame: int | None,
+    host: str | None,
 ) -> None:
-    """Choose a row, option or cell by its exact text, such as a search result."""
+    """Choose a row, option or cell by its exact text, such as a search result.
+
+    --host (or --frame) chooses inside a child frame on another host.
+    """
     as_json = _as_json(ctx, as_json_flag)
     try:
-        payload = pick_task(load_browser_setup(), task, text, nth=nth, role=role)
+        payload = pick_task(
+            load_browser_setup(), task, text, nth=nth, role=role, frame=frame, host=host
+        )
     except Exception as exc:  # noqa: BLE001 - _browser_fail owns the mapping
         _browser_fail(exc, as_json=as_json, task=task)
     if as_json:
@@ -5186,7 +5245,6 @@ def browser_press(
     role: str | None,
 ) -> None:
     """Press a key in a field (Enter is refused: it submits a form)."""
-    _require_frame_for_host(frame, host)
     _browser_action(
         ctx,
         as_json_flag,
@@ -5562,7 +5620,6 @@ def browser_options(
     role: str | None,
 ) -> None:
     """List every option of the dropdown with that label, choosing none."""
-    _require_frame_for_host(frame, host)
     as_json = _as_json(ctx, as_json_flag)
     try:
         payload = options_task(
@@ -5624,7 +5681,6 @@ def browser_inspect(
     watch: float | None,
 ) -> None:
     """Facts about one element (class names, visibility, state) or the page's resources."""
-    _require_frame_for_host(frame, host)
     if requests == (label is not None):
         raise click.UsageError("give a LABEL to inspect, or --requests (not both, not neither)")
     if watch is not None and not requests:
@@ -5720,7 +5776,6 @@ def browser_select(
     settle: bool,
 ) -> None:
     """Choose an option in the dropdown (native select or combobox) with that label."""
-    _require_frame_for_host(frame, host)
     _field_action(
         ctx,
         as_json_flag,
@@ -5779,7 +5834,6 @@ def browser_upload(
     settle: bool,
 ) -> None:
     """Attach an existing file to the file field with that label."""
-    _require_frame_for_host(frame, host)
     _field_action(
         ctx,
         as_json_flag,
@@ -5825,7 +5879,6 @@ def browser_verify(
     role: str | None,
 ) -> None:
     """Check whether a field holds the expected value, without ever printing the value."""
-    _require_frame_for_host(frame, host)
     as_json = _as_json(ctx, as_json_flag)
     wanted = _private_value(expected, from_stdin, "Expected value", as_json=as_json)
     _require_value(wanted, "a value to compare with", as_json=as_json)

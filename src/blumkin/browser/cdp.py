@@ -556,8 +556,10 @@ class FieldTarget:
     `role` looks the field up by accessible role and name instead of by label, `exact` matches
     the whole label (the default is a case-insensitive substring), and `nth` (1-based, DOM
     order) picks one of several matches. `frame` is a child frame number (see `frames`) and
-    `frame_host` pins the host that frame must be on; `is_allowed` is the task's host check,
-    applied to the frame before anything is touched.
+    `frame_host` pins the host that frame must be on; with `frame_host` alone the frame is
+    the one child frame on that host (refused when several are), so the order the frames are
+    listed in does not matter. `is_allowed` is the task's host check, applied to the frame
+    before anything is touched. `click` and `pick` use the same frame narrowing.
     """
 
     exact: bool = False
@@ -567,8 +569,24 @@ class FieldTarget:
     nth: int | None = None
     role: str | None = None
 
+    @property
+    def in_frame(self) -> bool:
+        """True when the action is inside a child frame, named by number, by host or both."""
+        return self.frame is not None or self.frame_host is not None
+
+
+class NoSuchFrameError(BrowserActionError):
+    """No child frame matches yet (none on the page, a number out of range, or no such host).
+
+    A frame can attach late, so a caller that waits retries on this and on nothing else.
+    """
+
 
 DEFAULT_FRAME_WAIT_S = 30.0
+
+#: How long an action waits for a child frame that is still attaching (a read or a fill into a
+#: frame the page has only just added); `click --wait` keeps its own, longer deadline.
+FRAME_ATTACH_WAIT_S = 5.0
 
 
 DEFAULT_SCROLL_MAX_STEPS = 400
@@ -950,17 +968,21 @@ class PlaywrightDriver:
         role: str,
         vet: Callable[[ControlInfo], None],
         nth: int | None = None,
+        frame: FieldTarget | None = None,
     ) -> None:
         """Resolve one element, let `vet` inspect that very element, then click it.
 
         Inspecting and clicking the same element handle leaves no window in which the page
         could swap in a different element between the check and the click. With `nth` (1-based,
         DOM order) a name the page legitimately repeats is narrowed to that one match; without
-        it, more than one match is refused.
+        it, more than one match is refused. With `frame` the element is looked up inside that
+        child frame, whose host is checked again right before the click.
         """
-        handle = self._resolve(name, role, nth)
+        scope = self._scope(frame) if frame is not None else self._page
+        handle = self._resolve(name, role, nth, scope=scope)
         try:
             vet(self._describe(handle))
+            self._recheck_owner_frame(handle, frame)
             # A swallowed submit never commits a navigation, so do not wait for one.
             handle.click(timeout=self._timeout_ms, no_wait_after=True)
         except _playwright_error() as exc:
@@ -1007,6 +1029,7 @@ class PlaywrightDriver:
         vet: Callable[[ControlInfo], None],
         nth: int | None = None,
         prefix: bool = False,
+        frame: FieldTarget | None = None,
     ) -> None:
         """Choose a row (or cell) by its text; `vet` also learns whether it holds a control.
 
@@ -1019,7 +1042,8 @@ class PlaywrightDriver:
         it would take the click too, so `holds_controls` tells the guard when the row holds,
         sits inside or is made of one (see `_PICK_BLOCKERS_JS`).
         """
-        handle, locator = self._resolve_with_locator(name, role, nth, prefix=prefix)
+        scope = self._scope(frame) if frame is not None else self._page
+        handle, locator = self._resolve_with_locator(name, role, nth, prefix=prefix, scope=scope)
         try:
             info = dataclasses.replace(
                 self._describe(handle), holds_controls=bool(handle.evaluate(_PICK_BLOCKERS_JS))
@@ -1031,12 +1055,12 @@ class PlaywrightDriver:
                 # snapshot is read through that mark: a page that swaps in another element
                 # while it is read (even one that puts the original back) has no marked element
                 # to show, so the names checked are only ever the clicked element's.
-                # (A pick is always a lookup in the page's own document, as `_resolve` makes it,
-                # so the marked element is looked up there too.)
+                # (The marked element is looked up in the same scope the element was found in:
+                # the page, or the one child frame chosen for this pick.)
                 token = uuid.uuid4().hex
                 handle.evaluate("(e, t) => e.setAttribute('data-blumkin-pick', t)", token)
                 try:
-                    marked = self._page.locator(f'[data-blumkin-pick="{token}"]')
+                    marked = scope.locator(f'[data-blumkin-pick="{token}"]')
                     shown = str(marked.aria_snapshot(timeout=self._timeout_ms))
                     again = marked.element_handle(timeout=self._timeout_ms)
                     if not handle.evaluate("(a, b) => a === b", again):
@@ -1048,7 +1072,7 @@ class PlaywrightDriver:
                     # Every element that carries the token, not only the original: a page that
                     # clones the element while it is read copies the attribute with it.
                     with contextlib.suppress(_playwright_error()):
-                        self._page.evaluate(
+                        scope.evaluate(
                             "t => document.querySelectorAll('[data-blumkin-pick]').forEach("
                             "e => { if (e.getAttribute('data-blumkin-pick') === t) "
                             "e.removeAttribute('data-blumkin-pick'); })",
@@ -1061,6 +1085,7 @@ class PlaywrightDriver:
                     and len(shown) <= _PICK_SNAPSHOT_CHARS,
                 )
             vet(info)
+            self._recheck_owner_frame(handle, frame)
             handle.click(timeout=self._timeout_ms, no_wait_after=True)
         except _playwright_error() as exc:
             raise self._action_error(f"pick the {role} named {name!r}", exc) from exc
@@ -1402,9 +1427,18 @@ class PlaywrightDriver:
             self._page.wait_for_timeout(_STUCK_POLL_MS)
 
     def matching_roles(
-        self, name: str, roles: Sequence[str], wait_s: float, nth: int | None = None
+        self,
+        name: str,
+        roles: Sequence[str],
+        wait_s: float,
+        nth: int | None = None,
+        frame: FieldTarget | None = None,
     ) -> tuple[str, ...]:
         """The roles in which a control named `name` exists, waiting up to `wait_s` for one.
+
+        With `frame` the count is made inside that child frame, which is waited for like the
+        control: a frame that attaches late is found, while one on a host the task does not
+        allow is refused at once.
 
         Polls the page's own accessibility tree (a count, not a click), so a wrong role or a
         missing control is reported after `wait_s`, not after the 30 second action timeout.
@@ -1418,13 +1452,25 @@ class PlaywrightDriver:
         deadline = time.monotonic() + clamp_wait(wait_s)
         short: tuple[int, str] | None = None
         while True:
+            try:
+                if frame is None:
+                    scope = self._page
+                else:
+                    # Finding the frame asks DevTools, which may never answer.
+                    with self._bounded(self._call_deadline_s(), "find the frame"):
+                        scope = self._scope(frame, wait_s=0.0)
+            except NoSuchFrameError:
+                if time.monotonic() >= deadline:
+                    raise
+                self._pause()
+                continue
             found: list[str] = []
             present: list[tuple[str, int]] = []
             for role in roles:
                 try:
                     # Each count is bounded, not the whole wait, which `--wait` sets.
                     with self._bounded(self._call_deadline_s(), "count the controls"):
-                        count = int(self._page.get_by_role(role, name=name, exact=True).count())
+                        count = int(scope.get_by_role(role, name=name, exact=True).count())
                 except _playwright_error() as exc:
                     raise self._action_error(f"look for a control named {name!r}", exc) from exc
                 if nth is not None:
@@ -3074,24 +3120,44 @@ class PlaywrightDriver:
             own_names_complete=bool(raw.get("ownComplete", True)),
         )
 
-    def _resolve(self, name: str, role: str, nth: int | None, *, prefix: bool = False) -> Any:
+    def _resolve(
+        self,
+        name: str,
+        role: str,
+        nth: int | None,
+        *,
+        prefix: bool = False,
+        scope: Any = None,
+    ) -> Any:
         """The one element of `role` named exactly `name` (the `nth` match when given).
 
         With `prefix` its name only has to start with `name` (case-sensitive): a list row whose
         name carries a date or an author after the text the caller knows.
         """
-        return self._resolve_with_locator(name, role, nth, prefix=prefix)[0]
+        return self._resolve_with_locator(name, role, nth, prefix=prefix, scope=scope)[0]
 
     def _resolve_with_locator(
-        self, name: str, role: str, nth: int | None, *, prefix: bool = False
+        self,
+        name: str,
+        role: str,
+        nth: int | None,
+        *,
+        prefix: bool = False,
+        scope: Any = None,
     ) -> tuple[Any, Any]:
-        """The element `_resolve` finds, and the locator that found it."""
+        """The element `_resolve` finds, and the locator that found it.
+
+        `scope` is the page (the default) or the one child frame the caller already chose, so
+        the lookup and everything done with the element use the same frame.
+        """
         self._require_open()
+        if scope is None:
+            scope = self._page
         try:
             if prefix:
-                locator = self._page.get_by_role(role, name=re.compile(f"^{re.escape(name)}"))
+                locator = scope.get_by_role(role, name=re.compile(f"^{re.escape(name)}"))
             else:
-                locator = self._page.get_by_role(role, name=name, exact=True)
+                locator = scope.get_by_role(role, name=name, exact=True)
             if nth is not None:
                 # `nth` is not strict like a plain lookup, so look again right before the
                 # click: the page may have changed since `matching_roles` counted.
@@ -3245,17 +3311,31 @@ class PlaywrightDriver:
             return None
         return None if value is None else str(value)[:_MAX_READ_BACK]
 
-    def _scope(self, target: FieldTarget) -> Any:
-        """The page, or the child frame `target` names (refused unless its host is allowed)."""
-        if target.frame is None:
+    def _scope(self, target: FieldTarget, *, wait_s: float = FRAME_ATTACH_WAIT_S) -> Any:
+        """The page, or the child frame `target` names (refused unless its host is allowed).
+
+        A frame that is still attaching (not there yet, or there with no address yet) is waited
+        for up to `wait_s`; a frame that is on a disallowed host, or one of several on a host,
+        is refused at once. `matching_roles` passes 0 because it keeps its own, longer wait.
+        """
+        if not target.in_frame:
             return self._page
         if target.is_allowed is None:
             raise BrowserActionError("Expected allowed hosts to use a frame, got none")
-        frame = self._child_frame(target.frame, target.is_allowed, target.frame_host)
+        deadline = time.monotonic() + clamp_wait(wait_s)
+        while True:
+            try:
+                frame = self._child_frame(target.frame, target.is_allowed, target.frame_host)
+                break
+            except NoSuchFrameError:
+                if time.monotonic() >= deadline:
+                    raise
+                self._pause()
         if not hasattr(frame, "get_by_label"):
             # A cross-origin frame reached over its own DevTools socket can be read, not driven.
+            which = target.frame if target.frame is not None else target.frame_host
             raise BrowserActionError(
-                f"Expected frame {target.frame} to accept input, got a frame that can only be read"
+                f"Expected frame {which} to accept input, got a frame that can only be read"
             )
         return frame
 
@@ -3353,16 +3433,29 @@ class PlaywrightDriver:
         except _playwright_error():
             return None
 
+    def _recheck_owner_frame(self, handle: Any, target: FieldTarget | None) -> None:
+        """Right before a click in a frame: the frame the element sits in is still allowed.
+
+        The element's own frame is checked, not a fresh lookup of the frame by number or host,
+        so a page that shifted its frames cannot make the check pass on one frame while the
+        click lands in another.
+        """
+        if target is None or not target.in_frame or target.is_allowed is None:
+            return
+        owner = handle.owner_frame()
+        if owner is None:
+            raise BrowserActionError("Expected the element's frame to still exist, got none")
+        self._still_allowed(owner, target)
+
     def _still_allowed(self, scope: Any, target: FieldTarget) -> None:
         """Check a frame's host again right before a write: a frame can navigate while waited on."""
-        if target.frame is not None and target.is_allowed is not None:
+        if target.in_frame and target.is_allowed is not None:
             self._require_allowed_frame_host(scope, target.is_allowed)
             pinned = target.frame_host
             host = _web_host(scope.url)
             if pinned is not None and host.lower() != pinned.strip().lower():
                 raise BrowserActionError(
-                    f"Expected frame {target.frame} to stay on {pinned!r}, got {host!r}; "
-                    "list the frames again"
+                    f"Expected the frame to stay on {pinned!r}, got {host!r}; list the frames again"
                 )
 
     def _action_error(self, what: str, exc: Exception) -> BrowserActionError:
@@ -3372,22 +3465,52 @@ class PlaywrightDriver:
         )
 
     def _child_frame(
-        self, index: int, is_allowed: Callable[[str], bool], expect_host: str | None = None
+        self,
+        index: int | None,
+        is_allowed: Callable[[str], bool],
+        expect_host: str | None = None,
     ) -> Any:
         """Child frame number `index` (1-based), refused unless its host is allowed.
 
         `expect_host` pins the frame the caller meant: frame numbers shift when the page adds
-        or reloads a frame, so a different frame at that number is refused.
+        or reloads a frame, so a different frame at that number is refused. With no `index`,
+        `expect_host` alone picks the frame: the one child frame on that host, refused when
+        there are none or several (a number then says which).
         """
         self._require_open()
         frames = self._child_frames()
+        if index is None:
+            if expect_host is None:
+                raise BrowserActionError("Expected a frame number or a frame host, got neither")
+            wanted = expect_host.strip().lower()
+            on_host = [frame for frame in frames if _web_host(frame.url).lower() == wanted]
+            if not on_host:
+                raise NoSuchFrameError(
+                    f"Expected a child frame on {expect_host!r}, got none; "
+                    "list the frames with `browser frames`"
+                )
+            if len(on_host) > 1:
+                raise BrowserActionError(
+                    f"Expected one child frame on {expect_host!r}, got {len(on_host)}; "
+                    "pass --frame N as well (see `browser frames`)"
+                )
+            frame = on_host[0]
+            self._require_allowed_frame_host(frame, is_allowed)
+            return frame
         if not frames:
-            raise BrowserActionError("Expected a child frame, got no child frames on the page")
+            raise NoSuchFrameError("Expected a child frame, got no child frames on the page")
         if not 1 <= index <= len(frames):
-            raise BrowserActionError(
+            raise NoSuchFrameError(
                 f"Expected a frame number between 1 and {len(frames)}, got {index}"
             )
         frame = frames[index - 1]
+        if str(frame.url or "") in ("", "about:blank"):
+            # An attached frame reports no address for a moment; that is not a refusal (a
+            # data: or blob: frame, which stays one, has an address).
+            try:
+                self._require_allowed_frame_host(frame, is_allowed)
+            except BrowserActionError as err:
+                raise NoSuchFrameError(str(err)) from err
         self._require_allowed_frame_host(frame, is_allowed)
         host = _web_host(frame.url)
         if expect_host is not None and host.lower() != expect_host.strip().lower():
@@ -3605,6 +3728,7 @@ class RawBrowserDriver(Protocol):
         role: str,
         vet: Callable[[ControlInfo], None],
         nth: int | None = None,
+        frame: FieldTarget | None = None,
     ) -> None: ...
 
     def checked_download(
@@ -3624,6 +3748,7 @@ class RawBrowserDriver(Protocol):
         vet: Callable[[ControlInfo], None],
         nth: int | None = None,
         prefix: bool = False,
+        frame: FieldTarget | None = None,
     ) -> None: ...
 
     def close(self) -> None: ...
@@ -3666,7 +3791,12 @@ class RawBrowserDriver(Protocol):
     ) -> None: ...
 
     def matching_roles(
-        self, name: str, roles: Sequence[str], wait_s: float, nth: int | None = None
+        self,
+        name: str,
+        roles: Sequence[str],
+        wait_s: float,
+        nth: int | None = None,
+        frame: FieldTarget | None = None,
     ) -> tuple[str, ...]: ...
 
     def raw_press(self, label: str, key: str, target: FieldTarget | None = None) -> None: ...

@@ -64,12 +64,20 @@ class _Raw:
         #: The `nth` each lookup and each click was given.
         self.nths: list[int | None] = []
         self.prefixes: list[bool] = []
+        #: The frame target each lookup and each click or pick was given (None for the page).
+        self.frames: list[Any] = []
         self.url = "https://erp.example.com/expenses"
 
     def matching_roles(
-        self, name: str, roles: Sequence[str], wait_s: float, nth: int | None = None
+        self,
+        name: str,
+        roles: Sequence[str],
+        wait_s: float,
+        nth: int | None = None,
+        frame: Any = None,
     ) -> tuple[str, ...]:
         self.probes.append((name, tuple(roles), wait_s))
+        self.frames.append(frame)
         self.nths.append(nth)
         present = self.present.get(name, tuple(roles) if len(roles) == 1 else ("button",))
         return tuple(role for role in roles if role in present)
@@ -112,17 +120,25 @@ class _Raw:
         vet: Callable[[ControlInfo], None],
         nth: int | None = None,
         prefix: bool = False,
+        frame: Any = None,
     ) -> None:
         vet(self.controls.get(name, _PLAIN))
         self.nths.append(nth)
+        self.frames.append(frame)
         self.prefixes.append(prefix)
         self.calls.append(("pick", role, name))
 
     def checked_click(
-        self, name: str, role: str, vet: Callable[[ControlInfo], None], nth: int | None = None
+        self,
+        name: str,
+        role: str,
+        vet: Callable[[ControlInfo], None],
+        nth: int | None = None,
+        frame: Any = None,
     ) -> None:
         vet(self.controls.get(name, _PLAIN))
         self.nths.append(nth)
+        self.frames.append(frame)
         self.calls.append(("click", role, name))
 
     def dismiss(self) -> None:
@@ -1194,12 +1210,12 @@ def test_select_refuses_a_finalizing_label_or_option_before_the_page_is_touched(
     assert raw.calls == []
 
 
-def test_a_bad_nth_or_a_host_without_a_frame_is_refused_before_the_page_is_touched() -> None:
+def test_a_bad_nth_is_refused_before_the_page_is_touched() -> None:
     from blumkin.browser.cdp import FieldTarget
 
     raw, driver = _guard()
 
-    for target in (FieldTarget(nth=0), FieldTarget(nth=True), FieldTarget(frame_host="a.example")):
+    for target in (FieldTarget(nth=0), FieldTarget(nth=True)):
         with pytest.raises(ValueError, match="Expected"):
             driver.fill("Date", "x", target)
         with pytest.raises(ValueError, match="Expected"):
@@ -2689,3 +2705,80 @@ def test_a_click_with_a_role_given_adds_no_pick_hint() -> None:
     with pytest.raises(BrowserActionError) as error:
         driver.click("Microsoft Entra ID P1", "button")
     assert "pick" not in str(error.value)
+
+
+def test_click_and_pick_pass_the_frame_target_to_the_page_and_never_loosen_the_policy() -> None:
+    from blumkin.browser.cdp import FieldTarget
+
+    raw, driver = _guard("Add filter")
+    target = FieldTarget(frame_host="a.example.com", is_allowed=lambda _host: True)
+
+    raw.controls["Boston"] = ControlInfo(tag="tr", input_type="", in_form=False)
+
+    driver.click("Add filter", "button", 0.0, frame=target)
+    driver.pick("Boston", "row", frame=target)
+
+    assert raw.frames.count(target) >= 3  # the lookup, the click and the pick
+    assert [c[0] for c in raw.calls if c[0] in ("click", "pick")] == ["click", "pick"]
+
+
+def test_a_finalizing_control_is_refused_in_a_frame_before_the_page_is_touched() -> None:
+    from blumkin.browser.cdp import FieldTarget
+
+    raw, driver = _guard("Submit report")
+    target = FieldTarget(frame=1, is_allowed=lambda _host: True)
+
+    with pytest.raises(SubmitBlockedError):
+        driver.click("Submit report", "button", 0.0, frame=target)
+
+    assert [c for c in raw.calls if c[0] == "click"] == []
+
+
+def test_the_role_and_pick_hints_look_in_the_same_frame_as_the_click() -> None:
+    from blumkin.browser.cdp import FieldTarget
+
+    raw, driver = _guard("Add filter")
+    target = FieldTarget(frame_host="a.example.com", is_allowed=lambda _host: True)
+    raw.present["Add filter"] = ()  # no such control anywhere: the click fails and hints
+
+    with pytest.raises(BrowserActionError):
+        driver.click("Add filter", None, 0.0, frame=target)
+
+    # The lookup and both hint probes (other roles, grid rows) all searched that frame.
+    assert raw.frames and all(found is target for found in raw.frames)
+
+
+def test_a_frame_that_attaches_after_the_role_grace_is_still_waited_for() -> None:
+    from blumkin.browser.cdp import FieldTarget, NoSuchFrameError
+
+    raw, driver = _guard("Add filter")
+    target = FieldTarget(frame_host="a.example.com", is_allowed=lambda _host: True)
+    calls: list[float] = []
+    real = raw.matching_roles
+
+    def late(name: str, roles: Any, wait_s: float, nth: Any = None, frame: Any = None) -> Any:
+        calls.append(wait_s)
+        if len(calls) == 1:
+            raise NoSuchFrameError("Expected a child frame on 'a.example.com', got none")
+        return real(name, roles, wait_s, nth, frame)
+
+    raw.matching_roles = late  # type: ignore[method-assign]
+    found = driver.click("Add filter", "button", 30.0, wrong_role_fast=True, frame=target)
+
+    assert found == "button"
+    # The grace first, then (after a no-wait look at other roles) what is left of the wait.
+    assert calls[0] == 5.0 and calls[-1] > 20.0
+
+
+def test_a_frame_that_never_attaches_says_so_after_the_whole_wait() -> None:
+    from blumkin.browser.cdp import FieldTarget, NoSuchFrameError
+
+    raw, driver = _guard("Add filter")
+    target = FieldTarget(frame_host="a.example.com", is_allowed=lambda _host: True)
+
+    def never(*_args: Any, **_kwargs: Any) -> Any:
+        raise NoSuchFrameError("Expected a child frame on 'a.example.com', got none")
+
+    raw.matching_roles = never  # type: ignore[method-assign]
+    with pytest.raises(NoSuchFrameError):
+        driver.click("Add filter", "button", 30.0, wrong_role_fast=True, frame=target)

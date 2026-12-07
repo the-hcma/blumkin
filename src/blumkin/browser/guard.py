@@ -49,6 +49,7 @@ from blumkin.browser.cdp import (
     FieldTarget,
     FrameCapture,
     FrameInfo,
+    NoSuchFrameError,
     OptionsListing,
     PageSettled,
     PageText,
@@ -268,8 +269,13 @@ class GuardedDriver:
         *,
         nth: int | None = None,
         wrong_role_fast: bool = False,
+        frame: FieldTarget | None = None,
     ) -> str:
         """Click a declared control and return the role it was found in.
+
+        With `frame` (a child frame by number, by host or both) the control is looked up and
+        clicked inside that frame, whose host the task must allow; the control must still be
+        declared, and a finalizing name is still refused, in any frame.
 
         With no `role`, the control is looked up by name across the clickable roles and must
         be in exactly one of them. The policy is checked before the page is touched, and the
@@ -286,9 +292,17 @@ class GuardedDriver:
         """
         if nth is not None and (isinstance(nth, bool) or not isinstance(nth, int) or nth < 1):
             raise ValueError(f"Expected nth to be a positive whole number, got {nth!r}")
-        chosen, action = self._locate(name, role, wait_s, nth, wrong_role_fast=wrong_role_fast)
+        self._check_target(frame)
+        chosen, action = self._locate(
+            name, role, wait_s, nth, wrong_role_fast=wrong_role_fast, frame=frame
+        )
+        extra: dict[str, Any] = {"frame": frame} if frame is not None else {}
         self._raw.checked_click(
-            name, chosen, lambda info: self._vet_control(action, info, name, chosen), nth=nth
+            name,
+            chosen,
+            lambda info: self._vet_control(action, info, name, chosen),
+            nth=nth,
+            **extra,
         )
         return chosen
 
@@ -387,7 +401,12 @@ class GuardedDriver:
         self._raw.mark_window(task, hosts, blocked)
 
     def pick(
-        self, text: str, role: str = "row", nth: int | None = None, prefix: bool = False
+        self,
+        text: str,
+        role: str = "row",
+        nth: int | None = None,
+        prefix: bool = False,
+        frame: FieldTarget | None = None,
     ) -> None:
         """Choose the row or cell whose text is exactly `text`, such as a search result.
 
@@ -404,6 +423,7 @@ class GuardedDriver:
         dialog's own `OK` is still an ordinary declared click.
         """
         action = f"pick {text!r}"
+        self._check_target(frame)
         if role not in PICK_ROLES:
             raise self._refuse(action, f"the role {role!r} is not a row or a cell")
         if nth is not None and (isinstance(nth, bool) or not isinstance(nth, int) or nth < 1):
@@ -429,7 +449,8 @@ class GuardedDriver:
                 )
             self._vet_control(action, info, None, role)
 
-        self._raw.checked_pick(text, role, vet, nth=nth, prefix=prefix)
+        extra: dict[str, Any] = {"frame": frame} if frame is not None else {}
+        self._raw.checked_pick(text, role, vet, nth=nth, prefix=prefix, **extra)
 
     def pick_account(
         self,
@@ -620,8 +641,6 @@ class GuardedDriver:
         nth = target.nth
         if nth is not None and (isinstance(nth, bool) or not isinstance(nth, int) or nth < 1):
             raise ValueError(f"Expected nth to be a positive whole number, got {nth!r}")
-        if target.frame_host is not None and target.frame is None:
-            raise ValueError("Expected a frame number with a frame host, got none")
         if target.role is not None and target.role not in FIELD_ROLES:
             raise ValueError(
                 f"Expected a field role ({', '.join(sorted(FIELD_ROLES))}), got {target.role!r}"
@@ -637,6 +656,7 @@ class GuardedDriver:
         confirm_ok: bool = True,
         declared_only: bool = False,
         wrong_role_fast: bool = False,
+        frame: FieldTarget | None = None,
     ) -> tuple[str, str]:
         """Check the policy, then find `name` on the page: (the role it is in, the action)."""
         action = f"click {name!r}"
@@ -644,6 +664,7 @@ class GuardedDriver:
             name, role, confirm_ok=confirm_ok, declared_only=declared_only, resolving=True
         )
         roles = (role,) if role is not None else tuple(sorted(CLICKABLE_ROLES))
+        extra: dict[str, Any] = {"frame": frame} if frame is not None else {}
         label = role if role is not None else "control"
         if wrong_role_fast and role is not None and nth is None and wait_s > _ROLE_GRACE_S:
             # The page gets a short time to show the control in the role given. If it does not
@@ -651,22 +672,27 @@ class GuardedDriver:
             # than after the whole wait (#797). Not with `nth`: a list that is still rendering
             # has fewer than `nth` matches for a while, and that is waited out, not refused.
             began = time.monotonic()
-            found = self._raw.matching_roles(name, roles, _ROLE_GRACE_S, nth=nth)
+            try:
+                found = self._raw.matching_roles(name, roles, _ROLE_GRACE_S, nth=nth, **extra)
+            except NoSuchFrameError:
+                # The frame has not attached within the grace time: that says nothing about the
+                # role, so the rest of the wait goes on looking for it.
+                found = ()
             if not found:
-                hint = self._other_role_hint(name, role, flag=True)
+                hint = self._other_role_hint(name, role, flag=True, frame=frame)
                 if hint:
                     raise BrowserActionError(f"Expected a {label} named {name!r}, got none{hint}")
                 # What the look at the other roles took counts toward the wait asked for.
                 left = wait_s - (time.monotonic() - began)
-                found = self._raw.matching_roles(name, roles, max(left, 0.0), nth=nth)
+                found = self._raw.matching_roles(name, roles, max(left, 0.0), nth=nth, **extra)
         else:
-            found = self._raw.matching_roles(name, roles, wait_s, nth=nth)
+            found = self._raw.matching_roles(name, roles, wait_s, nth=nth, **extra)
         if not found:
             tried = "" if role is not None else f" in any of {', '.join(roles)}"
             raise BrowserActionError(
                 f"Expected a {label} named {name!r} within {wait_s:g} seconds{tried}, got none"
-                f"{self._pick_hint(name, role)}"
-                f"{self._other_role_hint(name, role, flag=wrong_role_fast)}"
+                f"{self._pick_hint(name, role, frame=frame)}"
+                f"{self._other_role_hint(name, role, flag=wrong_role_fast, frame=frame)}"
             )
         if len(found) > 1:
             raise BrowserActionError(
@@ -677,19 +703,28 @@ class GuardedDriver:
             self.check_click(name, resolved, confirm_ok=confirm_ok, declared_only=declared_only)
         return resolved, action
 
-    def _other_role_hint(self, name: str, role: str | None, *, flag: bool = False) -> str:
+    def _other_role_hint(
+        self,
+        name: str,
+        role: str | None,
+        *,
+        flag: bool = False,
+        frame: FieldTarget | None = None,
+    ) -> str:
         """Say so when `name` exists in a clickable role other than the `role` that was asked.
 
         A control is often a link where a button was expected (`Create Report`). With `flag`
         (the person typed the role, so `--role` is theirs to change) it names the option to
         pass; callers with a fixed or recorded role only say which role has the control. Looks
-        only (a count, never a click, no wait) and never raises.
+        only (a count, never a click, no wait) and never raises. With `frame` it looks in that
+        child frame, the one the click looks in, not in the top page.
         """
         if role is None:
             return ""
         others = tuple(sorted(CLICKABLE_ROLES - {role}))
+        extra: dict[str, Any] = {"frame": frame} if frame is not None else {}
         try:
-            found = self._raw.matching_roles(name, others, 0.0, nth=1)
+            found = self._raw.matching_roles(name, others, 0.0, nth=1, **extra)
         except BrowserActionError:
             return ""
         if not found:
@@ -698,7 +733,7 @@ class GuardedDriver:
         suffix = f", so try --role {found[0]}" if flag else ""
         return f"; a {shown} named {name!r} exists{suffix}"
 
-    def _pick_hint(self, name: str, role: str | None) -> str:
+    def _pick_hint(self, name: str, role: str | None, *, frame: FieldTarget | None = None) -> str:
         """Say so when `name` is a grid row, cell or row header, which `pick` chooses.
 
         A list page often opens an item by clicking its row, and that row is page data, not a
@@ -706,8 +741,9 @@ class GuardedDriver:
         """
         if role is not None:
             return ""
+        extra: dict[str, Any] = {"frame": frame} if frame is not None else {}
         try:
-            found = self._raw.matching_roles(name, tuple(sorted(PICK_ROLES)), 0.0, nth=1)
+            found = self._raw.matching_roles(name, tuple(sorted(PICK_ROLES)), 0.0, nth=1, **extra)
         except BrowserActionError:
             return ""
         if not found:
