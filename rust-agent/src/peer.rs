@@ -17,20 +17,10 @@
 use std::cell::RefCell;
 use std::os::unix::net::UnixStream;
 
-/// Most processes in a label: the client and its nearest ancestors.
-const MAX_DEPTH: usize = 4;
+// Public definitions, in lexicographic order within each kind, then the private ones.
+
 /// Longest label kept, so a hostile process name cannot grow the stats file.
 pub const MAX_CLIENT_CHARS: usize = 200;
-
-thread_local! {
-    static CURRENT: RefCell<Option<String>> = const { RefCell::new(None) };
-}
-
-/// What the OS says about one process.
-pub struct ProcessInfo {
-    pub name: String,
-    pub parent: i32,
-}
 
 /// Restores the previous client when the connection's work is over.
 pub struct ClientScope {
@@ -43,15 +33,10 @@ impl Drop for ClientScope {
     }
 }
 
-/// Makes `label` the client of this thread's work until the returned guard is dropped.
-pub fn enter(label: Option<String>) -> ClientScope {
-    let previous = CURRENT.with(|current| current.replace(label));
-    ClientScope { previous }
-}
-
-/// The client of the request this thread is serving, if known.
-pub fn current() -> Option<String> {
-    CURRENT.with(|current| current.borrow().clone())
+/// What the OS says about one process.
+pub struct ProcessInfo {
+    pub name: String,
+    pub parent: i32,
 }
 
 /// Builds `name (pid) < parent (parent pid) < ...` for `pid`, asking `lookup` about each process.
@@ -82,6 +67,30 @@ pub fn chain_label(pid: i32, lookup: impl Fn(i32) -> Option<ProcessInfo>) -> Str
     label.chars().take(MAX_CLIENT_CHARS).collect()
 }
 
+/// The client of the request this thread is serving, if known.
+pub fn current() -> Option<String> {
+    CURRENT.with(|current| current.borrow().clone())
+}
+
+/// The label for whoever holds the other end of `stream`, or `None` when the OS will not say.
+pub fn describe(stream: &UnixStream) -> Option<String> {
+    let pid = os::peer_pid(stream)?;
+    Some(chain_label(pid, os::lookup))
+}
+
+/// Makes `label` the client of this thread's work until the returned guard is dropped.
+pub fn enter(label: Option<String>) -> ClientScope {
+    let previous = CURRENT.with(|current| current.replace(label));
+    ClientScope { previous }
+}
+
+/// Most processes in a label: the client and its nearest ancestors.
+const MAX_DEPTH: usize = 4;
+
+thread_local! {
+    static CURRENT: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
 /// A process name without anything that could break a line or a terminal.
 fn clean(name: &str) -> String {
     let cleaned: String = name
@@ -93,12 +102,6 @@ fn clean(name: &str) -> String {
     } else {
         cleaned
     }
-}
-
-/// The label for whoever holds the other end of `stream`, or `None` when the OS will not say.
-pub fn describe(stream: &UnixStream) -> Option<String> {
-    let pid = os::peer_pid(stream)?;
-    Some(chain_label(pid, os::lookup))
 }
 
 #[cfg(target_os = "macos")]
