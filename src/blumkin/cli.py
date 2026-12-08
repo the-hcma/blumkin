@@ -604,30 +604,57 @@ def _presence_time(value: Any) -> str | None:
         return None
 
 
-def _presence_client(value: Any) -> str | None:
-    """A prompt's client label as safe terminal text, or `None` when there is none.
+def _presence_client(value: Any, limit: int = 200) -> str | None:
+    """A prompt's client label (or its `why`) as safe terminal text, or `None` when there is none.
 
-    The label comes from another process's name through a file, so control characters become `?`
-    and the length is bounded here as well as in the agent.
+    The text comes from another process's name through a file, so control characters become `?`
+    and the length is bounded here as well as in the agent. A `why` embeds a client label, so it
+    is allowed more room than the label itself (`_PRESENCE_WHY_LIMIT`, the agent's own cap).
     """
     if not isinstance(value, str) or not value:
         return None
-    return "".join(c if c.isprintable() else "?" for c in value[:200])
+    return "".join(c if c.isprintable() else "?" for c in value[:limit])
 
 
-def _presence_open_line(opened: Any, client: Any = None) -> list[str]:
+_PRESENCE_WHY_LIMIT = 512
+
+
+def _presence_open_line(opened: Any, client: Any = None, why: Any = None) -> list[str]:
     """A line for a prompt that is showing right now, so `status` does not omit it."""
     since = _presence_time(opened)
     if since is None:
         return []
     asked_by = _presence_client(client)
+    because = _presence_client(why, _PRESENCE_WHY_LIMIT)
     return [
-        f"presence_prompt_open_since: {since}" + (f" (asked by {asked_by})" if asked_by else "")
+        f"presence_prompt_open_since: {since}"
+        + (f" (asked by {asked_by})" if asked_by else "")
+        + (f" because {because}" if because else "")
     ]
 
 
+def _presence_lock_lines(recent: Any) -> list[str]:
+    """One line per recent lock: what ends the device's grant, and who sent it (issue #902)."""
+    if not isinstance(recent, list):
+        return []
+    lines: list[str] = []
+    for item in recent[:5]:
+        if not isinstance(item, dict):
+            continue
+        when = _presence_time(item.get("at"))
+        if when is None:
+            continue
+        sent_by = _presence_client(item.get("client")) or "client unknown"
+        lines.append(
+            f"presence_recent_lock: {when} {_presence_client(item.get('source')) or '?'} "
+            f"- sent by {sent_by}"
+        )
+    return lines
+
+
 def _presence_recent_lines(recent: Any) -> list[str]:
-    """One line per recent prompt: when, how it ended, which request and which client asked."""
+    """One line per recent prompt: when, how it ended, which request and which client asked, and
+    why a prompt was needed."""
     if not isinstance(recent, list):
         return []
     lines: list[str] = []
@@ -640,9 +667,11 @@ def _presence_recent_lines(recent: Any) -> list[str]:
         event = item.get("event")
         source = item.get("source")
         asked_by = _presence_client(item.get("client")) or "client unknown"
+        because = _presence_client(item.get("why"), _PRESENCE_WHY_LIMIT)
         lines.append(
             f"presence_recent_prompt: {when} {_presence_client(event) or '?'} "
             f"{_presence_client(source) or '?'} - asked by {asked_by}"
+            + (f" because {because}" if because else "")
         )
     return lines
 
@@ -679,7 +708,18 @@ def _presence_lines(presence: Any) -> list[str]:
         "presence_failed_24h: "
         f"{last_day.get('denied', 0)} denied, {last_day.get('timed_out', 0)} timed out, "
         f"{last_day.get('busy', 0)} busy, {last_day.get('interrupted', 0)} interrupted",
-        *_presence_open_line(presence.get("prompt_open_since"), presence.get("prompt_open_client")),
+        *_presence_open_line(
+            presence.get("prompt_open_since"),
+            presence.get("prompt_open_client"),
+            presence.get("prompt_open_why"),
+        ),
+        # An agent from before locks were counted does not report them: say nothing, not zero.
+        *(
+            [f"presence_locks_24h: {last_day['locked']}"]
+            if isinstance(last_day.get("locked"), int) and not isinstance(last_day["locked"], bool)
+            else []
+        ),
+        *_presence_lock_lines(presence.get("recent_locks")),
         *_presence_recent_lines(presence.get("recent_prompts")),
     ]
 

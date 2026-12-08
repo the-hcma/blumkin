@@ -146,7 +146,8 @@ pub fn run() {
     // Best-effort: wipe every cached secret before exiting rather than
     // just letting the process's memory go away, in case anything ever
     // reads this process's freed pages before the OS reclaims them.
-    cache.lock_all();
+    // Not a lock a client sent, so it is not recorded as one in the presence counters.
+    cache.wipe_for_exit();
     cleanup(&sock_path);
 }
 

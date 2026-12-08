@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 const MAX_EVENTS: usize = 10_000;
 /// Longest `source` kept per event: a profile name can approach the protocol's message limit, and
 /// 10,000 such events would otherwise be held in memory and rewritten to the file on every event.
-const MAX_SOURCE_CHARS: usize = 120;
+pub const MAX_SOURCE_CHARS: usize = 120;
 /// Last second of year 9999, the latest instant Python's `datetime` (which formats these for
 /// `agent status`) can hold. A timestamp past it in the file is corrupt, and is dropped on load.
 const MAX_TIMESTAMP: u64 = 253_402_300_799;
@@ -55,9 +55,12 @@ pub enum PresenceEvent {
     /// The agent went away while a prompt was open, so nobody knows how it ended. Only ever
     /// recorded when a later agent finds the file of one that died mid-prompt.
     Interrupted,
+    /// A client sent a lock, which ended the device's grant (and, for a profile lock, dropped that
+    /// profile's cached secret). Not a prompt: it is what makes the next request prompt.
+    Locked,
 }
 
-const ALL_EVENTS: [PresenceEvent; 7] = [
+const ALL_EVENTS: [PresenceEvent; 8] = [
     PresenceEvent::Fresh,
     PresenceEvent::Reused,
     PresenceEvent::Shared,
@@ -65,6 +68,7 @@ const ALL_EVENTS: [PresenceEvent; 7] = [
     PresenceEvent::TimedOut,
     PresenceEvent::Busy,
     PresenceEvent::Interrupted,
+    PresenceEvent::Locked,
 ];
 
 impl PresenceEvent {
@@ -77,6 +81,7 @@ impl PresenceEvent {
             PresenceEvent::TimedOut => "timed_out",
             PresenceEvent::Busy => "busy",
             PresenceEvent::Interrupted => "interrupted",
+            PresenceEvent::Locked => "locked",
         }
     }
 
@@ -99,6 +104,10 @@ struct Record {
     /// Which process asked, when the prompt was opened for a client the OS could describe
     /// (issue #902); `None` for an event with no prompt behind it, or an older file.
     client: Option<String>,
+    /// Why the grant was missing when a prompt opened (the agent's own account of it, for example
+    /// `after lock:all from python3.14 (4211), 41s earlier`); `None` for an event that is not a
+    /// prompt, or an older file.
+    why: Option<String>,
 }
 
 /// A prompt that is open right now.
@@ -106,6 +115,7 @@ struct Open {
     at: u64,
     source: String,
     client: Option<String>,
+    why: Option<String>,
 }
 
 struct State {
@@ -221,6 +231,7 @@ impl PresenceStats {
                 PresenceEvent::Interrupted,
                 &open.source,
                 open.client,
+                open.why,
             );
             let pending = self.snapshot(&mut state);
             drop(state);
@@ -230,11 +241,11 @@ impl PresenceStats {
 
     /// Notes that a prompt just opened for `source`. The file is written now, not when the prompt
     /// ends, so `status` shows the open prompt and a restart during it does not lose it.
-    pub fn prompt_started(&self, source: &str) {
-        self.prompt_started_at(now_secs(), source);
+    pub fn prompt_started(&self, source: &str, why: Option<&str>) {
+        self.prompt_started_at(now_secs(), source, why);
     }
 
-    fn prompt_started_at(&self, at: u64, source: &str) {
+    fn prompt_started_at(&self, at: u64, source: &str, why: Option<&str>) {
         let mut state = self
             .state
             .lock()
@@ -246,6 +257,7 @@ impl PresenceStats {
             // The client of the request this thread is serving, which is the one that opens the
             // prompt.
             client: crate::peer::current().map(|client| cap_client(&client)),
+            why: why.map(cap_why),
         });
         let pending = self.snapshot(&mut state);
         drop(state);
@@ -269,14 +281,20 @@ impl PresenceStats {
             return;
         }
         // A prompt is dated by when it opened, not by when the user answered it.
-        let (at, client) = match (event.shows_a_prompt(), state.open.take()) {
-            (true, Some(open)) => (open.at, open.client),
+        let (at, client, why) = match (event.shows_a_prompt(), state.open.take()) {
+            (true, Some(open)) => (open.at, open.client, open.why),
             (_, open) => {
                 state.open = open;
-                (at, None)
+                // A lock is attributed to the request that sent it, which is the one being
+                // served on this thread.
+                let client = (event == PresenceEvent::Locked)
+                    .then(crate::peer::current)
+                    .flatten()
+                    .map(|client| cap_client(&client));
+                (at, client, None)
             }
         };
-        Self::push(&mut state, at, event, source, client);
+        Self::push(&mut state, at, event, source, client, why);
         let pending = self.snapshot(&mut state);
         drop(state);
         self.persist(pending);
@@ -312,6 +330,7 @@ impl PresenceStats {
         event: PresenceEvent,
         source: &str,
         client: Option<String>,
+        why: Option<String>,
     ) {
         if event.shows_a_prompt() {
             // The newest, not the latest to arrive: a check that sampled its time and then paused
@@ -323,6 +342,7 @@ impl PresenceStats {
             event,
             source: cap_source(source),
             client,
+            why,
         });
         while state.records.len() > MAX_EVENTS {
             if let Some(dropped) = state.records.pop_front() {
@@ -387,8 +407,19 @@ impl PresenceStats {
                     "event": r.event.as_str(),
                     "source": r.source,
                     "client": r.client,
+                    "why": r.why,
                 })
             })
+            .collect();
+        // The newest locks, newest first, with who sent them: what ends a grant and so makes the
+        // next request prompt.
+        let locks: Vec<Value> = state
+            .records
+            .iter()
+            .rev()
+            .filter(|r| r.event == PresenceEvent::Locked)
+            .take(RECENT_PROMPTS)
+            .map(|r| json!({"at": r.at, "source": r.source, "client": r.client}))
             .collect();
         json!({
             "totals": Value::Object(totals),
@@ -400,7 +431,9 @@ impl PresenceStats {
             "truncated_7d": truncated(WEEK_SECS),
             "prompt_open_since": state.open.as_ref().map(|open| open.at),
             "prompt_open_client": state.open.as_ref().and_then(|open| open.client.clone()),
+            "prompt_open_why": state.open.as_ref().and_then(|open| open.why.clone()),
             "recent_prompts": recent,
+            "recent_locks": locks,
             "since": state.since,
         })
     }
@@ -433,12 +466,14 @@ fn parse_state(value: &Value) -> State {
                 .and_then(PresenceEvent::parse);
             let source = item.get("source").and_then(Value::as_str);
             let client = item.get("client").and_then(Value::as_str).map(cap_client);
+            let why = item.get("why").and_then(Value::as_str).map(cap_why);
             if let (Some(at), Some(event), Some(source)) = (at, event, source) {
                 records.push_back(Record {
                     at,
                     event,
                     source: cap_source(source),
                     client,
+                    why,
                 });
             }
         }
@@ -460,6 +495,7 @@ fn parse_state(value: &Value) -> State {
                 at,
                 source: cap_source(source),
                 client: open.get("client").and_then(Value::as_str).map(cap_client),
+                why: open.get("why").and_then(Value::as_str).map(cap_why),
             })
         }),
     }
@@ -477,7 +513,13 @@ fn render(state: &State) -> String {
         .records
         .iter()
         .map(|r| {
-            json!({"at": r.at, "event": r.event.as_str(), "source": r.source, "client": r.client})
+            json!({
+                "at": r.at,
+                "event": r.event.as_str(),
+                "source": r.source,
+                "client": r.client,
+                "why": r.why,
+            })
         })
         .collect();
     json!({
@@ -485,7 +527,7 @@ fn render(state: &State) -> String {
         "last_prompt": state.last_prompt,
         "evicted_through": state.evicted_through,
         "open": state.open.as_ref().map(|open| {
-            json!({"at": open.at, "source": open.source, "client": open.client})
+            json!({"at": open.at, "source": open.source, "client": open.client, "why": open.why})
         }),
         "totals": Value::Object(totals),
         "events": events,
@@ -502,12 +544,25 @@ fn cap_source(source: &str) -> String {
     source.chars().take(MAX_SOURCE_CHARS).collect()
 }
 
+/// Longest `why` kept. It embeds a lock's source and client label (up to `MAX_SOURCE_CHARS` and
+/// `peer::MAX_CLIENT_CHARS`) in a sentence, so it needs room for both and the words around them.
+pub const MAX_WHY_CHARS: usize = 512;
+
 /// A client label from the file or the OS, bounded and free of control characters: it ends up in a
 /// terminal through `agent status`.
 fn cap_client(client: &str) -> String {
-    client
-        .chars()
-        .take(crate::peer::MAX_CLIENT_CHARS)
+    clean_and_cap(client, crate::peer::MAX_CLIENT_CHARS)
+}
+
+/// The agent's account of why a prompt was needed, from the agent or the file: bounded and free of
+/// control characters like a client label, with room for the label it embeds.
+fn cap_why(why: &str) -> String {
+    clean_and_cap(why, MAX_WHY_CHARS)
+}
+
+fn clean_and_cap(text: &str, limit: usize) -> String {
+    text.chars()
+        .take(limit)
         .map(|c| if c.is_control() { '?' } else { c })
         .collect()
 }
@@ -691,7 +746,7 @@ mod tests {
         let stats = PresenceStats::persisted_at(path.clone());
         let huge = "x".repeat(1_000_000);
         stats.record_at(1, PresenceEvent::Fresh, &huge);
-        stats.prompt_started_at(2, &huge);
+        stats.prompt_started_at(2, &huge, None);
         let kept = stats.state.lock().unwrap();
         assert_eq!(kept.records[0].source.chars().count(), MAX_SOURCE_CHARS);
         assert_eq!(
@@ -706,7 +761,7 @@ mod tests {
     #[test]
     fn an_open_prompt_is_visible_and_the_outcome_is_dated_by_when_it_opened() {
         let stats = PresenceStats::in_memory();
-        stats.prompt_started_at(1_000, "unlock:work");
+        stats.prompt_started_at(1_000, "unlock:work", None);
         assert_eq!(stats.summary_at(1_005)["prompt_open_since"], 1_000);
         // Answered 90 seconds later: the prompt still belongs to the moment it opened.
         stats.record_at(1_090, PresenceEvent::Fresh, "unlock:work");
@@ -720,7 +775,7 @@ mod tests {
     fn a_restart_during_a_prompt_counts_it_as_interrupted() {
         let path = scratch("interrupted");
         let first = PresenceStats::persisted_at(path.clone());
-        first.prompt_started_at(700, "unlock:commons");
+        first.prompt_started_at(700, "unlock:commons", None);
         // The agent dies here: nothing records an outcome.
         drop(first);
         let second = PresenceStats::persisted_at(path.clone());
@@ -739,7 +794,7 @@ mod tests {
     #[test]
     fn an_abandoned_prompt_is_counted_once_and_no_longer_open() {
         let stats = PresenceStats::in_memory();
-        stats.prompt_started_at(1_000, "unlock:work");
+        stats.prompt_started_at(1_000, "unlock:work", None);
         stats.prompt_abandoned();
         stats.prompt_abandoned();
         let summary = stats.summary_at(1_010);
@@ -823,7 +878,7 @@ mod tests {
         stats.record_at(1_000, PresenceEvent::Fresh, "unlock:work");
         assert_eq!(stats.summary_at(1_010)["totals"]["fresh"], u64::MAX);
         stats.state.lock().unwrap().totals[PresenceEvent::Interrupted.index()] = u64::MAX;
-        stats.prompt_started_at(1_020, "unlock:work");
+        stats.prompt_started_at(1_020, "unlock:work", None);
         stats.prompt_abandoned();
         assert_eq!(stats.summary_at(1_030)["totals"]["interrupted"], u64::MAX);
     }
@@ -833,7 +888,7 @@ mod tests {
         let stats = PresenceStats::in_memory();
         {
             let _client = crate::peer::enter(Some("python3.14 (7) < claude (3)".to_string()));
-            stats.prompt_started_at(1_000, "unlock:work");
+            stats.prompt_started_at(1_000, "unlock:work", None);
             assert_eq!(
                 stats.summary_at(1_001)["prompt_open_client"],
                 "python3.14 (7) < claude (3)"
@@ -872,7 +927,7 @@ mod tests {
         let first = PresenceStats::persisted_at(path.clone());
         {
             let _client = crate::peer::enter(Some("blumkin (9) < zsh (2)".to_string()));
-            first.prompt_started_at(700, "unlock:commons");
+            first.prompt_started_at(700, "unlock:commons", None);
         }
         drop(first);
         let second = PresenceStats::persisted_at(path.clone());
@@ -910,5 +965,64 @@ mod tests {
         assert!(client.chars().count() <= crate::peer::MAX_CLIENT_CHARS);
         assert!(!client.chars().any(char::is_control));
         let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn locks_are_listed_newest_first_with_their_client_and_are_not_prompts() {
+        let stats = PresenceStats::in_memory();
+        for (at, who) in [(100u64, "a (1)"), (200, "b (2)"), (300, "c (3)")] {
+            let _client = crate::peer::enter(Some(who.to_string()));
+            stats.record_at(at, PresenceEvent::Locked, "lock:all");
+        }
+        stats.record_at(400, PresenceEvent::Fresh, "keychain");
+        let summary = stats.summary_at(500);
+        let locks = summary["recent_locks"].as_array().unwrap();
+        let clients: Vec<&str> = locks
+            .iter()
+            .map(|l| l["client"].as_str().unwrap())
+            .collect();
+        assert_eq!(clients, vec!["c (3)", "b (2)", "a (1)"]);
+        assert_eq!(summary["totals"]["locked"], 3);
+        assert_eq!(summary["last_24h"]["locked"], 3);
+        // Only the real prompt counts toward the rate.
+        assert_eq!(summary["prompts_per_hour_24h"], 1.0 / 24.0);
+    }
+
+    #[test]
+    fn the_why_and_the_locks_survive_a_restart() {
+        let path = scratch("why-restart");
+        let first = PresenceStats::persisted_at(path.clone());
+        {
+            let _client = crate::peer::enter(Some("blumkin (9) < zsh (2)".to_string()));
+            first.record_at(500, PresenceEvent::Locked, "lock:work");
+            first.prompt_started_at(
+                600,
+                "keychain",
+                Some("after lock:work from blumkin (9), 5s earlier"),
+            );
+            first.record_at(603, PresenceEvent::Fresh, "keychain");
+        }
+        drop(first);
+        let second = PresenceStats::persisted_at(path.clone());
+        let summary = second.summary_at(700);
+        assert_eq!(
+            summary["recent_prompts"][0]["why"],
+            "after lock:work from blumkin (9), 5s earlier"
+        );
+        assert_eq!(summary["recent_locks"][0]["source"], "lock:work");
+        assert_eq!(
+            summary["recent_locks"][0]["client"],
+            "blumkin (9) < zsh (2)"
+        );
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn an_open_prompt_shows_why_and_a_hostile_why_is_cleaned() {
+        let stats = PresenceStats::in_memory();
+        stats.prompt_started_at(1_000, "keychain", Some("after \u{1b}[31mlock"));
+        let summary = stats.summary_at(1_001);
+        let why = summary["prompt_open_why"].as_str().unwrap();
+        assert_eq!(why, "after ?[31mlock");
     }
 }

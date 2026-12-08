@@ -189,6 +189,16 @@ impl CacheGenerations {
 /// check, so a lock that lands mid-prompt cannot make it start a second one.
 type CheckOutcome = (Result<(), PresenceError>, Option<Instant>);
 
+/// What last ended the device's grant, kept so the next prompt can say why it had to be shown
+/// (issue #902).
+struct GrantEnd {
+    at: Instant,
+    /// `lock:<profile>` or `lock:all`.
+    source: String,
+    /// The process that sent the lock, when the OS could say.
+    client: Option<String>,
+}
+
 /// The device's presence check, shared by every request (an `unlock` for any profile, or a
 /// keychain request) concurrent with the one actually running it - see
 /// [`SecretCache::verify_presence_once`].
@@ -262,6 +272,8 @@ pub struct SecretCache {
     // When a presence check last succeeded, for any reason. A keychain request is allowed
     // without a new prompt while this is within its window (issue #773).
     last_presence: Mutex<Option<Instant>>,
+    // What ended the grant last, until a new check stamps one; only to explain the next prompt.
+    grant_ended: Mutex<Option<GrantEnd>>,
     // Bumped by every lock. A presence check that started before a lock must not record itself
     // afterwards, or it would restore the prompt-free access the lock just ended.
     presence_epoch: Arc<AtomicU64>,
@@ -286,6 +298,7 @@ impl SecretCache {
             presence_inflight: Mutex::new(HashMap::new()),
             presence_lock: Mutex::new(()),
             last_presence: Mutex::new(None),
+            grant_ended: Mutex::new(None),
             presence_epoch: Arc::new(AtomicU64::new(0)),
             keychain: Box::new(SystemKeychain),
         }
@@ -429,9 +442,60 @@ impl SecretCache {
     }
 
     /// Forgets that presence was ever verified, so the next keychain request prompts again.
-    fn forget_presence(&self) {
+    /// `source` (`lock:<profile>` or `lock:all`) and the client that sent the lock are recorded:
+    /// a lock is what makes the next request prompt, and without it nobody can say why one did.
+    /// `None` is the agent's own wipe as it exits: it ends the grant like a lock, but no client
+    /// sent it, so nothing is recorded.
+    fn forget_presence(&self, source: Option<&str>) {
         self.presence_epoch.fetch_add(1, Ordering::SeqCst);
-        *self.last_presence.lock().unwrap() = None;
+        // Both are written under the `last_presence` guard, which `prompt_cause` also holds while
+        // it reads them: a prompt never sees the grant gone without the lock that ended it.
+        let mut last = self.last_presence.lock().unwrap();
+        *last = None;
+        let Some(source) = source else {
+            return;
+        };
+        *self.grant_ended.lock().unwrap() = Some(GrantEnd {
+            at: Instant::now(),
+            source: source.to_string(),
+            client: crate::peer::current(),
+        });
+        drop(last);
+        self.stats.record(PresenceEvent::Locked, source);
+    }
+
+    /// Wipes every cached secret and ends the grant; `lock` is what to record it as, if anything.
+    fn wipe_all(&self, lock: Option<&str>) {
+        let mut generations = self.generations.lock().unwrap();
+        generations.invalidate_all();
+        self.entries.lock().unwrap().clear();
+        self.forget_presence(lock);
+    }
+
+    /// The agent's account of why a prompt has to be shown now, for the counters: no check yet,
+    /// the last one too old for this request's window, or a lock that ended it.
+    fn prompt_cause(&self, window: Duration) -> String {
+        let last = self.last_presence.lock().unwrap();
+        if let Some(at) = *last {
+            return format!(
+                "the last check was {}s ago, older than this request's {}s window",
+                at.elapsed().as_secs(),
+                window.as_secs()
+            );
+        }
+        match self.grant_ended.lock().unwrap().as_ref() {
+            Some(end) => format!(
+                "after {} from {}, {}s earlier",
+                // A profile name can be long; the sentence must stay inside the cap on `why`.
+                end.source
+                    .chars()
+                    .take(crate::presence_stats::MAX_SOURCE_CHARS)
+                    .collect::<String>(),
+                end.client.as_deref().unwrap_or("an unknown client"),
+                end.at.elapsed().as_secs()
+            ),
+            None => "no successful check since the agent started".to_string(),
+        }
     }
 
     /// Runs the presence check (`reason` is shown to the user) and, only on
@@ -560,7 +624,7 @@ impl SecretCache {
         generations.begin(profile);
         self.entries.lock().unwrap().remove(profile);
         // An explicit lock also ends prompt-free keychain access.
-        self.forget_presence();
+        self.forget_presence(Some(&format!("lock:{profile}")));
     }
 
     /// Wipes every cached secret - backs the daemon-wide `lock` command.
@@ -569,10 +633,13 @@ impl SecretCache {
     /// locked across both steps, so no `unlock` in flight for any profile
     /// can commit either before or after this call.
     pub fn lock_all(&self) {
-        let mut generations = self.generations.lock().unwrap();
-        generations.invalidate_all();
-        self.entries.lock().unwrap().clear();
-        self.forget_presence();
+        self.wipe_all(Some("lock:all"));
+    }
+
+    /// The agent's own wipe as it exits. Same effect as [`Self::lock_all`], but not a lock a
+    /// client sent, so it is not recorded as one.
+    pub fn wipe_for_exit(&self) {
+        self.wipe_all(None);
     }
 
     /// Whether `profile` currently has *any* cached entry, expired or not -
@@ -681,9 +748,10 @@ impl SecretCache {
         // Only the leader ever calls the real verifier - and only if no
         // leader from an earlier lock epoch is still running one; see this
         // method's docs for why this is `try_lock`, not `lock`.
+        let why = self.prompt_cause(window);
         let (result, prompted_at) = match self.presence_lock.try_lock() {
             Ok(_guard) => {
-                let (result, at) = self.run_prompt(source, reason);
+                let (result, at) = self.run_prompt(source, reason, &why);
                 (result, Some(at))
             }
             Err(std::sync::TryLockError::WouldBlock) => (Err(PresenceError::Busy), None),
@@ -698,7 +766,7 @@ impl SecretCache {
                 // proceed normally instead of treating poisoning as a
                 // lasting condition.
                 let _guard = poisoned.into_inner();
-                let (result, at) = self.run_prompt(source, reason);
+                let (result, at) = self.run_prompt(source, reason, &why);
                 (result, Some(at))
             }
         };
@@ -710,6 +778,8 @@ impl SecretCache {
             // between this check and the write.
             if self.presence_epoch.load(Ordering::SeqCst) == epoch {
                 *last = Some(checked_at);
+                // A grant exists again: whatever ended the last one is no longer why.
+                *self.grant_ended.lock().unwrap() = None;
             }
         }
         cleanup.result = Some((result.clone(), prompted_at));
@@ -719,8 +789,13 @@ impl SecretCache {
 
     /// Shows the real prompt, with the counters told when it opens and, should the verifier
     /// panic, that it was cut short (so `status` never shows a prompt open that is not).
-    fn run_prompt(&self, source: &str, reason: &str) -> (Result<(), PresenceError>, Instant) {
-        self.stats.prompt_started(source);
+    fn run_prompt(
+        &self,
+        source: &str,
+        reason: &str,
+        why: &str,
+    ) -> (Result<(), PresenceError>, Instant) {
+        self.stats.prompt_started(source, Some(why));
         let mut open = OpenPrompt {
             stats: &self.stats,
             armed: true,
@@ -1173,7 +1248,7 @@ mod tests {
         let verifier = std::sync::Arc::new(FakePresenceVerifier::always(Ok(())));
         let cache = SecretCache::with_verifier(Duration::from_secs(60), Box::new(verifier.clone()));
 
-        cache.run_prompt("unlock:work", "unlock").0.unwrap();
+        cache.run_prompt("unlock:work", "unlock", "test").0.unwrap();
 
         let summary = cache.stats().summary();
         assert_eq!(summary["totals"]["fresh"], 1);
@@ -1850,5 +1925,149 @@ mod tests {
         assert_eq!(recent.len(), 1);
         assert_eq!(recent[0]["client"], "python3.14 (4211) < claude (3990)");
         assert_eq!(recent[0]["source"], "unlock:work");
+    }
+
+    #[test]
+    fn a_lock_is_recorded_with_what_it_locked_and_who_sent_it() {
+        let verifier = std::sync::Arc::new(FakePresenceVerifier::always(Ok(())));
+        let cache = SecretCache::with_verifier(Duration::from_secs(60), Box::new(verifier));
+        {
+            let _client = crate::peer::enter(Some("blumkin (10) < zsh (2)".to_string()));
+            cache.lock("work");
+        }
+        {
+            let _client = crate::peer::enter(Some("python3.14 (11) < claude (3)".to_string()));
+            cache.lock_all();
+        }
+        let summary = cache.stats().summary();
+        assert_eq!(summary["totals"]["locked"], 2);
+        let locks = summary["recent_locks"].as_array().unwrap();
+        assert_eq!(locks.len(), 2);
+        assert_eq!(locks[0]["source"], "lock:all");
+        assert_eq!(locks[0]["client"], "python3.14 (11) < claude (3)");
+        assert_eq!(locks[1]["source"], "lock:work");
+        assert_eq!(locks[1]["client"], "blumkin (10) < zsh (2)");
+        // A lock is not a prompt.
+        assert_eq!(summary["totals"]["fresh"], 0);
+        assert!(summary["recent_prompts"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_prompt_says_why_it_was_needed() {
+        let verifier = std::sync::Arc::new(FakePresenceVerifier::always(Ok(())));
+        let cache = SecretCache::with_verifier(Duration::from_secs(60), Box::new(verifier.clone()))
+            .with_presence_window(Duration::from_millis(50));
+        let why = |cache: &SecretCache| -> String {
+            cache.stats().summary()["recent_prompts"][0]["why"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+
+        // Nothing has been checked since the agent started.
+        cache.unlock("work", "unlock", b"w".to_vec(), None).unwrap();
+        assert_eq!(why(&cache), "no successful check since the agent started");
+
+        // The grant ran out.
+        thread::sleep(Duration::from_millis(120));
+        cache.unlock("work", "unlock", b"w".to_vec(), None).unwrap();
+        let expired = why(&cache);
+        assert!(
+            expired.starts_with("the last check was ") && expired.ends_with("s window"),
+            "got {expired:?}"
+        );
+        assert!(
+            expired.contains("older than this request's 0s window"),
+            "got {expired:?}"
+        );
+
+        // A lock ended it, and the prompt names who sent the lock.
+        {
+            let _client = crate::peer::enter(Some("blumkin (10) < claude (3)".to_string()));
+            cache.lock_all();
+        }
+        cache.unlock("work", "unlock", b"w".to_vec(), None).unwrap();
+        let after_lock = why(&cache);
+        assert!(
+            after_lock.starts_with("after lock:all from blumkin (10) < claude (3), "),
+            "got {after_lock:?}"
+        );
+
+        // A new grant clears the account: a later expiry is about the expiry, not the old lock.
+        thread::sleep(Duration::from_millis(120));
+        cache.unlock("work", "unlock", b"w".to_vec(), None).unwrap();
+        assert!(why(&cache).starts_with("the last check was "));
+        assert_eq!(verifier.reasons_seen().len(), 4);
+    }
+
+    #[test]
+    fn a_lock_from_a_client_the_os_would_not_describe_is_still_recorded() {
+        let verifier = std::sync::Arc::new(FakePresenceVerifier::always(Ok(())));
+        let cache = SecretCache::with_verifier(Duration::from_secs(60), Box::new(verifier));
+        cache.lock("commons");
+        cache.unlock("work", "unlock", b"w".to_vec(), None).unwrap();
+        let summary = cache.stats().summary();
+        assert!(summary["recent_locks"][0]["client"].is_null());
+        assert_eq!(
+            summary["recent_prompts"][0]["why"],
+            "after lock:commons from an unknown client, 0s earlier"
+        );
+    }
+
+    #[test]
+    fn the_agents_own_wipe_on_exit_ends_the_grant_but_is_not_recorded_as_a_lock() {
+        let verifier = std::sync::Arc::new(FakePresenceVerifier::always(Ok(())));
+        let cache = SecretCache::with_verifier(Duration::from_secs(60), Box::new(verifier));
+        cache.unlock("work", "unlock", b"w".to_vec(), None).unwrap();
+        assert!(cache.last_presence.lock().unwrap().is_some());
+
+        cache.wipe_for_exit();
+
+        assert!(cache.last_presence.lock().unwrap().is_none());
+        assert!(!cache.is_cached("work"));
+        let summary = cache.stats().summary();
+        assert_eq!(summary["totals"]["locked"], 0);
+        assert!(summary["recent_locks"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_long_client_label_and_profile_name_do_not_cut_the_end_of_the_why() {
+        let verifier = std::sync::Arc::new(FakePresenceVerifier::always(Ok(())));
+        let cache = SecretCache::with_verifier(Duration::from_secs(60), Box::new(verifier));
+        let long_client = "c".repeat(crate::peer::MAX_CLIENT_CHARS);
+        let long_profile = "p".repeat(5_000);
+        {
+            let _client = crate::peer::enter(Some(long_client));
+            cache.lock(&long_profile);
+        }
+        cache.unlock("work", "unlock", b"w".to_vec(), None).unwrap();
+        let summary = cache.stats().summary();
+        let why = summary["recent_prompts"][0]["why"].as_str().unwrap();
+        assert!(
+            why.ends_with("s earlier"),
+            "the end of the why was cut: {why}"
+        );
+        assert!(why.chars().count() <= crate::presence_stats::MAX_WHY_CHARS);
+    }
+
+    #[test]
+    fn a_prompt_after_a_failed_one_does_not_claim_to_be_the_first_check() {
+        let verifier = std::sync::Arc::new(FakePresenceVerifier::sequence(vec![
+            Err(PresenceError::Denied("declined".to_string())),
+            Err(PresenceError::TimedOut),
+            Ok(()),
+        ]));
+        let cache = SecretCache::with_verifier(Duration::from_secs(60), Box::new(verifier));
+        assert!(cache.unlock("work", "unlock", b"w".to_vec(), None).is_err());
+        assert!(cache.unlock("work", "unlock", b"w".to_vec(), None).is_err());
+        cache.unlock("work", "unlock", b"w".to_vec(), None).unwrap();
+
+        let summary = cache.stats().summary();
+        let prompts = summary["recent_prompts"].as_array().unwrap();
+        assert_eq!(prompts.len(), 3);
+        // Every one of them is the same story: nothing has passed yet. None says "first".
+        for prompt in prompts {
+            assert_eq!(prompt["why"], "no successful check since the agent started");
+        }
     }
 }
