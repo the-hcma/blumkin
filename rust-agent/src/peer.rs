@@ -4,7 +4,9 @@
 //! appears the useful question is who asked. The agent cannot know what the client meant, but the
 //! OS tells it which process holds the other end of the socket, and that process's parents say
 //! which program started it (`python3.14 (4211) < claude (3990) < zsh (801)`). Only names and
-//! process ids are read: never an argument list, an environment, or a path.
+//! process ids are read: never an argument list or an environment, and no path is looked up. A
+//! process can set its own name to any text, a path included, and that is recorded as given
+//! (control characters removed, length bounded).
 //!
 //! The label is diagnostic and best effort. A process that already exited, or one the agent may
 //! not inspect, gives a shorter label (the process id alone) or none, never an error.

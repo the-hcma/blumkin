@@ -698,6 +698,14 @@ def _presence_lines(presence: Any) -> list[str]:
     # when they started counting.
     started = _presence_time(presence.get("since"))
     lifetime = f" (since {started})" if started else ""
+    # An agent from before locks were counted does not report them: say nothing, not zero. Evicted
+    # records can hide a lock, so a truncated history qualifies the count like the prompt counts.
+    locked = last_day.get("locked")
+    locks_line = (
+        [f"presence_locks_24h: {locked}{cut if presence.get('truncated_24h') else ''}"]
+        if isinstance(locked, int) and not isinstance(locked, bool)
+        else []
+    )
     return [
         f"presence_prompts_24h: {shown(last_day)}{rate}"
         f"{cut if presence.get('truncated_24h') else ''}",
@@ -713,12 +721,7 @@ def _presence_lines(presence: Any) -> list[str]:
             presence.get("prompt_open_client"),
             presence.get("prompt_open_why"),
         ),
-        # An agent from before locks were counted does not report them: say nothing, not zero.
-        *(
-            [f"presence_locks_24h: {last_day['locked']}"]
-            if isinstance(last_day.get("locked"), int) and not isinstance(last_day["locked"], bool)
-            else []
-        ),
+        *locks_line,
         *_presence_lock_lines(presence.get("recent_locks")),
         *_presence_recent_lines(presence.get("recent_prompts")),
     ]

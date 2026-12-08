@@ -544,6 +544,25 @@ def test_agent_status_text_does_not_claim_zero_locks_for_an_agent_that_does_not_
     assert "presence_recent_lock" not in result.output
 
 
+def test_agent_status_text_qualifies_the_lock_count_when_the_history_was_truncated() -> None:
+    """Evicted records can hide a lock, so a zero must not rule one out."""
+    fake_response = {
+        "ok": True,
+        "agent_version": "1.5.0",
+        "agent_pid": 999,
+        "cached_profiles": [],
+        "presence": {
+            "totals": {"locked": 4},
+            "last_24h": {"fresh": 1, "locked": 0},
+            "last_7d": {"fresh": 1},
+            "truncated_24h": True,
+        },
+    }
+    with patch("blumkin.cli.agent_client.call", return_value=fake_response):
+        result = CliRunner().invoke(main, ["agent", "status"])
+    assert "presence_locks_24h: 0 (history truncated, counts are a lower bound)" in result.output
+
+
 def test_agent_status_text_keeps_the_end_of_a_long_why() -> None:
     """The why embeds a client label, so it gets more room than the label does."""
     why = "after lock:all from " + "c" * 200 + ", 41s earlier"
