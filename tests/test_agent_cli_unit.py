@@ -429,6 +429,88 @@ def test_agent_status_text_shows_an_open_prompt_and_counts_an_interrupted_one() 
     assert "presence_prompt_open_since: 2026-12-07 " in result.output
 
 
+def test_agent_status_text_names_the_client_that_asked_for_each_recent_prompt() -> None:
+    """Issue #902: which process triggered a prompt is on the status page."""
+    fake_response = {
+        "ok": True,
+        "agent_version": "1.5.0",
+        "agent_pid": 999,
+        "cached_profiles": [],
+        "presence": {
+            "totals": {},
+            "last_24h": {"fresh": 2},
+            "last_7d": {"fresh": 2},
+            "prompts_per_hour_24h": 0.08,
+            "last_prompt_at": 1_796_680_000,
+            "prompt_open_since": 1_796_680_100,
+            "prompt_open_client": "python3.14 (4211) < claude (3990)",
+            "recent_prompts": [
+                {
+                    "at": 1_796_680_000,
+                    "event": "fresh",
+                    "source": "unlock:work",
+                    "client": "python3.14 (4211) < claude (3990)",
+                },
+                {"at": 1_796_670_000, "event": "denied", "source": "keychain", "client": None},
+            ],
+        },
+    }
+    with patch("blumkin.cli.agent_client.call", return_value=fake_response):
+        result = CliRunner().invoke(main, ["agent", "status"])
+    lines = result.output.splitlines()
+    assert any(
+        line.startswith("presence_prompt_open_since: 2026-12-07 ")
+        and line.endswith("(asked by python3.14 (4211) < claude (3990))")
+        for line in lines
+    )
+    recent = [line for line in lines if line.startswith("presence_recent_prompt: ")]
+    assert len(recent) == 2
+    assert recent[0].endswith("fresh unlock:work - asked by python3.14 (4211) < claude (3990)")
+    assert recent[1].endswith("denied keychain - asked by client unknown")
+
+
+def test_agent_status_text_cleans_and_bounds_a_hostile_client_label() -> None:
+    evil = "ev\x1b[31mil" + "x" * 5_000
+    fake_response = {
+        "ok": True,
+        "agent_version": "1.5.0",
+        "agent_pid": 999,
+        "cached_profiles": [],
+        "presence": {
+            "totals": {},
+            "last_24h": {},
+            "last_7d": {},
+            "recent_prompts": [
+                {"at": 1_796_680_000, "event": "fresh", "source": "keychain", "client": evil},
+                {"at": "soon", "event": "fresh", "source": "keychain", "client": "dropped"},
+                "not a prompt",
+            ],
+        },
+    }
+    with patch("blumkin.cli.agent_client.call", return_value=fake_response):
+        result = CliRunner().invoke(main, ["agent", "status"])
+    assert "\x1b" not in result.output
+    recent = [line for line in result.output.splitlines() if "presence_recent_prompt" in line]
+    assert len(recent) == 1
+    assert "ev?[31mil" in recent[0]
+    assert len(recent[0]) < 400
+
+
+def test_agent_status_json_carries_the_recent_prompts_through() -> None:
+    presence = {
+        "totals": {"fresh": 1},
+        "last_24h": {"fresh": 1},
+        "last_7d": {"fresh": 1},
+        "recent_prompts": [
+            {"at": 1, "event": "fresh", "source": "keychain", "client": "python3.14 (1)"}
+        ],
+    }
+    fake_response = {"ok": True, "agent_version": "1.5.0", "agent_pid": 9, "presence": presence}
+    with patch("blumkin.cli.agent_client.call", return_value=fake_response):
+        result = CliRunner().invoke(main, ["agent", "status", "--json"])
+    assert json.loads(result.output)["presence"] == presence
+
+
 def test_agent_status_text_survives_out_of_range_presence_timestamps() -> None:
     """A corrupt counters file must never make `agent status` raise."""
     far = 253_402_300_800  # one second past the end of year 9999

@@ -604,10 +604,47 @@ def _presence_time(value: Any) -> str | None:
         return None
 
 
-def _presence_open_line(opened: Any) -> list[str]:
+def _presence_client(value: Any) -> str | None:
+    """A prompt's client label as safe terminal text, or `None` when there is none.
+
+    The label comes from another process's name through a file, so control characters become `?`
+    and the length is bounded here as well as in the agent.
+    """
+    if not isinstance(value, str) or not value:
+        return None
+    return "".join(c if c.isprintable() else "?" for c in value[:200])
+
+
+def _presence_open_line(opened: Any, client: Any = None) -> list[str]:
     """A line for a prompt that is showing right now, so `status` does not omit it."""
     since = _presence_time(opened)
-    return [] if since is None else [f"presence_prompt_open_since: {since}"]
+    if since is None:
+        return []
+    asked_by = _presence_client(client)
+    return [
+        f"presence_prompt_open_since: {since}" + (f" (asked by {asked_by})" if asked_by else "")
+    ]
+
+
+def _presence_recent_lines(recent: Any) -> list[str]:
+    """One line per recent prompt: when, how it ended, which request and which client asked."""
+    if not isinstance(recent, list):
+        return []
+    lines: list[str] = []
+    for item in recent[:5]:
+        if not isinstance(item, dict):
+            continue
+        when = _presence_time(item.get("at"))
+        if when is None:
+            continue
+        event = item.get("event")
+        source = item.get("source")
+        asked_by = _presence_client(item.get("client")) or "client unknown"
+        lines.append(
+            f"presence_recent_prompt: {when} {_presence_client(event) or '?'} "
+            f"{_presence_client(source) or '?'} - asked by {asked_by}"
+        )
+    return lines
 
 
 def _presence_lines(presence: Any) -> list[str]:
@@ -642,7 +679,8 @@ def _presence_lines(presence: Any) -> list[str]:
         "presence_failed_24h: "
         f"{last_day.get('denied', 0)} denied, {last_day.get('timed_out', 0)} timed out, "
         f"{last_day.get('busy', 0)} busy, {last_day.get('interrupted', 0)} interrupted",
-        *_presence_open_line(presence.get("prompt_open_since")),
+        *_presence_open_line(presence.get("prompt_open_since"), presence.get("prompt_open_client")),
+        *_presence_recent_lines(presence.get("recent_prompts")),
     ]
 
 

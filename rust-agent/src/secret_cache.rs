@@ -1809,4 +1809,46 @@ mod tests {
         );
         assert!(matches!(outcome, Ok(None)), "got {outcome:?}");
     }
+
+    #[test]
+    fn an_idle_agent_never_prompts_by_itself_and_the_first_request_after_idling_prompts_once() {
+        // Issue #902's acceptance case: with nobody asking, time passing past the presence window
+        // starts no prompt; the first request afterwards starts exactly one.
+        let verifier = std::sync::Arc::new(FakePresenceVerifier::always(Ok(())));
+        let cache = SecretCache::with_verifier(Duration::from_secs(60), Box::new(verifier.clone()))
+            .with_presence_window(Duration::from_millis(50));
+        cache.unlock("work", "unlock", b"w".to_vec(), None).unwrap();
+        assert_eq!(verifier.reasons_seen().len(), 1);
+
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(
+            verifier.reasons_seen().len(),
+            1,
+            "an idle agent must not prompt by itself"
+        );
+        assert_eq!(cache.stats().summary()["totals"]["fresh"], 1);
+
+        cache.unlock("work", "unlock", b"w".to_vec(), None).unwrap();
+        assert_eq!(verifier.reasons_seen().len(), 2, "exactly one new prompt");
+        assert_eq!(cache.stats().summary()["totals"]["fresh"], 2);
+    }
+
+    #[test]
+    fn a_prompt_is_attributed_to_the_client_of_the_request_that_opened_it() {
+        let verifier = std::sync::Arc::new(FakePresenceVerifier::always(Ok(())));
+        let cache = SecretCache::with_verifier(Duration::from_secs(60), Box::new(verifier.clone()));
+        {
+            let _client = crate::peer::enter(Some("python3.14 (4211) < claude (3990)".to_string()));
+            cache.unlock("work", "unlock", b"w".to_vec(), None).unwrap();
+            // Served by the grant: nobody was asked, so nothing is attributed.
+            cache
+                .unlock("commons", "unlock", b"c".to_vec(), None)
+                .unwrap();
+        }
+        let summary = cache.stats().summary();
+        let recent = summary["recent_prompts"].as_array().unwrap();
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0]["client"], "python3.14 (4211) < claude (3990)");
+        assert_eq!(recent[0]["source"], "unlock:work");
+    }
 }

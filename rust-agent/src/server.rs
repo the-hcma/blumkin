@@ -40,7 +40,7 @@ use crate::presence::PresenceError;
 use crate::presence_stats::PresenceStats;
 use crate::protocol::{self, ProtocolError};
 use crate::secret_cache::SecretCache;
-use crate::{paths, version};
+use crate::{paths, peer, version};
 
 /// The TTL a freshly cached secret is held for before `get_secret` treats
 /// it as gone and `unlock` must re-run the presence check. Matches issue
@@ -285,6 +285,9 @@ fn dispatch(request: &Value, shutdown_requested: &AtomicBool, cache: &SecretCach
 }
 
 fn handle_connection(mut stream: UnixStream, cache: &SecretCache, shutdown_requested: &AtomicBool) {
+    // Who is on the other end, so a presence prompt this request opens can say who asked for it
+    // (issue #902). Taken before the request is read: the peer may exit once it has sent it.
+    let _client = peer::enter(peer::describe(&stream));
     let response = match protocol::recv_message(&mut stream, Some(REQUEST_TIMEOUT)) {
         Ok(request) => dispatch(&request, shutdown_requested, cache),
         Err(ProtocolError(message)) => {

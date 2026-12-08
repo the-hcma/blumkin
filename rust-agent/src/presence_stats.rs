@@ -31,6 +31,8 @@ const MAX_SOURCE_CHARS: usize = 120;
 /// Last second of year 9999, the latest instant Python's `datetime` (which formats these for
 /// `agent status`) can hold. A timestamp past it in the file is corrupt, and is dropped on load.
 const MAX_TIMESTAMP: u64 = 253_402_300_799;
+/// Prompts listed in the summary, newest first, with who asked.
+const RECENT_PROMPTS: usize = 5;
 const DAY_SECS: u64 = 24 * 60 * 60;
 const WEEK_SECS: u64 = 7 * DAY_SECS;
 
@@ -94,6 +96,16 @@ struct Record {
     at: u64,
     event: PresenceEvent,
     source: String,
+    /// Which process asked, when the prompt was opened for a client the OS could describe
+    /// (issue #902); `None` for an event with no prompt behind it, or an older file.
+    client: Option<String>,
+}
+
+/// A prompt that is open right now.
+struct Open {
+    at: u64,
+    source: String,
+    client: Option<String>,
 }
 
 struct State {
@@ -111,7 +123,7 @@ struct State {
     version: u64,
     /// A prompt that is open right now: when it opened and who asked. Written to the file as soon
     /// as the prompt opens, so an agent that dies during it leaves the evidence behind.
-    open: Option<(u64, String)>,
+    open: Option<Open>,
 }
 
 impl State {
@@ -200,10 +212,16 @@ impl PresenceStats {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some((at, source)) = state.open.take() {
+        if let Some(open) = state.open.take() {
             let slot = &mut state.totals[PresenceEvent::Interrupted.index()];
             *slot = slot.saturating_add(1);
-            Self::push(&mut state, at, PresenceEvent::Interrupted, &source);
+            Self::push(
+                &mut state,
+                open.at,
+                PresenceEvent::Interrupted,
+                &open.source,
+                open.client,
+            );
             let pending = self.snapshot(&mut state);
             drop(state);
             self.persist(pending);
@@ -222,7 +240,13 @@ impl PresenceStats {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         state.since = Some(state.since.map_or(at, |first| first.min(at)));
-        state.open = Some((at, cap_source(source)));
+        state.open = Some(Open {
+            at,
+            source: cap_source(source),
+            // The client of the request this thread is serving, which is the one that opens the
+            // prompt.
+            client: crate::peer::current().map(|client| cap_client(&client)),
+        });
         let pending = self.snapshot(&mut state);
         drop(state);
         self.persist(pending);
@@ -245,14 +269,14 @@ impl PresenceStats {
             return;
         }
         // A prompt is dated by when it opened, not by when the user answered it.
-        let at = match (event.shows_a_prompt(), state.open.take()) {
-            (true, Some((opened, _))) => opened,
+        let (at, client) = match (event.shows_a_prompt(), state.open.take()) {
+            (true, Some(open)) => (open.at, open.client),
             (_, open) => {
                 state.open = open;
-                at
+                (at, None)
             }
         };
-        Self::push(&mut state, at, event, source);
+        Self::push(&mut state, at, event, source, client);
         let pending = self.snapshot(&mut state);
         drop(state);
         self.persist(pending);
@@ -282,7 +306,13 @@ impl PresenceStats {
     }
 
     /// Keeps one record (bounded in count and in size) and what is derived from it.
-    fn push(state: &mut State, at: u64, event: PresenceEvent, source: &str) {
+    fn push(
+        state: &mut State,
+        at: u64,
+        event: PresenceEvent,
+        source: &str,
+        client: Option<String>,
+    ) {
         if event.shows_a_prompt() {
             // The newest, not the latest to arrive: a check that sampled its time and then paused
             // must not set an older moment over a newer prompt's.
@@ -292,6 +322,7 @@ impl PresenceStats {
             at,
             event,
             source: cap_source(source),
+            client,
         });
         while state.records.len() > MAX_EVENTS {
             if let Some(dropped) = state.records.pop_front() {
@@ -343,6 +374,22 @@ impl PresenceStats {
                 json!(state.totals[event.index()]),
             );
         }
+        // The newest prompts the user was shown, newest first, with who asked.
+        let recent: Vec<Value> = state
+            .records
+            .iter()
+            .rev()
+            .filter(|r| r.event.shows_a_prompt())
+            .take(RECENT_PROMPTS)
+            .map(|r| {
+                json!({
+                    "at": r.at,
+                    "event": r.event.as_str(),
+                    "source": r.source,
+                    "client": r.client,
+                })
+            })
+            .collect();
         json!({
             "totals": Value::Object(totals),
             "last_24h": window(DAY_SECS),
@@ -351,7 +398,9 @@ impl PresenceStats {
             "last_prompt_at": state.last_prompt,
             "truncated_24h": truncated(DAY_SECS),
             "truncated_7d": truncated(WEEK_SECS),
-            "prompt_open_since": state.open.as_ref().map(|(at, _)| *at),
+            "prompt_open_since": state.open.as_ref().map(|open| open.at),
+            "prompt_open_client": state.open.as_ref().and_then(|open| open.client.clone()),
+            "recent_prompts": recent,
             "since": state.since,
         })
     }
@@ -383,11 +432,13 @@ fn parse_state(value: &Value) -> State {
                 .and_then(Value::as_str)
                 .and_then(PresenceEvent::parse);
             let source = item.get("source").and_then(Value::as_str);
+            let client = item.get("client").and_then(Value::as_str).map(cap_client);
             if let (Some(at), Some(event), Some(source)) = (at, event, source) {
                 records.push_back(Record {
                     at,
                     event,
                     source: cap_source(source),
+                    client,
                 });
             }
         }
@@ -405,7 +456,11 @@ fn parse_state(value: &Value) -> State {
         open: value.get("open").and_then(|open| {
             let at = open.get("at").and_then(timestamp)?;
             let source = open.get("source").and_then(Value::as_str)?;
-            Some((at, cap_source(source)))
+            Some(Open {
+                at,
+                source: cap_source(source),
+                client: open.get("client").and_then(Value::as_str).map(cap_client),
+            })
         }),
     }
 }
@@ -421,13 +476,17 @@ fn render(state: &State) -> String {
     let events: Vec<Value> = state
         .records
         .iter()
-        .map(|r| json!({"at": r.at, "event": r.event.as_str(), "source": r.source}))
+        .map(|r| {
+            json!({"at": r.at, "event": r.event.as_str(), "source": r.source, "client": r.client})
+        })
         .collect();
     json!({
         "since": state.since,
         "last_prompt": state.last_prompt,
         "evicted_through": state.evicted_through,
-        "open": state.open.as_ref().map(|(at, source)| json!({"at": at, "source": source})),
+        "open": state.open.as_ref().map(|open| {
+            json!({"at": open.at, "source": open.source, "client": open.client})
+        }),
         "totals": Value::Object(totals),
         "events": events,
     })
@@ -441,6 +500,16 @@ fn timestamp(value: &Value) -> Option<u64> {
 
 fn cap_source(source: &str) -> String {
     source.chars().take(MAX_SOURCE_CHARS).collect()
+}
+
+/// A client label from the file or the OS, bounded and free of control characters: it ends up in a
+/// terminal through `agent status`.
+fn cap_client(client: &str) -> String {
+    client
+        .chars()
+        .take(crate::peer::MAX_CLIENT_CHARS)
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
 }
 
 /// Writes `text` to `path` through a private temporary file, so a reader never sees half a file.
@@ -626,7 +695,7 @@ mod tests {
         let kept = stats.state.lock().unwrap();
         assert_eq!(kept.records[0].source.chars().count(), MAX_SOURCE_CHARS);
         assert_eq!(
-            kept.open.as_ref().unwrap().1.chars().count(),
+            kept.open.as_ref().unwrap().source.chars().count(),
             MAX_SOURCE_CHARS
         );
         drop(kept);
@@ -757,5 +826,89 @@ mod tests {
         stats.prompt_started_at(1_020, "unlock:work");
         stats.prompt_abandoned();
         assert_eq!(stats.summary_at(1_030)["totals"]["interrupted"], u64::MAX);
+    }
+
+    #[test]
+    fn a_prompt_records_who_asked_and_a_request_with_no_prompt_records_nobody() {
+        let stats = PresenceStats::in_memory();
+        {
+            let _client = crate::peer::enter(Some("python3.14 (7) < claude (3)".to_string()));
+            stats.prompt_started_at(1_000, "unlock:work");
+            assert_eq!(
+                stats.summary_at(1_001)["prompt_open_client"],
+                "python3.14 (7) < claude (3)"
+            );
+            stats.record_at(1_004, PresenceEvent::Fresh, "unlock:work");
+        }
+        stats.record_at(1_010, PresenceEvent::Busy, "keychain");
+        let summary = stats.summary_at(1_020);
+        let recent = summary["recent_prompts"].as_array().unwrap();
+        assert_eq!(recent.len(), 1, "a busy refusal is not a prompt");
+        assert_eq!(recent[0]["at"], 1_000);
+        assert_eq!(recent[0]["event"], "fresh");
+        assert_eq!(recent[0]["client"], "python3.14 (7) < claude (3)");
+        assert!(summary["prompt_open_client"].is_null());
+    }
+
+    #[test]
+    fn recent_prompts_list_the_newest_five_first() {
+        let stats = PresenceStats::in_memory();
+        for at in 1..=7u64 {
+            stats.record_at(at * 100, PresenceEvent::Denied, "keychain");
+        }
+        let summary = stats.summary_at(1_000);
+        let times: Vec<u64> = summary["recent_prompts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["at"].as_u64().unwrap())
+            .collect();
+        assert_eq!(times, vec![700, 600, 500, 400, 300]);
+    }
+
+    #[test]
+    fn the_client_survives_a_restart_and_an_open_prompt_keeps_it_when_interrupted() {
+        let path = scratch("client-restart");
+        let first = PresenceStats::persisted_at(path.clone());
+        {
+            let _client = crate::peer::enter(Some("blumkin (9) < zsh (2)".to_string()));
+            first.prompt_started_at(700, "unlock:commons");
+        }
+        drop(first);
+        let second = PresenceStats::persisted_at(path.clone());
+        let summary = second.summary_at(800);
+        let recent = summary["recent_prompts"].as_array().unwrap();
+        assert_eq!(recent[0]["event"], "interrupted");
+        assert_eq!(recent[0]["client"], "blumkin (9) < zsh (2)");
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_file_without_clients_loads_and_a_hostile_client_is_bounded_and_cleaned() {
+        let path = scratch("client-hostile");
+        let evil = format!("ev\u{1b}[31mil{}", "x".repeat(5_000));
+        fs::write(
+            &path,
+            json!({
+                "totals": {"fresh": 2},
+                "events": [
+                    {"at": 100, "event": "fresh", "source": "keychain"},
+                    {"at": 200, "event": "fresh", "source": "keychain", "client": evil},
+                ],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let stats = PresenceStats::persisted_at(path.clone());
+        let summary = stats.summary_at(300);
+        let recent = summary["recent_prompts"].as_array().unwrap();
+        assert!(
+            recent[1]["client"].is_null(),
+            "an older record has no client"
+        );
+        let client = recent[0]["client"].as_str().unwrap();
+        assert!(client.chars().count() <= crate::peer::MAX_CLIENT_CHARS);
+        assert!(!client.chars().any(char::is_control));
+        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 }
