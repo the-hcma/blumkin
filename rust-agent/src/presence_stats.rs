@@ -104,6 +104,8 @@ struct State {
     /// When the newest record that was evicted to stay within `MAX_EVENTS` happened. A window that
     /// reaches back to it is missing events, and the summary says so.
     evicted_through: Option<u64>,
+    /// Bumped by every change that is written out; orders the snapshots.
+    version: u64,
     /// A prompt that is open right now: when it opened and who asked. Written to the file as soon
     /// as the prompt opens, so an agent that dies during it leaves the evidence behind.
     open: Option<(u64, String)>,
@@ -117,6 +119,7 @@ impl State {
             since: None,
             last_prompt: None,
             evicted_through: None,
+            version: 0,
             open: None,
         }
     }
@@ -140,6 +143,10 @@ impl PresenceEvent {
 pub struct PresenceStats {
     path: Option<PathBuf>,
     state: Mutex<State>,
+    /// The version of the newest snapshot written to the file. Writes happen outside `state`, so
+    /// the file I/O never holds up a request, and a snapshot that lost the race to a newer one is
+    /// skipped instead of overwriting it.
+    written: Mutex<u64>,
 }
 
 fn now_secs() -> u64 {
@@ -155,6 +162,7 @@ impl PresenceStats {
         Self {
             path: None,
             state: Mutex::new(State::empty()),
+            written: Mutex::new(0),
         }
     }
 
@@ -170,6 +178,7 @@ impl PresenceStats {
         let stats = Self {
             path: Some(path),
             state: Mutex::new(state),
+            written: Mutex::new(0),
         };
         stats.settle_a_prompt_left_open();
         stats
@@ -191,9 +200,9 @@ impl PresenceStats {
         if let Some((at, source)) = state.open.take() {
             state.totals[PresenceEvent::Interrupted.index()] += 1;
             Self::push(&mut state, at, PresenceEvent::Interrupted, &source);
-            if let Some(path) = &self.path {
-                let _ = write_private(path, &render(&state));
-            }
+            let pending = self.snapshot(&mut state);
+            drop(state);
+            self.persist(pending);
         }
     }
 
@@ -208,11 +217,11 @@ impl PresenceStats {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        state.since.get_or_insert(at);
+        state.since = Some(state.since.map_or(at, |first| first.min(at)));
         state.open = Some((at, cap_source(source)));
-        if let Some(path) = &self.path {
-            let _ = write_private(path, &render(&state));
-        }
+        let pending = self.snapshot(&mut state);
+        drop(state);
+        self.persist(pending);
     }
 
     /// Counts one event. `source` says who asked (`unlock:<profile>` or `keychain`).
@@ -226,7 +235,7 @@ impl PresenceStats {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         state.totals[event.index()] += 1;
-        state.since.get_or_insert(at);
+        state.since = Some(state.since.map_or(at, |first| first.min(at)));
         if event == PresenceEvent::Reused {
             return;
         }
@@ -239,16 +248,40 @@ impl PresenceStats {
             }
         };
         Self::push(&mut state, at, event, source);
-        if let Some(path) = &self.path {
-            // Best effort: a failed write loses a diagnostic, never the request being served.
-            let _ = write_private(path, &render(&state));
+        let pending = self.snapshot(&mut state);
+        drop(state);
+        self.persist(pending);
+    }
+
+    /// The file's next content, taken under the `state` lock; `None` for counters that are only
+    /// kept in memory.
+    fn snapshot(&self, state: &mut State) -> Option<(String, u64)> {
+        self.path.as_ref()?;
+        state.version += 1;
+        Some((render(state), state.version))
+    }
+
+    /// Writes a snapshot, outside the `state` lock. Best effort: a failed write loses a
+    /// diagnostic, never the request being served.
+    fn persist(&self, pending: Option<(String, u64)>) {
+        let (Some(path), Some((text, version))) = (&self.path, pending) else {
+            return;
+        };
+        let mut written = self
+            .written
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if version > *written && write_private(path, &text).is_ok() {
+            *written = version;
         }
     }
 
     /// Keeps one record (bounded in count and in size) and what is derived from it.
     fn push(state: &mut State, at: u64, event: PresenceEvent, source: &str) {
         if event.shows_a_prompt() {
-            state.last_prompt = Some(at);
+            // The newest, not the latest to arrive: a check that sampled its time and then paused
+            // must not set an older moment over a newer prompt's.
+            state.last_prompt = state.last_prompt.max(Some(at));
         }
         state.records.push_back(Record {
             at,
@@ -360,6 +393,7 @@ fn parse_state(value: &Value) -> State {
         since: value.get("since").and_then(Value::as_u64),
         last_prompt: value.get("last_prompt").and_then(Value::as_u64),
         evicted_through: value.get("evicted_through").and_then(Value::as_u64),
+        version: 0,
         open: value.get("open").and_then(|open| {
             let at = open.get("at").and_then(Value::as_u64)?;
             let source = open.get("source").and_then(Value::as_str)?;
@@ -406,7 +440,8 @@ fn write_private(path: &std::path::Path, text: &str) -> std::io::Result<()> {
         .mode(0o600)
         .open(&tmp)?;
     file.write_all(text.as_bytes())?;
-    file.sync_all()?;
+    // No fsync: these are diagnostics, the rename keeps a reader from seeing half a file, and an
+    // fsync here would hold up every request that waits on the check being counted.
     fs::rename(&tmp, path)
 }
 
@@ -624,5 +659,36 @@ mod tests {
         assert_eq!(summary["totals"]["interrupted"], 1);
         assert_eq!(summary["last_prompt_at"], 1_000);
         assert!(summary["prompt_open_since"].is_null());
+    }
+
+    #[test]
+    fn an_older_event_arriving_late_does_not_move_the_last_prompt_back() {
+        let stats = PresenceStats::in_memory();
+        stats.record_at(200, PresenceEvent::Fresh, "keychain");
+        // A check that sampled its time earlier and paused before recording.
+        stats.record_at(100, PresenceEvent::Fresh, "keychain");
+        let summary = stats.summary_at(300);
+        assert_eq!(summary["last_prompt_at"], 200);
+        assert_eq!(summary["since"], 100);
+    }
+
+    #[test]
+    fn a_snapshot_that_lost_the_race_does_not_overwrite_a_newer_one() {
+        let path = scratch("ordering");
+        let stats = PresenceStats::persisted_at(path.clone());
+        let (old_text, old_version, new_text, new_version) = {
+            let mut state = stats.state.lock().unwrap();
+            state.totals[PresenceEvent::Fresh.index()] = 1;
+            let old = stats.snapshot(&mut state).unwrap();
+            state.totals[PresenceEvent::Fresh.index()] = 2;
+            let new = stats.snapshot(&mut state).unwrap();
+            (old.0, old.1, new.0, new.1)
+        };
+        // The newer snapshot is written first; the older one arrives late and must be skipped.
+        stats.persist(Some((new_text, new_version)));
+        stats.persist(Some((old_text, old_version)));
+        let reread = PresenceStats::persisted_at(path.clone());
+        assert_eq!(reread.summary_at(10)["totals"]["fresh"], 2);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 }

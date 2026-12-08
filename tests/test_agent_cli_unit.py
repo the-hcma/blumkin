@@ -365,6 +365,7 @@ def test_agent_status_text_shows_the_presence_counters() -> None:
             "last_7d": {"fresh": 8, "denied": 1, "timed_out": 0},
             "prompts_per_hour_24h": 0.25,
             "last_prompt_at": 1_796_680_000,
+            "since": 1_796_600_000,
             "truncated_24h": False,
             "truncated_7d": False,
         },
@@ -376,8 +377,8 @@ def test_agent_status_text_shows_the_presence_counters() -> None:
     assert "presence_prompts_24h: 6 (0.25 per hour)" in result.output
     assert "presence_prompts_7d: 9" in result.output
     assert "presence_last_prompt: 2026-12-07 " in result.output
-    assert "presence_served_by_live_grant: 120" in result.output
-    assert "presence_shared_a_prompt: 4" in result.output
+    assert "presence_served_by_live_grant: 120 (since 2026-12-0" in result.output
+    assert "presence_shared_a_prompt: 4 (since 2026-12-0" in result.output
     assert "presence_failed_24h: 1 denied, 0 timed out, 0 busy, 0 interrupted" in result.output
     assert "presence_prompt_open_since" not in result.output
 

@@ -622,13 +622,21 @@ def _presence_lines(presence: Any) -> list[str]:
         else "never"
     )
     cut = " (history truncated, counts are a lower bound)"
+    since = presence.get("since")
+    # The two lifetime counters are not windowed like the prompt counts above them, so they say
+    # when they started counting.
+    lifetime = (
+        f" (since {datetime.fromtimestamp(since, tz=UTC).strftime('%Y-%m-%d %H:%M:%SZ')})"
+        if isinstance(since, int)
+        else ""
+    )
     return [
         f"presence_prompts_24h: {shown(last_day)}{rate}"
         f"{cut if presence.get('truncated_24h') else ''}",
         f"presence_prompts_7d: {shown(last_week)}{cut if presence.get('truncated_7d') else ''}",
         f"presence_last_prompt: {when}",
-        f"presence_served_by_live_grant: {totals.get('reused', 0)}",
-        f"presence_shared_a_prompt: {totals.get('shared', 0)}",
+        f"presence_served_by_live_grant: {totals.get('reused', 0)}{lifetime}",
+        f"presence_shared_a_prompt: {totals.get('shared', 0)}{lifetime}",
         "presence_failed_24h: "
         f"{last_day.get('denied', 0)} denied, {last_day.get('timed_out', 0)} timed out, "
         f"{last_day.get('busy', 0)} busy, {last_day.get('interrupted', 0)} interrupted",

@@ -373,7 +373,7 @@ fn handle_unlock(request: &Value, cache: &SecretCache) -> Value {
         Ok(profile) => profile,
         Err(response) => return response,
     };
-    let reason = match non_empty_str_field(request, "reason") {
+    let reason = match non_blank_str_field(request, "reason") {
         Ok(reason) => reason,
         Err(response) => return response,
     };
@@ -421,7 +421,7 @@ fn keychain_request<'a>(request: &'a Value, cache: &SecretCache) -> Result<&'a s
     let reason = request
         .get("reason")
         .and_then(Value::as_str)
-        .filter(|reason| !reason.is_empty())
+        .filter(|reason| !reason.trim().is_empty())
         .unwrap_or("use blumkin's secrets in the keychain");
     cache
         .ensure_recent_presence(reason, window)
@@ -500,6 +500,16 @@ fn non_empty_str_field<'a>(request: &'a Value, field: &str) -> Result<&'a str, V
             "{field} must be present and a non-empty string"
         ))),
     }
+}
+
+/// Like [`non_empty_str_field`], but a value of only whitespace is refused too: it would reach the
+/// OS prompt as a blank reason, which the verifier turns down without ever showing a prompt.
+fn non_blank_str_field<'a>(request: &'a Value, field: &str) -> Result<&'a str, Value> {
+    let value = non_empty_str_field(request, field)?;
+    if value.trim().is_empty() {
+        return Err(invalid_request(&format!("{field} must not be blank")));
+    }
+    Ok(value)
 }
 
 fn optional_ttl_seconds_field(request: &Value) -> Result<Option<Duration>, Value> {
@@ -716,6 +726,30 @@ mod tests {
 
         assert_eq!(response["ok"], false);
         assert_eq!(response["error"], "invalid_request");
+    }
+
+    #[test]
+    fn dispatch_unlock_rejects_a_blank_reason_before_any_prompt() {
+        let verifier =
+            std::sync::Arc::new(crate::presence::tests::FakePresenceVerifier::always(Ok(())));
+        let cache = SecretCache::with_verifier(Duration::from_secs(60), Box::new(verifier.clone()));
+        let shutdown = AtomicBool::new(false);
+        let request = json!({
+            "cmd": "unlock",
+            "protocol_version": protocol::PROTOCOL_VERSION,
+            "profile": "work",
+            "reason": "   ",
+            "secret": "s3cret",
+        });
+
+        let response = dispatch(&request, &shutdown, &cache);
+
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["error"], "invalid_request");
+        assert!(
+            verifier.reasons_seen().is_empty(),
+            "no prompt for a blank reason"
+        );
     }
 
     #[test]

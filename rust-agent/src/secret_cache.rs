@@ -183,9 +183,11 @@ impl CacheGenerations {
     }
 }
 
-/// How a shared check ended, and whether the leader really showed a prompt for it: a leader that
-/// found the grant already live, or was turned away, settles it without one.
-type CheckOutcome = (Result<(), PresenceError>, bool);
+/// How a shared check ended, and, when the leader really showed a prompt for it, when that prompt
+/// finished: a leader that found the grant already live, or was turned away, settles it without
+/// one (`None`). A request that joined a prompt that succeeded takes that moment as its own
+/// check, so a lock that lands mid-prompt cannot make it start a second one.
+type CheckOutcome = (Result<(), PresenceError>, Option<Instant>);
 
 /// The device's presence check, shared by every request (an `unlock` for any profile, or a
 /// keychain request) concurrent with the one actually running it - see
@@ -221,7 +223,7 @@ impl Drop for LeaderCleanup<'_> {
         let result = self
             .result
             .take()
-            .unwrap_or((Err(PresenceError::Busy), true));
+            .unwrap_or((Err(PresenceError::Busy), Some(Instant::now())));
         *self.share.result.lock().unwrap() = Some(result);
         self.share.done.notify_all();
         self.inflight.lock().unwrap().remove(&self.key);
@@ -369,8 +371,10 @@ impl SecretCache {
                 return Ok(at);
             }
             match self.verify_presence_once(KEYCHAIN_PRESENCE_KEY, source, reason, window)? {
-                true => return Ok(Instant::now()),
-                false => {
+                // A prompt (this request's own, or one it joined) just succeeded: that is the
+                // check, whatever a lock did to the grant meanwhile.
+                Some(checked_at) => return Ok(checked_at),
+                None => {
                     // Settled without a prompt of its own: served by the grant, but only if the
                     // grant is live for *this* request's window. Counted here, once accepted, so a
                     // request that has to ask again is never counted as both served and prompted.
@@ -559,7 +563,7 @@ impl SecretCache {
         source: &str,
         reason: &str,
         window: Duration,
-    ) -> Result<bool, PresenceError> {
+    ) -> Result<Option<Instant>, PresenceError> {
         // A check is shared only within one epoch: a request that starts after a lock must not
         // ride on a check that began before it, or it would inherit access the lock ended.
         let epoch = self.presence_epoch.load(Ordering::SeqCst);
@@ -590,11 +594,11 @@ impl SecretCache {
             // request took its result, whatever that was (the leader counts the outcome itself).
             // If the leader only found the grant live, `ensure_presence` decides whether that
             // serves this request.
-            let (outcome, prompted) = result.clone().unwrap();
-            if prompted {
+            let (outcome, prompted_at) = result.clone().unwrap();
+            if prompted_at.is_some() {
                 self.stats.record(PresenceEvent::Shared, source);
             }
-            return outcome.map(|()| false);
+            return outcome.map(|()| prompted_at);
         }
 
         // `cleanup` finalizes `share` (and removes the device's
@@ -612,8 +616,8 @@ impl SecretCache {
         // again, now that it holds the leader seat: a grant stamped by that finished check is
         // always visible here, because a check stamps `last_presence` before it leaves the map.
         if self.grant_time(window).is_some() {
-            cleanup.result = Some((Ok(()), false));
-            return Ok(false);
+            cleanup.result = Some((Ok(()), None));
+            return Ok(None);
         }
 
         // Only the leader ever calls the real verifier - and only if no
@@ -649,9 +653,10 @@ impl SecretCache {
                 *last = Some(Instant::now());
             }
         }
-        cleanup.result = Some((result.clone(), prompted));
-        // `true`: this very call ran the prompt, so it needs no further look at the grant.
-        result.map(|()| true)
+        let prompted_at = prompted.then(Instant::now);
+        cleanup.result = Some((result.clone(), prompted_at));
+        // `Some`: this very call ran the prompt, so it needs no further look at the grant.
+        result.map(|()| prompted_at)
     }
 
     /// Shows the real prompt, with the counters told when it opens and, should the verifier
@@ -1001,8 +1006,8 @@ mod tests {
             Duration::from_secs(60),
         );
 
-        // `false`: this call did not run the prompt itself, it found the grant already live.
-        assert_eq!(result, Ok(false));
+        // `None`: this call did not run the prompt itself, it found the grant already live.
+        assert_eq!(result, Ok(None));
         assert_eq!(verifier.reasons_seen().len(), 1, "no second prompt");
         // Counting it as served by the grant is `ensure_presence`'s job, once it has checked the
         // grant against the request's own window.
@@ -1074,7 +1079,7 @@ mod tests {
         // A leader that settled from a live grant, without a prompt, with a follower already
         // waiting on it.
         let share = Arc::new(PresenceCheckShare {
-            result: Mutex::new(Some((Ok(()), false))),
+            result: Mutex::new(Some((Ok(()), None))),
             done: Condvar::new(),
             followers: AtomicUsize::new(0),
         });
@@ -1092,7 +1097,7 @@ mod tests {
             Duration::from_secs(60),
         );
 
-        assert_eq!(joined, Ok(false));
+        assert_eq!(joined, Ok(None));
         let summary = cache.stats().summary();
         assert_eq!(summary["totals"]["shared"], 0, "no prompt was waited on");
         assert_eq!(verifier.reasons_seen().len(), 0);
@@ -1125,7 +1130,7 @@ mod tests {
         cache.presence_inflight.lock().unwrap().insert(
             (KEYCHAIN_PRESENCE_KEY.to_string(), epoch),
             Arc::new(PresenceCheckShare {
-                result: Mutex::new(Some((Ok(()), false))),
+                result: Mutex::new(Some((Ok(()), None))),
                 done: Condvar::new(),
                 followers: AtomicUsize::new(0),
             }),
@@ -1139,6 +1144,35 @@ mod tests {
         let summary = cache.stats().summary();
         assert_eq!(summary["totals"]["reused"], 0);
         assert_eq!(summary["totals"]["shared"], 0);
+    }
+
+    #[test]
+    fn a_request_that_joined_a_prompt_which_succeeded_does_not_start_a_second_after_a_lock() {
+        use std::sync::atomic::AtomicUsize;
+        let verifier = std::sync::Arc::new(FakePresenceVerifier::always(Ok(())));
+        let cache = SecretCache::with_verifier(Duration::from_secs(60), Box::new(verifier.clone()));
+        // A prompt that succeeded, which a request had joined, and then a lock cleared the grant
+        // (nothing stamped `last_presence`) before the follower woke.
+        let epoch = cache.presence_epoch.load(Ordering::SeqCst);
+        cache.presence_inflight.lock().unwrap().insert(
+            (KEYCHAIN_PRESENCE_KEY.to_string(), epoch),
+            Arc::new(PresenceCheckShare {
+                result: Mutex::new(Some((Ok(()), Some(Instant::now())))),
+                done: Condvar::new(),
+                followers: AtomicUsize::new(0),
+            }),
+        );
+        assert!(cache.last_presence.lock().unwrap().is_none());
+
+        let result = cache.ensure_presence("unlock:work", "unlock", Duration::from_secs(60));
+
+        assert!(result.is_ok());
+        assert_eq!(
+            verifier.reasons_seen().len(),
+            0,
+            "no second prompt after the lock"
+        );
+        assert_eq!(cache.stats().summary()["totals"]["shared"], 1);
     }
 
     #[test]

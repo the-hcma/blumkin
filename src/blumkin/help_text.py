@@ -57,14 +57,16 @@ out, or an agent died during (`interrupted`). Each prompt is dated by when it
 opened, and one showing right now is listed as `presence_prompt_open_since`.
 `presence_served_by_live_grant` counts the requests an earlier check covered,
 and `presence_shared_a_prompt` the requests that waited on a prompt another
-request had opened, whatever its outcome. One check is one grant for the whole
+request really showed, whatever its outcome; both count since the time shown
+after them, not over the last day. One check is one grant for the whole
 device: for up to 15 minutes (never longer than that profile's own
 `token_reverify_after`) it lets any profile's new unlock through without a
-prompt, and keychain requests use the same check with their own, longer
-window. When the agent kept too many events to hold the whole history, the
-line says the count is a lower bound. The counts survive an agent restart but
-not a reboot (the served-by-grant count since the last prompt can be lost on a
-restart), and hold no secrets. In JSON they are under `presence`.
+prompt, and keychain requests use the same check with their own window. When
+the agent kept too many events to hold the whole history, the line says the
+count is a lower bound. The counts survive an agent restart; they live in the
+agent's per-user runtime directory, which the system may clear at a reboot
+(the served-by-grant count since the last prompt can be lost on a restart),
+and they hold no secrets. In JSON they are under `presence`.
 Warns when `agent_version` is older than this CLI's own build (issue #401)
 - a `blumkin upgrade` swaps the package on disk but does not touch an
 already-running agent, so run `blumkin agent stop` to retire it.
