@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.19.0](https://github.com/the-hcma/blumkin/compare/blumkin-v1.18.0...blumkin-v1.19.0) (2026-12-08)
+
+
+### Features
+
+* **agent:** record which client process asked for each presence prompt ([#902](https://github.com/the-hcma/blumkin/issues/902)) ([#903](https://github.com/the-hcma/blumkin/issues/903)) ([5c1131a](https://github.com/the-hcma/blumkin/commit/5c1131acc8f08bd8de53ecb11be1c83a50ab4adc))
+
 ## [1.18.0](https://github.com/the-hcma/blumkin/compare/blumkin-v1.17.0...blumkin-v1.18.0) (2026-12-08)
 
 
