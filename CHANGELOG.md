@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.18.0](https://github.com/the-hcma/blumkin/compare/blumkin-v1.17.0...blumkin-v1.18.0) (2026-12-08)
+
+
+### Features
+
+* **agent:** one presence grant per device and a prompt counter ([#897](https://github.com/the-hcma/blumkin/issues/897)) ([#899](https://github.com/the-hcma/blumkin/issues/899)) ([20f3f69](https://github.com/the-hcma/blumkin/commit/20f3f69f33482e21e9a0b647b8af19ae61261269))
+
+
+### Bug Fixes
+
+* **chat:** post reactions through /chats, not /me/chats ([#896](https://github.com/the-hcma/blumkin/issues/896)) ([#898](https://github.com/the-hcma/blumkin/issues/898)) ([9cceefd](https://github.com/the-hcma/blumkin/commit/9cceefd9b2fe53a033475a00f84ffb1f74ffbcda))
+
 ## [1.17.0](https://github.com/the-hcma/blumkin/compare/blumkin-v1.16.0...blumkin-v1.17.0) (2026-12-07)
 
 
