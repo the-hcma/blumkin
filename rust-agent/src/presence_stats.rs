@@ -201,7 +201,8 @@ impl PresenceStats {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some((at, source)) = state.open.take() {
-            state.totals[PresenceEvent::Interrupted.index()] += 1;
+            let slot = &mut state.totals[PresenceEvent::Interrupted.index()];
+            *slot = slot.saturating_add(1);
             Self::push(&mut state, at, PresenceEvent::Interrupted, &source);
             let pending = self.snapshot(&mut state);
             drop(state);
@@ -237,7 +238,8 @@ impl PresenceStats {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        state.totals[event.index()] += 1;
+        let slot = &mut state.totals[event.index()];
+        *slot = slot.saturating_add(1);
         state.since = Some(state.since.map_or(at, |first| first.min(at)));
         if event == PresenceEvent::Reused {
             return;
@@ -310,11 +312,7 @@ impl PresenceStats {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let window = |span: u64| -> Value {
             let mut counts = [0u64; ALL_EVENTS.len()];
-            for record in state
-                .records
-                .iter()
-                .filter(|r| now.saturating_sub(r.at) <= span)
-            {
+            for record in state.records.iter().filter(|r| within(now, r.at, span)) {
                 counts[record.event.index()] += 1;
             }
             let mut object = serde_json::Map::new();
@@ -329,7 +327,7 @@ impl PresenceStats {
         let shown_day = state
             .records
             .iter()
-            .filter(|r| r.event.shows_a_prompt() && now.saturating_sub(r.at) <= DAY_SECS)
+            .filter(|r| r.event.shows_a_prompt() && within(now, r.at, DAY_SECS))
             .count();
         // A window that reaches back to an evicted record is missing events: say so instead of
         // presenting the shorter history as the whole one.
@@ -357,6 +355,13 @@ impl PresenceStats {
             "since": state.since,
         })
     }
+}
+
+/// Whether a record dated `at` falls in the trailing `span` seconds ending at `now`. A record
+/// dated after `now` (a clock that moved back, or a stored timestamp from the future) is in no
+/// window: counting it would inflate the counts and the rate.
+fn within(now: u64, at: u64, span: u64) -> bool {
+    at <= now && now - at <= span
 }
 
 fn parse_state(value: &Value) -> State {
@@ -458,7 +463,12 @@ mod tests {
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
+        // `paths.rs` tests change TMPDIR: read it under the same lock they use.
+        let base = {
+            let _env = crate::paths::tests::lock_env();
+            std::env::temp_dir()
+        };
+        let dir = base.join(format!(
             "blumkin-presence-stats-{}-{name}",
             std::process::id()
         ));
@@ -724,5 +734,28 @@ mod tests {
         // Only the record with a sane time survives.
         assert_eq!(summary["last_24h"]["fresh"], 1);
         let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_record_dated_after_now_is_in_no_window() {
+        let stats = PresenceStats::in_memory();
+        stats.record_at(5_000, PresenceEvent::Fresh, "unlock:work");
+        stats.record_at(1_000, PresenceEvent::Fresh, "unlock:work");
+        let summary = stats.summary_at(2_000);
+        assert_eq!(summary["last_24h"]["fresh"], 1);
+        assert_eq!(summary["last_7d"]["fresh"], 1);
+        assert_eq!(summary["prompts_per_hour_24h"], 1.0 / 24.0);
+    }
+
+    #[test]
+    fn a_restored_counter_at_the_maximum_does_not_overflow() {
+        let stats = PresenceStats::in_memory();
+        stats.state.lock().unwrap().totals[PresenceEvent::Fresh.index()] = u64::MAX;
+        stats.record_at(1_000, PresenceEvent::Fresh, "unlock:work");
+        assert_eq!(stats.summary_at(1_010)["totals"]["fresh"], u64::MAX);
+        stats.state.lock().unwrap().totals[PresenceEvent::Interrupted.index()] = u64::MAX;
+        stats.prompt_started_at(1_020, "unlock:work");
+        stats.prompt_abandoned();
+        assert_eq!(stats.summary_at(1_030)["totals"]["interrupted"], u64::MAX);
     }
 }
