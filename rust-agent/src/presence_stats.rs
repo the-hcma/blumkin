@@ -28,6 +28,9 @@ const MAX_EVENTS: usize = 10_000;
 /// Longest `source` kept per event: a profile name can approach the protocol's message limit, and
 /// 10,000 such events would otherwise be held in memory and rewritten to the file on every event.
 const MAX_SOURCE_CHARS: usize = 120;
+/// Last second of year 9999, the latest instant Python's `datetime` (which formats these for
+/// `agent status`) can hold. A timestamp past it in the file is corrupt, and is dropped on load.
+const MAX_TIMESTAMP: u64 = 253_402_300_799;
 const DAY_SECS: u64 = 24 * 60 * 60;
 const WEEK_SECS: u64 = 7 * DAY_SECS;
 
@@ -369,7 +372,7 @@ fn parse_state(value: &Value) -> State {
     let mut records = VecDeque::new();
     if let Some(list) = value.get("events").and_then(Value::as_array) {
         for item in list {
-            let at = item.get("at").and_then(Value::as_u64);
+            let at = item.get("at").and_then(timestamp);
             let event = item
                 .get("event")
                 .and_then(Value::as_str)
@@ -390,12 +393,12 @@ fn parse_state(value: &Value) -> State {
     State {
         totals,
         records,
-        since: value.get("since").and_then(Value::as_u64),
-        last_prompt: value.get("last_prompt").and_then(Value::as_u64),
-        evicted_through: value.get("evicted_through").and_then(Value::as_u64),
+        since: value.get("since").and_then(timestamp),
+        last_prompt: value.get("last_prompt").and_then(timestamp),
+        evicted_through: value.get("evicted_through").and_then(timestamp),
         version: 0,
         open: value.get("open").and_then(|open| {
-            let at = open.get("at").and_then(Value::as_u64)?;
+            let at = open.get("at").and_then(timestamp)?;
             let source = open.get("source").and_then(Value::as_str)?;
             Some((at, cap_source(source)))
         }),
@@ -424,6 +427,11 @@ fn render(state: &State) -> String {
         "events": events,
     })
     .to_string()
+}
+
+/// A timestamp from the file, or `None` for one that is not a number or is past `MAX_TIMESTAMP`.
+fn timestamp(value: &Value) -> Option<u64> {
+    value.as_u64().filter(|at| *at <= MAX_TIMESTAMP)
 }
 
 fn cap_source(source: &str) -> String {
@@ -689,6 +697,32 @@ mod tests {
         stats.persist(Some((old_text, old_version)));
         let reread = PresenceStats::persisted_at(path.clone());
         assert_eq!(reread.summary_at(10)["totals"]["fresh"], 2);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_timestamp_past_year_9999_in_the_file_is_dropped_on_load() {
+        let path = scratch("far-future");
+        fs::write(
+            &path,
+            r#"{"since": 253402300800, "last_prompt": 253402300800,
+               "open": {"at": 253402300800, "source": "keychain"},
+               "evicted_through": 253402300800,
+               "totals": {"fresh": 3},
+               "events": [{"at": 253402300800, "event": "fresh", "source": "keychain"},
+                          {"at": 1000, "event": "fresh", "source": "keychain"}]}"#,
+        )
+        .unwrap();
+
+        let stats = PresenceStats::persisted_at(path.clone());
+        let summary = stats.summary_at(2_000);
+
+        assert!(summary["since"].is_null());
+        assert!(summary["last_prompt_at"].is_null());
+        assert!(summary["prompt_open_since"].is_null());
+        assert_eq!(summary["totals"]["fresh"], 3);
+        // Only the record with a sane time survives.
+        assert_eq!(summary["last_24h"]["fresh"], 1);
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 }

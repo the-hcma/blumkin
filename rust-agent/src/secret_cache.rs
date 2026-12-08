@@ -356,6 +356,25 @@ impl SecretCache {
         reason: &str,
         window: Duration,
     ) -> Result<Instant, PresenceError> {
+        self.ensure_presence_from(
+            self.presence_epoch.load(Ordering::SeqCst),
+            source,
+            reason,
+            window,
+        )
+    }
+
+    /// [`Self::ensure_presence`] for an operation that began in lock epoch `epoch`. A lock starts a
+    /// new epoch, and an operation that began before it is over: it must not go on to open a new
+    /// check in the new epoch, or a stale request would restore the grant the lock just ended for
+    /// every other request.
+    fn ensure_presence_from(
+        &self,
+        epoch: u64,
+        source: &str,
+        reason: &str,
+        window: Duration,
+    ) -> Result<Instant, PresenceError> {
         // A request is only let through on a check it ran itself, or on a grant that is live for
         // its own window: one that joined a check settled from an older grant than its own
         // (shorter) window asks again against that window. A few rounds are always enough, since
@@ -366,6 +385,9 @@ impl SecretCache {
         // secret cached on the strength of it is aged from that moment, not from the unlock, so
         // reusing a grant never stretches a profile's re-verification deadline.
         for _ in 0..3 {
+            if self.presence_epoch.load(Ordering::SeqCst) != epoch {
+                return Err(PresenceError::Busy);
+            }
             if let Some(at) = self.grant_time(window) {
                 self.stats.record(PresenceEvent::Reused, source);
                 return Ok(at);
@@ -432,6 +454,9 @@ impl SecretCache {
         // otherwise be freed unzeroed straight out of `unlock`'s caller
         // (see PR #340 review).
         let locked_secret = LockedSecret::new(secret);
+        // The lock epoch this unlock began in, taken before anything else: a lock after this point
+        // ends the operation (see `ensure_presence_from`).
+        let began_in = self.presence_epoch.load(Ordering::SeqCst);
         let generation = self.generations.lock().unwrap().begin(profile);
         let ttl = ttl.unwrap_or(self.default_ttl);
         // A profile that asks to be re-verified sooner than the device window (`token_reverify_after`
@@ -440,7 +465,8 @@ impl SecretCache {
         let window = self.presence_window.min(ttl);
         // The secret is aged from the check that let this unlock through, which may be older than
         // this call when a live grant was reused.
-        let checked_at = self.ensure_presence(&format!("unlock:{profile}"), reason, window)?;
+        let checked_at =
+            self.ensure_presence_from(began_in, &format!("unlock:{profile}"), reason, window)?;
         // `generations` is held across *both* the `is_current` check and
         // the `entries` insert below, not just the check - `lock`/
         // `lock_all` take this same lock before touching `entries`
@@ -1173,6 +1199,28 @@ mod tests {
             "no second prompt after the lock"
         );
         assert_eq!(cache.stats().summary()["totals"]["shared"], 1);
+    }
+
+    #[test]
+    fn an_operation_a_lock_overtook_does_not_open_a_new_check_in_the_new_epoch() {
+        let verifier = std::sync::Arc::new(FakePresenceVerifier::always(Ok(())));
+        let cache = SecretCache::with_verifier(Duration::from_secs(60), Box::new(verifier.clone()));
+        // An operation that began, then a lock ended the epoch it began in.
+        let began_in = cache.presence_epoch.load(Ordering::SeqCst);
+        cache.lock_all();
+
+        let result =
+            cache.ensure_presence_from(began_in, "unlock:work", "unlock", Duration::from_secs(60));
+
+        assert_eq!(result, Err(PresenceError::Busy));
+        assert!(
+            verifier.reasons_seen().is_empty(),
+            "no prompt for a stale operation"
+        );
+        assert!(
+            cache.last_presence.lock().unwrap().is_none(),
+            "the grant was not restored"
+        );
     }
 
     #[test]

@@ -591,12 +591,23 @@ def _agent_lock_payload() -> dict[str, Any]:
     return payload
 
 
+def _presence_time(value: Any) -> str | None:
+    """A presence timestamp as UTC text, or `None` for one that is not a usable time.
+
+    The counters file is diagnostic and could hold anything, so `status` must never fail on it.
+    """
+    if not isinstance(value, int) or isinstance(value, bool):
+        return None
+    try:
+        return datetime.fromtimestamp(value, tz=UTC).strftime("%Y-%m-%d %H:%M:%SZ")
+    except ValueError, OverflowError, OSError:
+        return None
+
+
 def _presence_open_line(opened: Any) -> list[str]:
     """A line for a prompt that is showing right now, so `status` does not omit it."""
-    if not isinstance(opened, int):
-        return []
-    since = datetime.fromtimestamp(opened, tz=UTC).strftime("%Y-%m-%d %H:%M:%SZ")
-    return [f"presence_prompt_open_since: {since}"]
+    since = _presence_time(opened)
+    return [] if since is None else [f"presence_prompt_open_since: {since}"]
 
 
 def _presence_lines(presence: Any) -> list[str]:
@@ -615,21 +626,12 @@ def _presence_lines(presence: Any) -> list[str]:
 
     per_hour = presence.get("prompts_per_hour_24h")
     rate = f" ({per_hour:.2f} per hour)" if isinstance(per_hour, int | float) else ""
-    last_prompt = presence.get("last_prompt_at")
-    when = (
-        datetime.fromtimestamp(last_prompt, tz=UTC).strftime("%Y-%m-%d %H:%M:%SZ")
-        if isinstance(last_prompt, int)
-        else "never"
-    )
+    when = _presence_time(presence.get("last_prompt_at")) or "never"
     cut = " (history truncated, counts are a lower bound)"
-    since = presence.get("since")
     # The two lifetime counters are not windowed like the prompt counts above them, so they say
     # when they started counting.
-    lifetime = (
-        f" (since {datetime.fromtimestamp(since, tz=UTC).strftime('%Y-%m-%d %H:%M:%SZ')})"
-        if isinstance(since, int)
-        else ""
-    )
+    started = _presence_time(presence.get("since"))
+    lifetime = f" (since {started})" if started else ""
     return [
         f"presence_prompts_24h: {shown(last_day)}{rate}"
         f"{cut if presence.get('truncated_24h') else ''}",

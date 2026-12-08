@@ -429,6 +429,31 @@ def test_agent_status_text_shows_an_open_prompt_and_counts_an_interrupted_one() 
     assert "presence_prompt_open_since: 2026-12-07 " in result.output
 
 
+def test_agent_status_text_survives_out_of_range_presence_timestamps() -> None:
+    """A corrupt counters file must never make `agent status` raise."""
+    far = 253_402_300_800  # one second past the end of year 9999
+    fake_response = {
+        "ok": True,
+        "agent_version": "1.4.0",
+        "agent_pid": 999,
+        "cached_profiles": [],
+        "presence": {
+            "totals": {"reused": 2, "shared": 1},
+            "last_24h": {},
+            "last_7d": {},
+            "last_prompt_at": far,
+            "since": far,
+            "prompt_open_since": far,
+        },
+    }
+    with patch("blumkin.cli.agent_client.call", return_value=fake_response):
+        result = CliRunner().invoke(main, ["agent", "status"])
+    assert result.exit_code == EXIT_SUCCESS
+    assert "presence_last_prompt: never" in result.output
+    assert "presence_served_by_live_grant: 2\n" in result.output
+    assert "presence_prompt_open_since" not in result.output
+
+
 def test_agent_status_json_carries_the_presence_counters_through() -> None:
     presence = {"totals": {"fresh": 1}, "last_24h": {"fresh": 1}, "last_7d": {"fresh": 1}}
     fake_response = {"ok": True, "agent_version": "1.4.0", "agent_pid": 9, "presence": presence}
