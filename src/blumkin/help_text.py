@@ -63,7 +63,17 @@ device: for up to 15 minutes (never longer than that profile's own
 `token_reverify_after`) it lets any profile's new unlock through without a
 prompt, and keychain requests use the same check with their own window. When
 the agent kept too many events to hold the whole history, the line says the
-count is a lower bound. The counts survive an agent restart; they live in the
+count is a lower bound. `presence_recent_prompt` lists the last few prompts
+with the process that asked (issue #902): the client of the request that opened
+the prompt and its nearest parents, by name and process id only (for example
+`python3.14 (4211) < claude (3990)`), or `client unknown` when the system would
+not say; a prompt showing now names its client the same way. Each of them also
+says why a prompt was needed (`because ...`): the agent had no successful check yet, the
+last check was older than the request's window, or a lock ended it. A lock is
+what ends the device's grant for every profile, so `presence_locks_24h` counts
+them and `presence_recent_lock` lists the last few with the client that sent
+each one. The counts survive
+an agent restart; they live in the
 agent's per-user runtime directory, which the system may clear at a reboot
 (the served-by-grant count since the last prompt can be lost on a restart),
 and they hold no secrets. In JSON they are under `presence`.
