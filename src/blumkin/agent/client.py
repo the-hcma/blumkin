@@ -125,9 +125,13 @@ _SPAWN_TIMEOUT_SECONDS = 5.0
 #: authenticate. Matching this to the server's own budget means the client
 #: only ever needs to send one `unlock` and wait for the one real answer:
 #: the agent never makes a caller wait *longer* than one real presence
-#: check for any reason - a concurrent unlock for a different profile
-#: fails fast with `presence_busy` instead of queuing behind it (see
-#: `SecretCache::verify_presence_once` on the Rust side).
+#: check for any reason - since issue #897 a concurrent request for any
+#: profile (or the keychain) waits on the one check already open and takes
+#: its result, so the wait is bounded by that one check (see
+#: `SecretCache::verify_presence_once` on the Rust side). `presence_busy`
+#: is now what a request gets when it starts after a lock while the check
+#: from before that lock is still running, and what the requests waiting on a
+#: check that panicked get; a request that joined a check keeps its result.
 _UNLOCK_TIMEOUT_SECONDS = 125.0
 
 

@@ -26,12 +26,21 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::keychain::{KeychainBackend, SystemKeychain};
 use crate::presence::{PresenceError, PresenceVerifier, SystemPresenceVerifier};
+use crate::presence_stats::{PresenceEvent, PresenceStats};
+
+/// How long one successful presence check lets an `unlock` go through without a new prompt
+/// (issue #897). One check proves the device owner is at the device, whichever profile asked, so
+/// a profile unlocked inside this window, another one or the same one again, does not ask again.
+/// It is never longer than the unlocking profile's own re-verify time (`token_reverify_after`),
+/// and it only governs new unlocks: an already cached secret keeps its own TTL, and a keychain
+/// request keeps its window.
+pub const DEFAULT_PRESENCE_WINDOW: Duration = Duration::from_secs(15 * 60);
 
 /// Secret bytes held only for as long as they are cached, `mlock(2)`ed
 /// best-effort for that duration, and always zeroed before the underlying
@@ -174,20 +183,29 @@ impl CacheGenerations {
     }
 }
 
-/// A presence check for one profile, shared by every `unlock` call
-/// concurrent with the one actually running it - see
+/// How a shared check ended, and, when the leader really showed a prompt for it, when that prompt
+/// finished: a leader that found the grant already live, or was turned away, settles it without
+/// one (`None`). A request that joined a prompt that succeeded takes that moment as its own
+/// check, so a lock that lands mid-prompt cannot make it start a second one.
+type CheckOutcome = (Result<(), PresenceError>, Option<Instant>);
+
+/// The device's presence check, shared by every request (an `unlock` for any profile, or a
+/// keychain request) concurrent with the one actually running it - see
 /// [`SecretCache::verify_presence_once`].
 struct PresenceCheckShare {
-    result: Mutex<Option<Result<(), PresenceError>>>,
+    result: Mutex<Option<CheckOutcome>>,
     done: Condvar,
+    // How many requests have joined this check and are waiting on its result. Tests wait on it
+    // instead of sleeping, so they know a request really joined before the check is released.
+    followers: AtomicUsize,
 }
 
 /// Finalizes a leader's presence check exactly once - on a normal return
 /// *or* on an unwind - so a `verifier.verify` panic can never leave
 /// followers parked on [`PresenceCheckShare::done`] forever, nor its
-/// profile's `presence_inflight` entry orphaned (see PR review on #343's
+/// device-wide `presence_inflight` entry orphaned (see PR review on #343's
 /// fix: without this, a single panicking check would wedge every future
-/// `unlock` for that profile). `result` is set just before this drops on
+/// request for the device's grant). `result` is set just before this drops on
 /// the success path; if it is still `None` when dropped (the panic case),
 /// followers are woken with [`PresenceError::Busy`] instead - accurate
 /// enough (something *did* go wrong) without over-claiming a specific
@@ -196,44 +214,50 @@ struct LeaderCleanup<'a> {
     inflight: &'a Mutex<HashMap<(String, u64), Arc<PresenceCheckShare>>>,
     key: (String, u64),
     share: Arc<PresenceCheckShare>,
-    result: Option<Result<(), PresenceError>>,
+    result: Option<CheckOutcome>,
 }
 
 impl Drop for LeaderCleanup<'_> {
     fn drop(&mut self) {
-        let result = self.result.take().unwrap_or(Err(PresenceError::Busy));
+        // No result means the check unwound mid-prompt: the prompt was shown, and it failed.
+        let result = self
+            .result
+            .take()
+            .unwrap_or((Err(PresenceError::Busy), Some(Instant::now())));
         *self.share.result.lock().unwrap() = Some(result);
         self.share.done.notify_all();
         self.inflight.lock().unwrap().remove(&self.key);
     }
 }
 
-/// The key under which a keychain request's presence check is shared, so concurrent requests
-/// make one prompt. It cannot collide with a profile name: the server refuses a NUL in any
-/// string field of a request (`non_empty_str_field`).
+/// The key under which the device's presence check is shared, so concurrent requests - an
+/// `unlock` for any profile or a keychain request - make one prompt (issue #897). It cannot
+/// collide with a profile name: the server refuses a NUL in any string field of a request
+/// (`non_empty_str_field`).
 const KEYCHAIN_PRESENCE_KEY: &str = "\0keychain";
 
-/// A presence-gated, TTL-bounded, per-profile secret cache.
+/// A presence-gated, TTL-bounded, per-profile secret cache. Presence itself is per device: one
+/// check covers every profile (issue #897).
 pub struct SecretCache {
     default_ttl: Duration,
+    // How long one check serves any profile's `unlock` (see `DEFAULT_PRESENCE_WINDOW`).
+    presence_window: Duration,
+    // What the agent counts about presence checks, for `status` (issue #897).
+    stats: Arc<PresenceStats>,
     verifier: Box<dyn PresenceVerifier>,
     entries: Mutex<HashMap<String, CachedEntry>>,
     generations: Mutex<CacheGenerations>,
-    // Presence checks currently running, keyed by profile - lets a second,
-    // concurrent `unlock` for the *same* profile share the one prompt
-    // already in flight (do it once, confirm, move on) instead of starting
-    // a redundant `evaluatePolicy` of its own, which macOS would cancel
-    // the first prompt for (issue #343). A profile's entry is removed as
-    // soon as its one real check finishes.
+    // Presence checks currently running, keyed by the device-level grant (`KEYCHAIN_PRESENCE_KEY`)
+    // and the lock epoch - lets a second, concurrent request, for any profile or the keychain,
+    // share the one prompt already in flight (do it once, confirm, move on) instead of starting
+    // a redundant `evaluatePolicy` of its own, which macOS would cancel the first prompt for
+    // (issue #343). The entry is removed as soon as its one real check finishes.
     presence_inflight: Mutex<HashMap<(String, u64), Arc<PresenceCheckShare>>>,
-    // Held (via `try_lock`, never a blocking `lock`) for the duration of
-    // the *one* leader's real `verify` call, across all profiles: two
-    // genuinely different profiles unlocked at the same moment would
-    // otherwise each start their own `evaluatePolicy` and cancel one
-    // another. A leader that cannot acquire this immediately fails fast
-    // with `PresenceError::Busy` rather than queuing (see
-    // `verify_presence_once`'s docs for why waiting is never bounded
-    // safely here).
+    // Held (via `try_lock`, never a blocking `lock`) for the duration of the *one* leader's real
+    // `verify` call. Since every request shares one in-flight check per lock epoch, a second
+    // leader can only appear when a lock started a new epoch while the old check was still
+    // running; it fails fast with `PresenceError::Busy` rather than queuing, so it never starts a
+    // second `evaluatePolicy` that would cancel the first.
     presence_lock: Mutex<()>,
     // When a presence check last succeeded, for any reason. A keychain request is allowed
     // without a new prompt while this is within its window (issue #773).
@@ -254,6 +278,8 @@ impl SecretCache {
     pub fn with_verifier(ttl: Duration, verifier: Box<dyn PresenceVerifier>) -> Self {
         Self {
             default_ttl: ttl,
+            presence_window: DEFAULT_PRESENCE_WINDOW,
+            stats: Arc::new(PresenceStats::in_memory()),
             verifier,
             entries: Mutex::new(HashMap::new()),
             generations: Mutex::new(CacheGenerations::new()),
@@ -270,6 +296,35 @@ impl SecretCache {
     pub fn with_keychain(mut self, keychain: Box<dyn KeychainBackend>) -> Self {
         self.keychain = keychain;
         self
+    }
+
+    /// Counts presence events into `stats` (the agent passes one that survives restarts).
+    pub fn with_stats(mut self, stats: Arc<PresenceStats>) -> Self {
+        self.stats = stats;
+        self
+    }
+
+    /// Uses `window` instead of `DEFAULT_PRESENCE_WINDOW` for `unlock`.
+    #[cfg(test)]
+    pub fn with_presence_window(mut self, window: Duration) -> Self {
+        self.presence_window = window;
+        self
+    }
+
+    /// How many requests are waiting on a presence check another request opened (tests only).
+    #[cfg(test)]
+    fn waiting_on_inflight_check(&self) -> usize {
+        self.presence_inflight
+            .lock()
+            .unwrap()
+            .values()
+            .map(|share| share.followers.load(Ordering::SeqCst))
+            .sum()
+    }
+
+    /// The presence counters `status` reports.
+    pub fn stats(&self) -> &PresenceStats {
+        &self.stats
     }
 
     /// How long a successful presence check keeps a keychain request prompt-free by default.
@@ -289,12 +344,88 @@ impl SecretCache {
         reason: &str,
         window: Duration,
     ) -> Result<(), PresenceError> {
-        if let Some(at) = *self.last_presence.lock().unwrap() {
-            if at.elapsed() <= window {
-                return Ok(());
+        self.ensure_presence("keychain", reason, window).map(|_| ())
+    }
+
+    /// The one device-level presence grant (issue #897): every caller, whichever profile or
+    /// request it serves, shares `last_presence` and the single check in flight. `source` only
+    /// labels the counters.
+    fn ensure_presence(
+        &self,
+        source: &str,
+        reason: &str,
+        window: Duration,
+    ) -> Result<Instant, PresenceError> {
+        self.ensure_presence_from(
+            self.presence_epoch.load(Ordering::SeqCst),
+            source,
+            reason,
+            window,
+        )
+    }
+
+    /// [`Self::ensure_presence`] for an operation that began in lock epoch `epoch`. A lock starts a
+    /// new epoch, and an operation that began before it is over: it must not go on to open a new
+    /// check in the new epoch, or a stale request would restore the grant the lock just ended for
+    /// every other request.
+    fn ensure_presence_from(
+        &self,
+        epoch: u64,
+        source: &str,
+        reason: &str,
+        window: Duration,
+    ) -> Result<Instant, PresenceError> {
+        // A request is only let through on a check it ran itself, or on a grant that is live for
+        // its own window: one that joined a check settled from an older grant than its own
+        // (shorter) window asks again against that window. A few rounds are always enough, since
+        // a round that prompts stamps the grant; if contention still leaves the request without
+        // either, it fails closed with `Busy` rather than passing on a grant that is too old.
+        //
+        // The `Instant` returned is when the check that let the request through happened: a
+        // secret cached on the strength of it is aged from that moment, not from the unlock, so
+        // reusing a grant never stretches a profile's re-verification deadline.
+        for _ in 0..3 {
+            if self.presence_epoch.load(Ordering::SeqCst) != epoch {
+                return Err(self.refused(PresenceError::Busy, source));
+            }
+            if let Some(at) = self.grant_time(window) {
+                self.stats.record(PresenceEvent::Reused, source);
+                return Ok(at);
+            }
+            let settled = self
+                .verify_presence_once(epoch, KEYCHAIN_PRESENCE_KEY, source, reason, window)
+                .map_err(|error| self.refused(error, source))?;
+            match settled {
+                // A prompt (this request's own, or one it joined) just succeeded: that is the
+                // check, whatever a lock did to the grant meanwhile.
+                Some(checked_at) => return Ok(checked_at),
+                None => {
+                    // Settled without a prompt of its own: served by the grant, but only if the
+                    // grant is live for *this* request's window. Counted here, once accepted, so a
+                    // request that has to ask again is never counted as both served and prompted.
+                    if let Some(at) = self.grant_time(window) {
+                        self.stats.record(PresenceEvent::Reused, source);
+                        return Ok(at);
+                    }
+                }
             }
         }
-        self.verify_presence_once(KEYCHAIN_PRESENCE_KEY, reason)
+        Err(self.refused(PresenceError::Busy, source))
+    }
+
+    /// Counts a refused request, once, where it leaves `ensure_presence_from`: every `Busy` the
+    /// request can end in (a lock overtook it, contention, retries used up, or a check that
+    /// refused) passes through here and nowhere else, so none is missed or counted twice.
+    fn refused(&self, error: PresenceError, source: &str) -> PresenceError {
+        if matches!(error, PresenceError::Busy) {
+            self.stats.record(PresenceEvent::Busy, source);
+        }
+        error
+    }
+
+    /// When the last successful presence check happened, if that was within `window`.
+    fn grant_time(&self, window: Duration) -> Option<Instant> {
+        (*self.last_presence.lock().unwrap()).filter(|at| at.elapsed() <= window)
     }
 
     /// Forgets that presence was ever verified, so the next keychain request prompts again.
@@ -308,9 +439,10 @@ impl SecretCache {
     /// and (re)starting its TTL clock from now. On failure, nothing is
     /// cached and any prior entry for `profile` is left exactly as it was.
     ///
-    /// The presence check itself is deduplicated per-profile via
-    /// [`Self::verify_presence_once`]: a second, concurrent `unlock` for
-    /// the same profile never starts a redundant prompt of its own.
+    /// Presence is per device, not per profile (issue #897): the check goes through
+    /// [`Self::ensure_presence`], so an `unlock` for any profile inside `presence_window` of the
+    /// last successful check starts no prompt, and concurrent requests for any profile or the
+    /// keychain wait on the one check in flight instead of starting a second.
     ///
     /// If a newer `unlock`/`lock`/`lock_all` call starts (and, for
     /// `unlock`, finishes) for this same `profile` while this call's
@@ -335,9 +467,19 @@ impl SecretCache {
         // otherwise be freed unzeroed straight out of `unlock`'s caller
         // (see PR #340 review).
         let locked_secret = LockedSecret::new(secret);
+        // The lock epoch this unlock began in, taken before anything else: a lock after this point
+        // ends the operation (see `ensure_presence_from`).
+        let began_in = self.presence_epoch.load(Ordering::SeqCst);
         let generation = self.generations.lock().unwrap().begin(profile);
-        self.verify_presence_once(profile, reason)?;
         let ttl = ttl.unwrap_or(self.default_ttl);
+        // A profile that asks to be re-verified sooner than the device window (`token_reverify_after`
+        // of 5 minutes, say) is never let through on an older check than that: its own re-check
+        // interval is the stricter limit.
+        let window = self.presence_window.min(ttl);
+        // The secret is aged from the check that let this unlock through, which may be older than
+        // this call when a live grant was reused.
+        let checked_at =
+            self.ensure_presence_from(began_in, &format!("unlock:{profile}"), reason, window)?;
         // `generations` is held across *both* the `is_current` check and
         // the `entries` insert below, not just the check - `lock`/
         // `lock_all` take this same lock before touching `entries`
@@ -357,7 +499,7 @@ impl SecretCache {
             CachedEntry {
                 secret: locked_secret,
                 ttl,
-                verified_at: Instant::now(),
+                verified_at: checked_at,
             },
         );
         Ok(())
@@ -441,29 +583,35 @@ impl SecretCache {
         self.entries.lock().unwrap().contains_key(profile)
     }
 
-    /// Runs the presence check for `profile` exactly once even if several
-    /// `unlock` calls for it arrive concurrently: the first caller in
-    /// becomes the "leader" and actually runs `verifier.verify`; every
-    /// other concurrent caller for the same profile is a "follower" that
-    /// blocks on the leader's own result and reuses it verbatim, rather
-    /// than starting a second, redundant prompt (issue #343) - there is
-    /// never more than one real `evaluatePolicy` per profile in flight,
-    /// and a same-profile follower never waits any longer than the one
-    /// real check takes (bounded by [`crate::presence::PRESENCE_TIMEOUT`]).
+    /// Runs the device's presence check exactly once even if several requests arrive
+    /// concurrently: the first caller in becomes the "leader" and actually runs
+    /// `verifier.verify`; every other concurrent caller in the same lock epoch is a "follower"
+    /// that blocks on the leader's own result and reuses it verbatim, rather than starting a
+    /// second, redundant prompt (issue #343). There is never more than one real `evaluatePolicy`
+    /// in flight, and a follower never waits any longer than the one real check takes (bounded by
+    /// [`crate::presence::PRESENCE_TIMEOUT`], which the client's `unlock` timeout covers).
     ///
-    /// A leader for a *different* profile never queues behind another
-    /// profile's in-flight check: `presence_lock` is only ever
-    /// `try_lock`ed, never blockingly `lock`ed, so a leader that loses the
-    /// race fails fast with [`PresenceError::Busy`] instead of waiting an
-    /// unbounded amount of time (which could exceed `client.py`'s own
-    /// recv timeout for `unlock` and be reported as an unreachable agent -
-    /// see PR review on #343's fix) - the only bound this cache ever
-    /// enforces cross-profile is "at most one real prompt at a time",
-    /// never "wait your turn".
-    fn verify_presence_once(&self, profile: &str, reason: &str) -> Result<(), PresenceError> {
+    /// `key` is what checks are shared by (every caller passes `KEYCHAIN_PRESENCE_KEY`, so the
+    /// grant is device-wide) and `source` only labels the counters. A leader that finds another
+    /// leader running (possible only after a lock started a new epoch mid-check) never queues:
+    /// `presence_lock` is only ever `try_lock`ed, so it fails fast with [`PresenceError::Busy`]
+    /// instead of waiting an unbounded amount of time (see PR review on #343's fix).
+    fn verify_presence_once(
+        &self,
+        epoch: u64,
+        profile: &str,
+        source: &str,
+        reason: &str,
+        window: Duration,
+    ) -> Result<Option<Instant>, PresenceError> {
         // A check is shared only within one epoch: a request that starts after a lock must not
         // ride on a check that began before it, or it would inherit access the lock ended.
-        let epoch = self.presence_epoch.load(Ordering::SeqCst);
+        // `epoch` is the one the operation began in, handed down from `unlock`/`ensure_presence`
+        // and never read again here: reading it here would let an operation a lock overtook pick
+        // up the new epoch, prompt, and restore the grant the lock just ended.
+        if self.presence_epoch.load(Ordering::SeqCst) != epoch {
+            return Err(PresenceError::Busy);
+        }
         let key = (profile.to_string(), epoch);
         let share = {
             let mut inflight = self.presence_inflight.lock().unwrap();
@@ -473,6 +621,7 @@ impl SecretCache {
                 let share = Arc::new(PresenceCheckShare {
                     result: Mutex::new(None),
                     done: Condvar::new(),
+                    followers: AtomicUsize::new(0),
                 });
                 inflight.insert(key.clone(), Arc::clone(&share));
                 (share, true)
@@ -481,14 +630,27 @@ impl SecretCache {
         let (share, is_leader) = share;
 
         if !is_leader {
+            share.followers.fetch_add(1, Ordering::SeqCst);
             let mut result = share.result.lock().unwrap();
             while result.is_none() {
                 result = share.done.wait(result).unwrap();
             }
-            return result.clone().unwrap();
+            // Nobody was asked on this request's behalf. If the leader really showed a prompt, this
+            // request took its result, whatever that was (the leader counts the outcome itself).
+            // If the leader only found the grant live, `ensure_presence` decides whether that
+            // serves this request.
+            let (outcome, prompted_at) = result.clone().unwrap();
+            // A result that has gone stale for this request's own window by the time it wakes (a
+            // suspend, or a very short window) does not serve it: it falls through to the grant
+            // check and, finding none live, asks again.
+            let prompted_at = prompted_at.filter(|at| outcome.is_err() || at.elapsed() <= window);
+            if prompted_at.is_some() {
+                self.stats.record(PresenceEvent::Shared, source);
+            }
+            return outcome.map(|()| prompted_at);
         }
 
-        // `cleanup` finalizes `share` (and removes this profile's
+        // `cleanup` finalizes `share` (and removes the device's
         // `presence_inflight` entry) exactly once, whether `verify` below
         // returns normally or panics - see [`LeaderCleanup`]'s docs.
         let mut cleanup = LeaderCleanup {
@@ -498,12 +660,33 @@ impl SecretCache {
             result: None,
         };
 
+        // The caller looked at the grant before it became leader, and another request may have
+        // finished its check and left the in-flight map in between. A new leader therefore looks
+        // again, now that it holds the leader seat: a grant stamped by that finished check is
+        // always visible here, because a check stamps `last_presence` before it leaves the map.
+        if self.grant_time(window).is_some() {
+            cleanup.result = Some((Ok(()), None));
+            return Ok(None);
+        }
+
+        // A lock may have landed while this request was becoming leader: it is then over, and must
+        // not show a prompt on behalf of an epoch that has ended. (A prompt already open is
+        // different: it cannot be taken back, but it stamps the grant only if its epoch is still
+        // current, below.)
+        if self.presence_epoch.load(Ordering::SeqCst) != epoch {
+            cleanup.result = Some((Err(PresenceError::Busy), None));
+            return Err(PresenceError::Busy);
+        }
+
         // Only the leader ever calls the real verifier - and only if no
-        // other profile's leader is already running one; see this
+        // leader from an earlier lock epoch is still running one; see this
         // method's docs for why this is `try_lock`, not `lock`.
-        let result = match self.presence_lock.try_lock() {
-            Ok(_guard) => self.verifier.verify(reason),
-            Err(std::sync::TryLockError::WouldBlock) => Err(PresenceError::Busy),
+        let (result, prompted_at) = match self.presence_lock.try_lock() {
+            Ok(_guard) => {
+                let (result, at) = self.run_prompt(source, reason);
+                (result, Some(at))
+            }
+            Err(std::sync::TryLockError::WouldBlock) => (Err(PresenceError::Busy), None),
             Err(std::sync::TryLockError::Poisoned(poisoned)) => {
                 // A prior presence check panicked while holding this
                 // lock - `std::sync::Mutex` poisoning is otherwise
@@ -515,21 +698,64 @@ impl SecretCache {
                 // proceed normally instead of treating poisoning as a
                 // lasting condition.
                 let _guard = poisoned.into_inner();
-                self.verifier.verify(reason)
+                let (result, at) = self.run_prompt(source, reason);
+                (result, Some(at))
             }
         };
-        // The time of the check itself, taken by the one caller that ran it (a caller that
-        // shared the result would otherwise stamp a later moment).
-        if result.is_ok() {
+        // The time of the check itself, taken by the one caller that ran it as its verifier
+        // returned (a caller that shared the result would otherwise stamp a later moment).
+        if let (Ok(()), Some(checked_at)) = (&result, prompted_at) {
             let mut last = self.last_presence.lock().unwrap();
             // Under the same lock `forget_presence` clears it with, so a lock cannot slip in
             // between this check and the write.
             if self.presence_epoch.load(Ordering::SeqCst) == epoch {
-                *last = Some(Instant::now());
+                *last = Some(checked_at);
             }
         }
-        cleanup.result = Some(result.clone());
-        result
+        cleanup.result = Some((result.clone(), prompted_at));
+        // `Some`: this very call ran the prompt, so it needs no further look at the grant.
+        result.map(|()| prompted_at)
+    }
+
+    /// Shows the real prompt, with the counters told when it opens and, should the verifier
+    /// panic, that it was cut short (so `status` never shows a prompt open that is not).
+    fn run_prompt(&self, source: &str, reason: &str) -> (Result<(), PresenceError>, Instant) {
+        self.stats.prompt_started(source);
+        let mut open = OpenPrompt {
+            stats: &self.stats,
+            armed: true,
+        };
+        let result = self.verifier.verify(reason);
+        // Taken as the verifier returns, before the outcome is written: a slow stats write must
+        // not age the check.
+        let checked_at = Instant::now();
+        open.armed = false;
+        // Counted here, while the caller still holds `presence_lock`: once it is released a lock
+        // can start a new epoch and a new prompt, and this outcome must not consume that prompt's
+        // open marker.
+        self.stats.record(
+            match &result {
+                Ok(()) => PresenceEvent::Fresh,
+                Err(PresenceError::TimedOut) => PresenceEvent::TimedOut,
+                Err(_) => PresenceEvent::Denied,
+            },
+            source,
+        );
+        (result, checked_at)
+    }
+}
+
+/// Closes the counters' open prompt if the check that opened it unwinds instead of answering.
+struct OpenPrompt<'a> {
+    stats: &'a PresenceStats,
+    armed: bool,
+}
+
+impl Drop for OpenPrompt<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.stats.prompt_abandoned();
+        }
     }
 }
 
@@ -669,7 +895,7 @@ mod tests {
     }
 
     #[test]
-    fn a_different_profiles_unlock_fails_fast_instead_of_queueing_behind_another() {
+    fn a_different_profiles_unlock_shares_the_check_already_in_flight() {
         use crate::presence::tests::GatedPresenceVerifier;
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::mpsc;
@@ -686,20 +912,24 @@ mod tests {
         struct SignalingVerifier {
             inner: GatedPresenceVerifier,
             entered: Arc<AtomicBool>,
+            prompts: Arc<std::sync::atomic::AtomicUsize>,
         }
 
         impl PresenceVerifier for SignalingVerifier {
             fn verify(&self, reason: &str) -> Result<(), PresenceError> {
+                self.prompts.fetch_add(1, Ordering::SeqCst);
                 self.entered.store(true, Ordering::SeqCst);
                 self.inner.verify(reason)
             }
         }
 
         let entered = Arc::new(AtomicBool::new(false));
+        let prompts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let (gated, release) = GatedPresenceVerifier::new();
         let verifier = SignalingVerifier {
             inner: gated,
             entered: Arc::clone(&entered),
+            prompts: Arc::clone(&prompts),
         };
         let cache = Arc::new(SecretCache::with_verifier(
             Duration::from_secs(60),
@@ -720,33 +950,391 @@ mod tests {
             thread::sleep(Duration::from_millis(1));
         }
 
-        // Also on its own thread, received with a bounded timeout rather
-        // than joined outright: a concurrent unlock for a *different*
-        // profile must not block waiting its turn - it fails fast with
-        // `Busy` instead (see `verify_presence_once`'s docs on why an
-        // unbounded cross-profile queue could exceed `client.py`'s own
-        // recv timeout for `unlock`) - and if that guarantee ever
-        // regressed, this reports a clean assertion failure rather than
-        // hanging the test (see PR #345 review).
+        // A concurrent unlock for a *different* profile does not start a second prompt and is not
+        // turned away: the device-level grant (issue #897) makes it wait on the check already
+        // open and take its result. It runs on its own thread so a regression that blocks it
+        // forever shows up as a clean assertion failure, not a hung test.
         let home_cache = Arc::clone(&cache);
         let (home_tx, home_rx) = mpsc::channel();
         thread::spawn(move || {
             let _ =
                 home_tx.send(home_cache.unlock("home", "unlock", b"home-secret".to_vec(), None));
         });
-        let home_result = home_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("a different profile's unlock must return quickly with Busy, not block");
-        assert_eq!(home_result, Err(PresenceError::Busy));
+        // Release the prompt only once "home" has really joined it, so this proves the join and
+        // does not depend on thread timing.
+        let joined_by = Instant::now() + Duration::from_secs(5);
+        while cache.waiting_on_inflight_check() == 0 {
+            assert!(
+                Instant::now() < joined_by,
+                "home's unlock never joined the check in flight"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            home_rx.try_recv().is_err(),
+            "home must still be waiting on the prompt"
+        );
+        // The prompt is open right now, and status says so before anyone has answered it.
+        assert!(cache.stats().summary()["prompt_open_since"].is_number());
 
         release.send(()).unwrap();
         work_unlock.join().unwrap().unwrap();
+        let home_result = home_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("a different profile's unlock must finish once the shared check does");
+        assert_eq!(home_result, Ok(()));
 
         assert_eq!(
             cache.get("work").as_deref(),
             Some(b"work-secret".as_slice())
         );
-        assert!(cache.get("home").is_none());
+        assert_eq!(
+            cache.get("home").as_deref(),
+            Some(b"home-secret".as_slice())
+        );
+        assert_eq!(prompts.load(Ordering::SeqCst), 1);
+        // The waiting request is counted as having shared the prompt, and only one was shown.
+        let summary = cache.stats().summary();
+        assert_eq!(summary["totals"]["shared"], 1);
+        assert_eq!(summary["totals"]["fresh"], 1);
+    }
+
+    #[test]
+    fn a_second_profile_unlocked_inside_the_window_does_not_prompt_again() {
+        let verifier = std::sync::Arc::new(FakePresenceVerifier::always(Ok(())));
+        let cache = SecretCache::with_verifier(Duration::from_secs(60), Box::new(verifier.clone()));
+
+        cache.unlock("work", "unlock", b"w".to_vec(), None).unwrap();
+        cache
+            .unlock("commons", "unlock", b"c".to_vec(), None)
+            .unwrap();
+        cache
+            .unlock("personal", "unlock", b"p".to_vec(), None)
+            .unwrap();
+
+        assert_eq!(verifier.reasons_seen().len(), 1);
+        assert_eq!(cache.get("commons").as_deref(), Some(b"c".as_slice()));
+        let summary = cache.stats().summary();
+        assert_eq!(summary["totals"]["fresh"], 1);
+        assert_eq!(summary["totals"]["reused"], 2);
+    }
+
+    #[test]
+    fn a_profile_that_reverifies_sooner_than_the_window_is_never_let_through_on_an_older_check() {
+        let verifier = std::sync::Arc::new(FakePresenceVerifier::always(Ok(())));
+        let cache = SecretCache::with_verifier(Duration::from_secs(60), Box::new(verifier.clone()));
+        let short = Some(Duration::from_millis(50));
+
+        // The device window is 15 minutes, but this profile asks to be re-verified every 50 ms.
+        cache
+            .unlock("work", "unlock", b"a".to_vec(), short)
+            .unwrap();
+        thread::sleep(Duration::from_millis(120));
+        cache
+            .unlock("work", "unlock", b"b".to_vec(), short)
+            .unwrap();
+
+        assert_eq!(verifier.reasons_seen().len(), 2);
+    }
+
+    #[test]
+    fn the_same_profile_unlocking_again_inside_the_window_does_not_prompt() {
+        let verifier = std::sync::Arc::new(FakePresenceVerifier::always(Ok(())));
+        let cache = SecretCache::with_verifier(Duration::from_secs(60), Box::new(verifier.clone()));
+
+        cache.unlock("work", "unlock", b"a".to_vec(), None).unwrap();
+        cache.unlock("work", "unlock", b"b".to_vec(), None).unwrap();
+
+        assert_eq!(verifier.reasons_seen().len(), 1);
+        assert_eq!(cache.get("work").as_deref(), Some(b"b".as_slice()));
+    }
+
+    #[test]
+    fn a_leader_that_finds_the_grant_already_live_does_not_prompt_again() {
+        // The interleaving Copilot described on #899: a request read an expired grant, was
+        // descheduled, and became leader only after another request had finished its check and
+        // left the in-flight map. Calling the leader path directly is that moment.
+        let verifier = std::sync::Arc::new(FakePresenceVerifier::always(Ok(())));
+        let cache = SecretCache::with_verifier(Duration::from_secs(60), Box::new(verifier.clone()));
+        cache.unlock("work", "unlock", b"w".to_vec(), None).unwrap();
+        assert_eq!(verifier.reasons_seen().len(), 1);
+
+        let result = cache.verify_presence_once(
+            cache.presence_epoch.load(Ordering::SeqCst),
+            KEYCHAIN_PRESENCE_KEY,
+            "unlock:commons",
+            "unlock",
+            Duration::from_secs(60),
+        );
+
+        // `None`: this call did not run the prompt itself, it found the grant already live.
+        assert_eq!(result, Ok(None));
+        assert_eq!(verifier.reasons_seen().len(), 1, "no second prompt");
+        // Counting it as served by the grant is `ensure_presence`'s job, once it has checked the
+        // grant against the request's own window.
+        let summary = cache.stats().summary();
+        assert_eq!(summary["totals"]["fresh"], 1);
+        assert_eq!(summary["totals"]["reused"], 0);
+    }
+
+    #[test]
+    fn a_leader_does_not_extend_the_grant_when_it_only_found_it_live() {
+        let verifier = std::sync::Arc::new(FakePresenceVerifier::always(Ok(())));
+        let cache = SecretCache::with_verifier(Duration::from_secs(60), Box::new(verifier.clone()));
+        cache.unlock("work", "unlock", b"w".to_vec(), None).unwrap();
+        let stamped = cache.last_presence.lock().unwrap().unwrap();
+
+        thread::sleep(Duration::from_millis(5));
+        cache
+            .verify_presence_once(
+                cache.presence_epoch.load(Ordering::SeqCst),
+                KEYCHAIN_PRESENCE_KEY,
+                "keychain",
+                "r",
+                Duration::from_secs(60),
+            )
+            .unwrap();
+
+        assert_eq!(cache.last_presence.lock().unwrap().unwrap(), stamped);
+    }
+
+    #[test]
+    fn a_request_with_a_stricter_window_than_the_grants_age_prompts_again() {
+        let verifier = std::sync::Arc::new(FakePresenceVerifier::always(Ok(())));
+        let cache = SecretCache::with_verifier(Duration::from_secs(60), Box::new(verifier.clone()));
+        cache.unlock("work", "unlock", b"w".to_vec(), None).unwrap();
+        thread::sleep(Duration::from_millis(30));
+
+        // The grant is 30 ms old: live for a 15-minute window, too old for a 5 ms one.
+        cache
+            .ensure_presence("keychain", "read", Duration::from_millis(5))
+            .unwrap();
+
+        assert_eq!(verifier.reasons_seen().len(), 2);
+    }
+
+    #[test]
+    fn a_reused_grant_does_not_stretch_the_secrets_ttl() {
+        // A profile that re-verifies every 3 s: a second unlock reuses the grant (it is live for
+        // the profile's own window), so the secret is aged from the check, not the unlock. The
+        // margins are wide on purpose: sleeps only ever overshoot, and the one that could break
+        // the test (the first, which must stay under 3 s) has 1.5 s to spare.
+        let verifier = std::sync::Arc::new(FakePresenceVerifier::always(Ok(())));
+        let cache = SecretCache::with_verifier(Duration::from_secs(60), Box::new(verifier.clone()));
+        let ttl = Some(Duration::from_secs(3));
+        cache.unlock("work", "unlock", b"a".to_vec(), ttl).unwrap();
+        thread::sleep(Duration::from_millis(1500));
+        cache.unlock("work", "unlock", b"b".to_vec(), ttl).unwrap();
+        assert_eq!(verifier.reasons_seen().len(), 1, "the grant was reused");
+        thread::sleep(Duration::from_millis(2000));
+
+        // 3.5 s after the one real check: past the profile's 3 s, although only 2 s after the
+        // second unlock.
+        assert!(cache.get("work").is_none());
+    }
+
+    #[test]
+    fn a_request_that_joined_a_leader_who_found_the_grant_live_is_not_counted_as_shared() {
+        use std::sync::atomic::AtomicUsize;
+        let verifier = std::sync::Arc::new(FakePresenceVerifier::always(Ok(())));
+        let cache = SecretCache::with_verifier(Duration::from_secs(60), Box::new(verifier.clone()));
+        // A leader that settled from a live grant, without a prompt, with a follower already
+        // waiting on it.
+        let share = Arc::new(PresenceCheckShare {
+            result: Mutex::new(Some((Ok(()), None))),
+            done: Condvar::new(),
+            followers: AtomicUsize::new(0),
+        });
+        let epoch = cache.presence_epoch.load(Ordering::SeqCst);
+        cache
+            .presence_inflight
+            .lock()
+            .unwrap()
+            .insert((KEYCHAIN_PRESENCE_KEY.to_string(), epoch), share);
+
+        let joined = cache.verify_presence_once(
+            cache.presence_epoch.load(Ordering::SeqCst),
+            KEYCHAIN_PRESENCE_KEY,
+            "unlock:commons",
+            "unlock",
+            Duration::from_secs(60),
+        );
+
+        assert_eq!(joined, Ok(None));
+        let summary = cache.stats().summary();
+        assert_eq!(summary["totals"]["shared"], 0, "no prompt was waited on");
+        assert_eq!(verifier.reasons_seen().len(), 0);
+    }
+
+    #[test]
+    fn a_prompts_outcome_is_counted_before_the_prompt_lock_is_released() {
+        // `run_prompt` is what runs under `presence_lock`; its outcome must already be counted
+        // and the open marker cleared when it returns, so nothing can slip in between.
+        let verifier = std::sync::Arc::new(FakePresenceVerifier::always(Ok(())));
+        let cache = SecretCache::with_verifier(Duration::from_secs(60), Box::new(verifier.clone()));
+
+        cache.run_prompt("unlock:work", "unlock").0.unwrap();
+
+        let summary = cache.stats().summary();
+        assert_eq!(summary["totals"]["fresh"], 1);
+        assert!(summary["prompt_open_since"].is_null());
+    }
+
+    #[test]
+    fn a_request_is_not_counted_as_served_by_a_grant_that_is_too_old_for_its_window() {
+        use std::sync::atomic::AtomicUsize;
+        let verifier = std::sync::Arc::new(FakePresenceVerifier::always(Ok(())));
+        let cache = SecretCache::with_verifier(Duration::from_secs(60), Box::new(verifier.clone()));
+        cache.unlock("work", "unlock", b"w".to_vec(), None).unwrap();
+        thread::sleep(Duration::from_millis(30));
+        // A leader settled from the grant without a prompt, and stays in the map: every round of
+        // the request below joins it. The grant is 30 ms old, too old for the request's 5 ms.
+        let epoch = cache.presence_epoch.load(Ordering::SeqCst);
+        cache.presence_inflight.lock().unwrap().insert(
+            (KEYCHAIN_PRESENCE_KEY.to_string(), epoch),
+            Arc::new(PresenceCheckShare {
+                result: Mutex::new(Some((Ok(()), None))),
+                done: Condvar::new(),
+                followers: AtomicUsize::new(0),
+            }),
+        );
+
+        let result = cache.ensure_presence("keychain", "read", Duration::from_millis(5));
+
+        // It fails closed instead of passing on a grant that is too old, and it is not counted as
+        // served by that grant.
+        assert_eq!(result, Err(PresenceError::Busy));
+        let summary = cache.stats().summary();
+        assert_eq!(summary["totals"]["reused"], 0);
+        assert_eq!(summary["totals"]["shared"], 0);
+    }
+
+    #[test]
+    fn a_request_that_joined_a_prompt_which_succeeded_does_not_start_a_second_after_a_lock() {
+        use std::sync::atomic::AtomicUsize;
+        let verifier = std::sync::Arc::new(FakePresenceVerifier::always(Ok(())));
+        let cache = SecretCache::with_verifier(Duration::from_secs(60), Box::new(verifier.clone()));
+        // A prompt that succeeded, which a request had joined, and then a lock cleared the grant
+        // (nothing stamped `last_presence`) before the follower woke.
+        let epoch = cache.presence_epoch.load(Ordering::SeqCst);
+        cache.presence_inflight.lock().unwrap().insert(
+            (KEYCHAIN_PRESENCE_KEY.to_string(), epoch),
+            Arc::new(PresenceCheckShare {
+                result: Mutex::new(Some((Ok(()), Some(Instant::now())))),
+                done: Condvar::new(),
+                followers: AtomicUsize::new(0),
+            }),
+        );
+        assert!(cache.last_presence.lock().unwrap().is_none());
+
+        let result = cache.ensure_presence("unlock:work", "unlock", Duration::from_secs(60));
+
+        assert!(result.is_ok());
+        assert_eq!(
+            verifier.reasons_seen().len(),
+            0,
+            "no second prompt after the lock"
+        );
+        assert_eq!(cache.stats().summary()["totals"]["shared"], 1);
+    }
+
+    #[test]
+    fn an_operation_a_lock_overtook_does_not_open_a_new_check_in_the_new_epoch() {
+        let verifier = std::sync::Arc::new(FakePresenceVerifier::always(Ok(())));
+        let cache = SecretCache::with_verifier(Duration::from_secs(60), Box::new(verifier.clone()));
+        // An operation that began, then a lock ended the epoch it began in.
+        let began_in = cache.presence_epoch.load(Ordering::SeqCst);
+        cache.lock_all();
+
+        let result =
+            cache.ensure_presence_from(began_in, "unlock:work", "unlock", Duration::from_secs(60));
+
+        assert_eq!(result, Err(PresenceError::Busy));
+        assert!(
+            verifier.reasons_seen().is_empty(),
+            "no prompt for a stale operation"
+        );
+        assert!(
+            cache.last_presence.lock().unwrap().is_none(),
+            "the grant was not restored"
+        );
+    }
+
+    #[test]
+    fn a_lock_between_the_epoch_check_and_the_leader_seat_does_not_let_a_stale_operation_prompt() {
+        let verifier = std::sync::Arc::new(FakePresenceVerifier::always(Ok(())));
+        let cache = SecretCache::with_verifier(Duration::from_secs(60), Box::new(verifier.clone()));
+        // The operation read its epoch, then a lock landed before it reached the check itself:
+        // the exact gap between `ensure_presence_from`'s epoch test and `verify_presence_once`.
+        let began_in = cache.presence_epoch.load(Ordering::SeqCst);
+        cache.lock_all();
+
+        let result = cache.verify_presence_once(
+            began_in,
+            KEYCHAIN_PRESENCE_KEY,
+            "unlock:work",
+            "unlock",
+            Duration::from_secs(60),
+        );
+
+        assert_eq!(result, Err(PresenceError::Busy));
+        assert!(
+            verifier.reasons_seen().is_empty(),
+            "no prompt for a stale operation"
+        );
+        assert!(
+            cache.last_presence.lock().unwrap().is_none(),
+            "the grant was not restored"
+        );
+        assert!(cache.presence_inflight.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_unlock_after_the_window_prompts_again() {
+        let verifier = std::sync::Arc::new(FakePresenceVerifier::always(Ok(())));
+        let cache = SecretCache::with_verifier(Duration::from_secs(60), Box::new(verifier.clone()))
+            .with_presence_window(Duration::from_millis(50));
+
+        cache.unlock("work", "unlock", b"w".to_vec(), None).unwrap();
+        thread::sleep(Duration::from_millis(120));
+        cache
+            .unlock("commons", "unlock", b"c".to_vec(), None)
+            .unwrap();
+
+        assert_eq!(verifier.reasons_seen().len(), 2);
+        assert_eq!(cache.stats().summary()["totals"]["fresh"], 2);
+    }
+
+    #[test]
+    fn a_lock_ends_the_device_grant_for_every_profile() {
+        let verifier = std::sync::Arc::new(FakePresenceVerifier::always(Ok(())));
+        let cache = SecretCache::with_verifier(Duration::from_secs(60), Box::new(verifier.clone()));
+
+        cache.unlock("work", "unlock", b"w".to_vec(), None).unwrap();
+        cache.lock("work");
+        cache
+            .unlock("commons", "unlock", b"c".to_vec(), None)
+            .unwrap();
+
+        assert_eq!(verifier.reasons_seen().len(), 2);
+    }
+
+    #[test]
+    fn a_denied_check_is_counted_and_opens_no_grant() {
+        let verifier = std::sync::Arc::new(FakePresenceVerifier::always(Err(
+            PresenceError::Denied("no".to_string()),
+        )));
+        let cache = SecretCache::with_verifier(Duration::from_secs(60), Box::new(verifier.clone()));
+
+        assert!(cache.unlock("work", "unlock", b"w".to_vec(), None).is_err());
+        assert!(cache
+            .unlock("commons", "unlock", b"c".to_vec(), None)
+            .is_err());
+
+        assert_eq!(verifier.reasons_seen().len(), 2);
+        let summary = cache.stats().summary();
+        assert_eq!(summary["totals"]["denied"], 2);
+        assert_eq!(summary["totals"]["fresh"], 0);
     }
 
     #[test]
@@ -793,6 +1381,11 @@ mod tests {
         // leave a same-profile follower waiting forever) nor be
         // permanently denied (a poisoned `presence_lock` would otherwise
         // fail every future unlock, for every profile, with `Busy`).
+        // The prompt the panic cut short is not left showing as open, and it is counted.
+        let after_panic = cache.stats().summary();
+        assert!(after_panic["prompt_open_since"].is_null());
+        assert_eq!(after_panic["totals"]["interrupted"], 1);
+
         let result = cache.unlock("work", "unlock", b"second".to_vec(), None);
         assert_eq!(result, Ok(()));
         assert_eq!(cache.get("work").as_deref(), Some(b"second".as_slice()));
@@ -1030,10 +1623,13 @@ mod tests {
             Ok(()),
             Err(PresenceError::Denied("wrong password".to_string())),
         ]);
-        let cache = SecretCache::with_verifier(Duration::from_secs(60), Box::new(verifier));
+        // A window too short to cover the second unlock, so it really prompts (and is denied).
+        let cache = SecretCache::with_verifier(Duration::from_secs(60), Box::new(verifier))
+            .with_presence_window(Duration::from_millis(1));
         cache
             .unlock("work", "unlock", b"first".to_vec(), None)
             .unwrap();
+        thread::sleep(Duration::from_millis(10));
 
         let result = cache.unlock("work", "unlock", b"second".to_vec(), None);
 
@@ -1065,13 +1661,17 @@ mod tests {
         // reset, never merely because a loaded CI runner overshot a tight
         // sleep window (see PR #340 review: the original 200ms TTL / 120ms
         // sleeps left only an ~80ms margin).
-        let cache = cache_with(Ok(()), Duration::from_secs(2));
+        // The device window (0.5s) is shorter than the gap, so the second unlock really runs a
+        // new check: the TTL clock follows the check (issue #897), and a reused grant would not
+        // reset it (see `a_reused_grant_does_not_stretch_the_secrets_ttl`).
+        let cache = cache_with(Ok(()), Duration::from_secs(2))
+            .with_presence_window(Duration::from_millis(500));
         cache
             .unlock("work", "unlock", b"first".to_vec(), None)
             .unwrap();
         thread::sleep(Duration::from_millis(1400));
 
-        // Re-unlocking must reset the TTL clock, not just replace the
+        // Re-unlocking after a fresh check must reset the TTL clock, not just replace the
         // bytes - otherwise a profile re-verified just before its old TTL
         // would expire could still be wiped by the *original* deadline.
         cache
@@ -1146,8 +1746,12 @@ mod tests {
             let cache = Arc::clone(&cache);
             thread::spawn(move || cache.ensure_recent_presence("read", Duration::from_secs(60)))
         };
-        // Wait until A is the in-flight leader.
-        while cache.presence_inflight.lock().unwrap().is_empty() {
+        // Wait until A's prompt is open (its verifier has been entered), not merely until A is
+        // the in-flight leader: a lock before that point would make A refuse with `Busy`, and B
+        // would then be the gated verifier's first caller. Bounded, so a regression fails.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while cache.stats.summary()["prompt_open_since"].is_null() {
+            assert!(Instant::now() < deadline, "A's prompt never opened");
             thread::sleep(Duration::from_millis(5));
         }
 
@@ -1162,5 +1766,47 @@ mod tests {
             matches!(b, Err(PresenceError::Busy)),
             "B must run its own check (here refused as busy while A holds the prompt), got {b:?}"
         );
+    }
+
+    #[test]
+    fn every_refused_request_is_counted_busy_exactly_once() {
+        let cache = SecretCache::with_verifier(
+            Duration::from_secs(60),
+            Box::new(crate::presence::tests::FakePresenceVerifier::always(Ok(()))),
+        );
+        let stale = cache.presence_epoch.load(Ordering::SeqCst);
+        cache.lock_all();
+        let result = cache.ensure_presence_from(stale, "unlock:work", "r", Duration::from_secs(60));
+        assert!(matches!(result, Err(PresenceError::Busy)));
+        assert_eq!(cache.stats.summary()["totals"]["busy"], 1);
+    }
+
+    #[test]
+    fn a_joined_result_older_than_the_requests_window_is_not_accepted() {
+        let cache = SecretCache::with_verifier(
+            Duration::from_secs(60),
+            Box::new(crate::presence::tests::FakePresenceVerifier::always(Ok(()))),
+        );
+        // A follower wakes on a leader's result stamped long before its own (tiny) window.
+        let epoch = cache.presence_epoch.load(Ordering::SeqCst);
+        let share = Arc::new(PresenceCheckShare {
+            result: Mutex::new(Some((Ok(()), Some(Instant::now())))),
+            done: Condvar::new(),
+            followers: AtomicUsize::new(0),
+        });
+        cache
+            .presence_inflight
+            .lock()
+            .unwrap()
+            .insert((KEYCHAIN_PRESENCE_KEY.to_string(), epoch), share);
+        thread::sleep(Duration::from_millis(20));
+        let outcome = cache.verify_presence_once(
+            epoch,
+            KEYCHAIN_PRESENCE_KEY,
+            "keychain",
+            "r",
+            Duration::from_millis(5),
+        );
+        assert!(matches!(outcome, Ok(None)), "got {outcome:?}");
     }
 }

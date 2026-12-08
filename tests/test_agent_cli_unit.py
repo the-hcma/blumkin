@@ -350,3 +350,124 @@ def test_agent_stop_without_all_never_touches_orphaned_agents() -> None:
     payload = json.loads(result.output)
     assert "orphaned_agents" not in payload
     call_at.assert_not_called()
+
+
+def test_agent_status_text_shows_the_presence_counters() -> None:
+    """Issue #897: the user can see how often the device owner is being asked."""
+    fake_response = {
+        "ok": True,
+        "agent_version": "1.4.0",
+        "agent_pid": 999,
+        "cached_profiles": [],
+        "presence": {
+            "totals": {"fresh": 9, "reused": 120, "shared": 4},
+            "last_24h": {"fresh": 5, "denied": 1, "timed_out": 0, "busy": 0},
+            "last_7d": {"fresh": 8, "denied": 1, "timed_out": 0},
+            "prompts_per_hour_24h": 0.25,
+            "last_prompt_at": 1_796_680_000,
+            "since": 1_796_600_000,
+            "truncated_24h": False,
+            "truncated_7d": False,
+        },
+    }
+    with patch("blumkin.cli.agent_client.call", return_value=fake_response):
+        result = CliRunner().invoke(main, ["agent", "status"])
+    assert result.exit_code == EXIT_SUCCESS
+    # Five passed and one declined: all six were shown to the user.
+    assert "presence_prompts_24h: 6 (0.25 per hour)" in result.output
+    assert "presence_prompts_7d: 9" in result.output
+    assert "presence_last_prompt: 2026-12-07 " in result.output
+    assert "presence_served_by_live_grant: 120 (since 2026-12-0" in result.output
+    assert "presence_shared_a_prompt: 4 (since 2026-12-0" in result.output
+    assert "presence_failed_24h: 1 denied, 0 timed out, 0 busy, 0 interrupted" in result.output
+    assert "presence_prompt_open_since" not in result.output
+
+
+def test_agent_status_text_says_when_the_presence_history_was_truncated() -> None:
+    fake_response = {
+        "ok": True,
+        "agent_version": "1.4.0",
+        "agent_pid": 999,
+        "cached_profiles": [],
+        "presence": {
+            "totals": {},
+            "last_24h": {"denied": 3},
+            "last_7d": {"denied": 3},
+            "prompts_per_hour_24h": 0.125,
+            "last_prompt_at": None,
+            "truncated_24h": True,
+            "truncated_7d": True,
+        },
+    }
+    with patch("blumkin.cli.agent_client.call", return_value=fake_response):
+        result = CliRunner().invoke(main, ["agent", "status"])
+    assert "presence_prompts_24h: 3 (0.12 per hour) (history truncated" in result.output
+    assert "presence_prompts_7d: 3 (history truncated" in result.output
+    assert "presence_last_prompt: never" in result.output
+
+
+def test_agent_status_text_shows_an_open_prompt_and_counts_an_interrupted_one() -> None:
+    """A prompt that is showing now, or that an agent died during, is not left out."""
+    fake_response = {
+        "ok": True,
+        "agent_version": "1.4.0",
+        "agent_pid": 999,
+        "cached_profiles": [],
+        "presence": {
+            "totals": {},
+            "last_24h": {"fresh": 1, "interrupted": 2},
+            "last_7d": {"fresh": 1, "interrupted": 2},
+            "prompts_per_hour_24h": 0.125,
+            "last_prompt_at": 1_796_680_000,
+            "prompt_open_since": 1_796_680_100,
+        },
+    }
+    with patch("blumkin.cli.agent_client.call", return_value=fake_response):
+        result = CliRunner().invoke(main, ["agent", "status"])
+    assert "presence_prompts_24h: 3 (0.12 per hour)" in result.output
+    assert "2 interrupted" in result.output
+    assert "presence_prompt_open_since: 2026-12-07 " in result.output
+
+
+def test_agent_status_text_survives_out_of_range_presence_timestamps() -> None:
+    """A corrupt counters file must never make `agent status` raise."""
+    far = 253_402_300_800  # one second past the end of year 9999
+    fake_response = {
+        "ok": True,
+        "agent_version": "1.4.0",
+        "agent_pid": 999,
+        "cached_profiles": [],
+        "presence": {
+            "totals": {"reused": 2, "shared": 1},
+            "last_24h": {},
+            "last_7d": {},
+            "last_prompt_at": far,
+            "since": far,
+            "prompt_open_since": far,
+        },
+    }
+    with patch("blumkin.cli.agent_client.call", return_value=fake_response):
+        result = CliRunner().invoke(main, ["agent", "status"])
+    assert result.exit_code == EXIT_SUCCESS
+    assert "presence_last_prompt: never" in result.output
+    assert "presence_served_by_live_grant: 2\n" in result.output
+    assert "presence_prompt_open_since" not in result.output
+
+
+def test_agent_status_json_carries_the_presence_counters_through() -> None:
+    presence = {"totals": {"fresh": 1}, "last_24h": {"fresh": 1}, "last_7d": {"fresh": 1}}
+    fake_response = {"ok": True, "agent_version": "1.4.0", "agent_pid": 9, "presence": presence}
+    with (
+        patch("blumkin.cli.agent_client.call", return_value=fake_response),
+        patch("blumkin.cli.package_version", return_value="1.4.0"),
+    ):
+        result = CliRunner().invoke(main, ["agent", "status", "--json"])
+    assert json.loads(result.output)["presence"] == presence
+
+
+def test_agent_status_text_without_presence_counters_prints_none_of_them() -> None:
+    """An agent from before #897 sends no counters; the text output stays as it was."""
+    fake_response = {"ok": True, "agent_version": "1.4.0", "agent_pid": 9, "cached_profiles": []}
+    with patch("blumkin.cli.agent_client.call", return_value=fake_response):
+        result = CliRunner().invoke(main, ["agent", "status"])
+    assert "presence_" not in result.output

@@ -591,6 +591,61 @@ def _agent_lock_payload() -> dict[str, Any]:
     return payload
 
 
+def _presence_time(value: Any) -> str | None:
+    """A presence timestamp as UTC text, or `None` for one that is not a usable time.
+
+    The counters file is diagnostic and could hold anything, so `status` must never fail on it.
+    """
+    if not isinstance(value, int) or isinstance(value, bool):
+        return None
+    try:
+        return datetime.fromtimestamp(value, tz=UTC).strftime("%Y-%m-%d %H:%M:%SZ")
+    except ValueError, OverflowError, OSError:
+        return None
+
+
+def _presence_open_line(opened: Any) -> list[str]:
+    """A line for a prompt that is showing right now, so `status` does not omit it."""
+    since = _presence_time(opened)
+    return [] if since is None else [f"presence_prompt_open_since: {since}"]
+
+
+def _presence_lines(presence: Any) -> list[str]:
+    """The text lines for the agent's presence counters (issue #897); none without any."""
+    if not isinstance(presence, dict):
+        return []
+    last_day = presence.get("last_24h") or {}
+    last_week = presence.get("last_7d") or {}
+    totals = presence.get("totals") or {}
+
+    def shown(window: dict[str, Any]) -> int:
+        # A prompt the user saw counts whether they passed it, declined it or let it time out.
+        return sum(
+            int(window.get(kind, 0)) for kind in ("fresh", "denied", "timed_out", "interrupted")
+        )
+
+    per_hour = presence.get("prompts_per_hour_24h")
+    rate = f" ({per_hour:.2f} per hour)" if isinstance(per_hour, int | float) else ""
+    when = _presence_time(presence.get("last_prompt_at")) or "never"
+    cut = " (history truncated, counts are a lower bound)"
+    # The two lifetime counters are not windowed like the prompt counts above them, so they say
+    # when they started counting.
+    started = _presence_time(presence.get("since"))
+    lifetime = f" (since {started})" if started else ""
+    return [
+        f"presence_prompts_24h: {shown(last_day)}{rate}"
+        f"{cut if presence.get('truncated_24h') else ''}",
+        f"presence_prompts_7d: {shown(last_week)}{cut if presence.get('truncated_7d') else ''}",
+        f"presence_last_prompt: {when}",
+        f"presence_served_by_live_grant: {totals.get('reused', 0)}{lifetime}",
+        f"presence_shared_a_prompt: {totals.get('shared', 0)}{lifetime}",
+        "presence_failed_24h: "
+        f"{last_day.get('denied', 0)} denied, {last_day.get('timed_out', 0)} timed out, "
+        f"{last_day.get('busy', 0)} busy, {last_day.get('interrupted', 0)} interrupted",
+        *_presence_open_line(presence.get("prompt_open_since")),
+    ]
+
+
 def _agent_status_payload() -> dict[str, Any]:
     """Report whether the agent is running, without spawning one just to check."""
     try:
@@ -611,6 +666,10 @@ def _agent_status_payload() -> dict[str, Any]:
             "agent_pid": response.get("agent_pid"),
             "cached_profiles": response.get("cached_profiles", []),
         }
+        # Issue #897: how often the device owner was asked. An agent from before that change
+        # does not send it, and `agent status` then simply has nothing to show.
+        if isinstance(response.get("presence"), dict):
+            payload["presence"] = response["presence"]
         payload.update(_agent_version_skew(agent_version))
     # Issue #408: an agent on a legacy/orphaned socket path is invisible to
     # the check above (it only ever reaches the one socket this build
@@ -2892,6 +2951,7 @@ def agent_status(ctx: click.Context, as_json_flag: bool) -> None:
         f"agent_pid: {payload.get('agent_pid')}",
         f"cached_profiles: {', '.join(payload.get('cached_profiles') or []) or '(none)'}",
     ]
+    lines.extend(_presence_lines(payload.get("presence")))
     if payload.get("version_skew"):
         lines.append(f"warning: {payload.get('version_skew_hint')}")
     lines.extend(_orphaned_agent_lines(payload))

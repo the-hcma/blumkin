@@ -7,6 +7,7 @@ fn main() {
 mod keychain;
 mod paths;
 mod presence;
+mod presence_stats;
 mod protocol;
 mod secret_cache;
 mod server;

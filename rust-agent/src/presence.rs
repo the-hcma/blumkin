@@ -39,15 +39,16 @@ pub const PRESENCE_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PresenceError {
-    /// A presence check for a *different* profile is already running.
+    /// Another presence check is still running and this request could not join it.
     /// Only ever constructed by [`crate::secret_cache::SecretCache`] (not
     /// this module) - macOS's `LocalAuthentication` only tolerates one
-    /// `evaluatePolicy` in flight per process, so a second, concurrent
-    /// `unlock` for a different profile fails fast with this instead of
-    /// queuing for an unbounded time (which could exceed the client's own
-    /// recv timeout for `unlock`) or starting a second prompt that would
-    /// cancel the first (issue #343). The caller is expected to retry
-    /// once the other profile's check has finished.
+    /// `evaluatePolicy` in flight per process. Since issue #897 every request
+    /// (an `unlock` for any profile, or a keychain request) joins the one check
+    /// in flight, so this is rare: a request that starts after a lock while the
+    /// check from before that lock is still running fails fast with it instead
+    /// of queuing for an unbounded time or starting a second prompt that would
+    /// cancel the first (issue #343), and so do the requests waiting on a check
+    /// that panicked. The caller is expected to retry in a moment.
     Busy,
     /// The user actively declined, canceled, or otherwise failed the
     /// presence check (wrong password, canceled dialog, etc).
@@ -72,7 +73,7 @@ impl std::fmt::Display for PresenceError {
             PresenceError::Busy => {
                 write!(
                     f,
-                    "a presence check for a different profile is already in progress"
+                    "another presence check is still in progress; try again in a moment"
                 )
             }
             PresenceError::Denied(message) => write!(f, "presence check failed: {message}"),
