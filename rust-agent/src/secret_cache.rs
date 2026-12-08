@@ -392,7 +392,7 @@ impl SecretCache {
                 self.stats.record(PresenceEvent::Reused, source);
                 return Ok(at);
             }
-            match self.verify_presence_once(KEYCHAIN_PRESENCE_KEY, source, reason, window)? {
+            match self.verify_presence_once(epoch, KEYCHAIN_PRESENCE_KEY, source, reason, window)? {
                 // A prompt (this request's own, or one it joined) just succeeded: that is the
                 // check, whatever a lock did to the grant meanwhile.
                 Some(checked_at) => return Ok(checked_at),
@@ -585,6 +585,7 @@ impl SecretCache {
     /// instead of waiting an unbounded amount of time (see PR review on #343's fix).
     fn verify_presence_once(
         &self,
+        epoch: u64,
         profile: &str,
         source: &str,
         reason: &str,
@@ -592,7 +593,12 @@ impl SecretCache {
     ) -> Result<Option<Instant>, PresenceError> {
         // A check is shared only within one epoch: a request that starts after a lock must not
         // ride on a check that began before it, or it would inherit access the lock ended.
-        let epoch = self.presence_epoch.load(Ordering::SeqCst);
+        // `epoch` is the one the operation began in, handed down from `unlock`/`ensure_presence`
+        // and never read again here: reading it here would let an operation a lock overtook pick
+        // up the new epoch, prompt, and restore the grant the lock just ended.
+        if self.presence_epoch.load(Ordering::SeqCst) != epoch {
+            return Err(PresenceError::Busy);
+        }
         let key = (profile.to_string(), epoch);
         let share = {
             let mut inflight = self.presence_inflight.lock().unwrap();
@@ -644,6 +650,15 @@ impl SecretCache {
         if self.grant_time(window).is_some() {
             cleanup.result = Some((Ok(()), None));
             return Ok(None);
+        }
+
+        // A lock may have landed while this request was becoming leader: it is then over, and must
+        // not show a prompt on behalf of an epoch that has ended. (A prompt already open is
+        // different: it cannot be taken back, but it stamps the grant only if its epoch is still
+        // current, below.)
+        if self.presence_epoch.load(Ordering::SeqCst) != epoch {
+            cleanup.result = Some((Err(PresenceError::Busy), None));
+            return Err(PresenceError::Busy);
         }
 
         // Only the leader ever calls the real verifier - and only if no
@@ -1026,6 +1041,7 @@ mod tests {
         assert_eq!(verifier.reasons_seen().len(), 1);
 
         let result = cache.verify_presence_once(
+            cache.presence_epoch.load(Ordering::SeqCst),
             KEYCHAIN_PRESENCE_KEY,
             "unlock:commons",
             "unlock",
@@ -1052,6 +1068,7 @@ mod tests {
         thread::sleep(Duration::from_millis(5));
         cache
             .verify_presence_once(
+                cache.presence_epoch.load(Ordering::SeqCst),
                 KEYCHAIN_PRESENCE_KEY,
                 "keychain",
                 "r",
@@ -1117,6 +1134,7 @@ mod tests {
             .insert((KEYCHAIN_PRESENCE_KEY.to_string(), epoch), share);
 
         let joined = cache.verify_presence_once(
+            cache.presence_epoch.load(Ordering::SeqCst),
             KEYCHAIN_PRESENCE_KEY,
             "unlock:commons",
             "unlock",
@@ -1221,6 +1239,35 @@ mod tests {
             cache.last_presence.lock().unwrap().is_none(),
             "the grant was not restored"
         );
+    }
+
+    #[test]
+    fn a_lock_between_the_epoch_check_and_the_leader_seat_does_not_let_a_stale_operation_prompt() {
+        let verifier = std::sync::Arc::new(FakePresenceVerifier::always(Ok(())));
+        let cache = SecretCache::with_verifier(Duration::from_secs(60), Box::new(verifier.clone()));
+        // The operation read its epoch, then a lock landed before it reached the check itself:
+        // the exact gap between `ensure_presence_from`'s epoch test and `verify_presence_once`.
+        let began_in = cache.presence_epoch.load(Ordering::SeqCst);
+        cache.lock_all();
+
+        let result = cache.verify_presence_once(
+            began_in,
+            KEYCHAIN_PRESENCE_KEY,
+            "unlock:work",
+            "unlock",
+            Duration::from_secs(60),
+        );
+
+        assert_eq!(result, Err(PresenceError::Busy));
+        assert!(
+            verifier.reasons_seen().is_empty(),
+            "no prompt for a stale operation"
+        );
+        assert!(
+            cache.last_presence.lock().unwrap().is_none(),
+            "the grant was not restored"
+        );
+        assert!(cache.presence_inflight.lock().unwrap().is_empty());
     }
 
     #[test]
