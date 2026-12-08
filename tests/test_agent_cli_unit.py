@@ -378,7 +378,8 @@ def test_agent_status_text_shows_the_presence_counters() -> None:
     assert "presence_last_prompt: 2026-12-07 " in result.output
     assert "presence_served_by_live_grant: 120" in result.output
     assert "presence_shared_a_prompt: 4" in result.output
-    assert "presence_failed_24h: 1 denied, 0 timed out, 0 busy" in result.output
+    assert "presence_failed_24h: 1 denied, 0 timed out, 0 busy, 0 interrupted" in result.output
+    assert "presence_prompt_open_since" not in result.output
 
 
 def test_agent_status_text_says_when_the_presence_history_was_truncated() -> None:
@@ -402,6 +403,29 @@ def test_agent_status_text_says_when_the_presence_history_was_truncated() -> Non
     assert "presence_prompts_24h: 3 (0.12 per hour) (history truncated" in result.output
     assert "presence_prompts_7d: 3 (history truncated" in result.output
     assert "presence_last_prompt: never" in result.output
+
+
+def test_agent_status_text_shows_an_open_prompt_and_counts_an_interrupted_one() -> None:
+    """A prompt that is showing now, or that an agent died during, is not left out."""
+    fake_response = {
+        "ok": True,
+        "agent_version": "1.4.0",
+        "agent_pid": 999,
+        "cached_profiles": [],
+        "presence": {
+            "totals": {},
+            "last_24h": {"fresh": 1, "interrupted": 2},
+            "last_7d": {"fresh": 1, "interrupted": 2},
+            "prompts_per_hour_24h": 0.125,
+            "last_prompt_at": 1_796_680_000,
+            "prompt_open_since": 1_796_680_100,
+        },
+    }
+    with patch("blumkin.cli.agent_client.call", return_value=fake_response):
+        result = CliRunner().invoke(main, ["agent", "status"])
+    assert "presence_prompts_24h: 3 (0.12 per hour)" in result.output
+    assert "2 interrupted" in result.output
+    assert "presence_prompt_open_since: 2026-12-07 " in result.output
 
 
 def test_agent_status_json_carries_the_presence_counters_through() -> None:

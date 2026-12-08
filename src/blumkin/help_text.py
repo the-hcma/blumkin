@@ -53,17 +53,18 @@ and which profiles have cached state - without starting one just to check.
 Also shows how often the device owner was asked for Touch ID or the device
 password (issue #897): `presence_prompts_24h` and `presence_prompts_7d` count
 the prompts the user was shown, whether they passed, declined or let them time
-out, `presence_served_by_live_grant` the requests an earlier check covered, and
-`presence_shared_a_prompt` the requests that waited on a prompt another request
-had opened, whatever its outcome. One check is one grant for the whole device:
-for up to 15 minutes (never longer than that profile's own
+out, or an agent died during (`interrupted`). Each prompt is dated by when it
+opened, and one showing right now is listed as `presence_prompt_open_since`.
+`presence_served_by_live_grant` counts the requests an earlier check covered,
+and `presence_shared_a_prompt` the requests that waited on a prompt another
+request had opened, whatever its outcome. One check is one grant for the whole
+device: for up to 15 minutes (never longer than that profile's own
 `token_reverify_after`) it lets any profile's new unlock through without a
-prompt, and
-keychain requests use the same check with their own, longer window. When the
-agent kept too many events to hold the whole history, the line says the count
-is a lower bound. The counts survive an agent restart but not a reboot (the
-served-by-grant count since the last prompt can be lost on a restart), and
-hold no secrets. In JSON they are under `presence`.
+prompt, and keychain requests use the same check with their own, longer
+window. When the agent kept too many events to hold the whole history, the
+line says the count is a lower bound. The counts survive an agent restart but
+not a reboot (the served-by-grant count since the last prompt can be lost on a
+restart), and hold no secrets. In JSON they are under `presence`.
 Warns when `agent_version` is older than this CLI's own build (issue #401)
 - a `blumkin upgrade` swaps the package on disk but does not touch an
 already-running agent, so run `blumkin agent stop` to retire it.

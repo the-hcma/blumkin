@@ -591,6 +591,14 @@ def _agent_lock_payload() -> dict[str, Any]:
     return payload
 
 
+def _presence_open_line(opened: Any) -> list[str]:
+    """A line for a prompt that is showing right now, so `status` does not omit it."""
+    if not isinstance(opened, int):
+        return []
+    since = datetime.fromtimestamp(opened, tz=UTC).strftime("%Y-%m-%d %H:%M:%SZ")
+    return [f"presence_prompt_open_since: {since}"]
+
+
 def _presence_lines(presence: Any) -> list[str]:
     """The text lines for the agent's presence counters (issue #897); none without any."""
     if not isinstance(presence, dict):
@@ -601,7 +609,9 @@ def _presence_lines(presence: Any) -> list[str]:
 
     def shown(window: dict[str, Any]) -> int:
         # A prompt the user saw counts whether they passed it, declined it or let it time out.
-        return sum(int(window.get(kind, 0)) for kind in ("fresh", "denied", "timed_out"))
+        return sum(
+            int(window.get(kind, 0)) for kind in ("fresh", "denied", "timed_out", "interrupted")
+        )
 
     per_hour = presence.get("prompts_per_hour_24h")
     rate = f" ({per_hour:.2f} per hour)" if isinstance(per_hour, int | float) else ""
@@ -621,7 +631,8 @@ def _presence_lines(presence: Any) -> list[str]:
         f"presence_shared_a_prompt: {totals.get('shared', 0)}",
         "presence_failed_24h: "
         f"{last_day.get('denied', 0)} denied, {last_day.get('timed_out', 0)} timed out, "
-        f"{last_day.get('busy', 0)} busy",
+        f"{last_day.get('busy', 0)} busy, {last_day.get('interrupted', 0)} interrupted",
+        *_presence_open_line(presence.get("prompt_open_since")),
     ]
 
 

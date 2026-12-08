@@ -25,6 +25,9 @@ use serde_json::{json, Value};
 /// Most event records kept (and written). A prompt a minute for a day is 1440, so this holds
 /// more than a week of any plausible rate.
 const MAX_EVENTS: usize = 10_000;
+/// Longest `source` kept per event: a profile name can approach the protocol's message limit, and
+/// 10,000 such events would otherwise be held in memory and rewritten to the file on every event.
+const MAX_SOURCE_CHARS: usize = 120;
 const DAY_SECS: u64 = 24 * 60 * 60;
 const WEEK_SECS: u64 = 7 * DAY_SECS;
 
@@ -44,15 +47,19 @@ pub enum PresenceEvent {
     /// Another check was still running (from before a lock) or had panicked, and this request
     /// was turned away.
     Busy,
+    /// The agent went away while a prompt was open, so nobody knows how it ended. Only ever
+    /// recorded when a later agent finds the file of one that died mid-prompt.
+    Interrupted,
 }
 
-const ALL_EVENTS: [PresenceEvent; 6] = [
+const ALL_EVENTS: [PresenceEvent; 7] = [
     PresenceEvent::Fresh,
     PresenceEvent::Reused,
     PresenceEvent::Shared,
     PresenceEvent::Denied,
     PresenceEvent::TimedOut,
     PresenceEvent::Busy,
+    PresenceEvent::Interrupted,
 ];
 
 impl PresenceEvent {
@@ -64,6 +71,7 @@ impl PresenceEvent {
             PresenceEvent::Denied => "denied",
             PresenceEvent::TimedOut => "timed_out",
             PresenceEvent::Busy => "busy",
+            PresenceEvent::Interrupted => "interrupted",
         }
     }
 
@@ -86,7 +94,7 @@ struct Record {
 }
 
 struct State {
-    totals: [u64; 6],
+    totals: [u64; ALL_EVENTS.len()],
     records: VecDeque<Record>,
     /// When the first event this file knows of happened; `None` until one does.
     since: Option<u64>,
@@ -96,16 +104,20 @@ struct State {
     /// When the newest record that was evicted to stay within `MAX_EVENTS` happened. A window that
     /// reaches back to it is missing events, and the summary says so.
     evicted_through: Option<u64>,
+    /// A prompt that is open right now: when it opened and who asked. Written to the file as soon
+    /// as the prompt opens, so an agent that dies during it leaves the evidence behind.
+    open: Option<(u64, String)>,
 }
 
 impl State {
     fn empty() -> Self {
         Self {
-            totals: [0; 6],
+            totals: [0; ALL_EVENTS.len()],
             records: VecDeque::new(),
             since: None,
             last_prompt: None,
             evicted_through: None,
+            open: None,
         }
     }
 }
@@ -116,7 +128,10 @@ impl PresenceEvent {
     fn shows_a_prompt(self) -> bool {
         matches!(
             self,
-            PresenceEvent::Fresh | PresenceEvent::Denied | PresenceEvent::TimedOut
+            PresenceEvent::Fresh
+                | PresenceEvent::Denied
+                | PresenceEvent::TimedOut
+                | PresenceEvent::Interrupted
         )
     }
 }
@@ -152,9 +167,51 @@ impl PresenceStats {
             .and_then(|text| serde_json::from_str::<Value>(&text).ok())
             .map(|value| parse_state(&value))
             .unwrap_or_else(State::empty);
-        Self {
+        let stats = Self {
             path: Some(path),
             state: Mutex::new(state),
+        };
+        stats.settle_a_prompt_left_open();
+        stats
+    }
+
+    /// A file that still has an open prompt belongs to an agent that died while it was showing:
+    /// count it as shown, with an unknown ending, at the time it opened.
+    fn settle_a_prompt_left_open(&self) {
+        self.prompt_abandoned();
+    }
+
+    /// Counts the open prompt, if there is one, as shown but never answered: the agent died
+    /// during it, or the check that opened it panicked.
+    pub fn prompt_abandoned(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((at, source)) = state.open.take() {
+            state.totals[PresenceEvent::Interrupted.index()] += 1;
+            Self::push(&mut state, at, PresenceEvent::Interrupted, &source);
+            if let Some(path) = &self.path {
+                let _ = write_private(path, &render(&state));
+            }
+        }
+    }
+
+    /// Notes that a prompt just opened for `source`. The file is written now, not when the prompt
+    /// ends, so `status` shows the open prompt and a restart during it does not lose it.
+    pub fn prompt_started(&self, source: &str) {
+        self.prompt_started_at(now_secs(), source);
+    }
+
+    fn prompt_started_at(&self, at: u64, source: &str) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.since.get_or_insert(at);
+        state.open = Some((at, cap_source(source)));
+        if let Some(path) = &self.path {
+            let _ = write_private(path, &render(&state));
         }
     }
 
@@ -170,25 +227,38 @@ impl PresenceStats {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         state.totals[event.index()] += 1;
         state.since.get_or_insert(at);
-        if event.shows_a_prompt() {
-            state.last_prompt = Some(at);
-        }
         if event == PresenceEvent::Reused {
             return;
+        }
+        // A prompt is dated by when it opened, not by when the user answered it.
+        let at = match (event.shows_a_prompt(), state.open.take()) {
+            (true, Some((opened, _))) => opened,
+            (_, open) => {
+                state.open = open;
+                at
+            }
+        };
+        Self::push(&mut state, at, event, source);
+        if let Some(path) = &self.path {
+            // Best effort: a failed write loses a diagnostic, never the request being served.
+            let _ = write_private(path, &render(&state));
+        }
+    }
+
+    /// Keeps one record (bounded in count and in size) and what is derived from it.
+    fn push(state: &mut State, at: u64, event: PresenceEvent, source: &str) {
+        if event.shows_a_prompt() {
+            state.last_prompt = Some(at);
         }
         state.records.push_back(Record {
             at,
             event,
-            source: source.to_string(),
+            source: cap_source(source),
         });
         while state.records.len() > MAX_EVENTS {
             if let Some(dropped) = state.records.pop_front() {
                 state.evicted_through = state.evicted_through.max(Some(dropped.at));
             }
-        }
-        if let Some(path) = &self.path {
-            // Best effort: a failed write loses a diagnostic, never the request being served.
-            let _ = write_private(path, &render(&state));
         }
     }
 
@@ -203,7 +273,7 @@ impl PresenceStats {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let window = |span: u64| -> Value {
-            let mut counts = [0u64; 6];
+            let mut counts = [0u64; ALL_EVENTS.len()];
             for record in state
                 .records
                 .iter()
@@ -247,13 +317,14 @@ impl PresenceStats {
             "last_prompt_at": state.last_prompt,
             "truncated_24h": truncated(DAY_SECS),
             "truncated_7d": truncated(WEEK_SECS),
+            "prompt_open_since": state.open.as_ref().map(|(at, _)| *at),
             "since": state.since,
         })
     }
 }
 
 fn parse_state(value: &Value) -> State {
-    let mut totals = [0u64; 6];
+    let mut totals = [0u64; ALL_EVENTS.len()];
     if let Some(object) = value.get("totals").and_then(Value::as_object) {
         for event in ALL_EVENTS {
             totals[event.index()] = object
@@ -275,7 +346,7 @@ fn parse_state(value: &Value) -> State {
                 records.push_back(Record {
                     at,
                     event,
-                    source: source.chars().take(120).collect(),
+                    source: cap_source(source),
                 });
             }
         }
@@ -289,6 +360,11 @@ fn parse_state(value: &Value) -> State {
         since: value.get("since").and_then(Value::as_u64),
         last_prompt: value.get("last_prompt").and_then(Value::as_u64),
         evicted_through: value.get("evicted_through").and_then(Value::as_u64),
+        open: value.get("open").and_then(|open| {
+            let at = open.get("at").and_then(Value::as_u64)?;
+            let source = open.get("source").and_then(Value::as_str)?;
+            Some((at, cap_source(source)))
+        }),
     }
 }
 
@@ -309,10 +385,15 @@ fn render(state: &State) -> String {
         "since": state.since,
         "last_prompt": state.last_prompt,
         "evicted_through": state.evicted_through,
+        "open": state.open.as_ref().map(|(at, source)| json!({"at": at, "source": source})),
         "totals": Value::Object(totals),
         "events": events,
     })
     .to_string()
+}
+
+fn cap_source(source: &str) -> String {
+    source.chars().take(MAX_SOURCE_CHARS).collect()
 }
 
 /// Writes `text` to `path` through a private temporary file, so a reader never sees half a file.
@@ -480,5 +561,68 @@ mod tests {
         assert_eq!(summary["last_prompt_at"], 101);
         assert_eq!(summary["truncated_24h"], true);
         let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_huge_source_is_capped_when_recorded_not_only_when_loaded() {
+        let path = scratch("source-cap");
+        let stats = PresenceStats::persisted_at(path.clone());
+        let huge = "x".repeat(1_000_000);
+        stats.record_at(1, PresenceEvent::Fresh, &huge);
+        stats.prompt_started_at(2, &huge);
+        let kept = stats.state.lock().unwrap();
+        assert_eq!(kept.records[0].source.chars().count(), MAX_SOURCE_CHARS);
+        assert_eq!(
+            kept.open.as_ref().unwrap().1.chars().count(),
+            MAX_SOURCE_CHARS
+        );
+        drop(kept);
+        assert!(fs::metadata(&path).unwrap().len() < 4_096);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn an_open_prompt_is_visible_and_the_outcome_is_dated_by_when_it_opened() {
+        let stats = PresenceStats::in_memory();
+        stats.prompt_started_at(1_000, "unlock:work");
+        assert_eq!(stats.summary_at(1_005)["prompt_open_since"], 1_000);
+        // Answered 90 seconds later: the prompt still belongs to the moment it opened.
+        stats.record_at(1_090, PresenceEvent::Fresh, "unlock:work");
+        let summary = stats.summary_at(1_100);
+        assert_eq!(summary["last_prompt_at"], 1_000);
+        assert!(summary["prompt_open_since"].is_null());
+        assert_eq!(summary["totals"]["fresh"], 1);
+    }
+
+    #[test]
+    fn a_restart_during_a_prompt_counts_it_as_interrupted() {
+        let path = scratch("interrupted");
+        let first = PresenceStats::persisted_at(path.clone());
+        first.prompt_started_at(700, "unlock:commons");
+        // The agent dies here: nothing records an outcome.
+        drop(first);
+        let second = PresenceStats::persisted_at(path.clone());
+        let summary = second.summary_at(800);
+        assert_eq!(summary["totals"]["interrupted"], 1);
+        assert_eq!(summary["last_prompt_at"], 700);
+        assert_eq!(summary["last_24h"]["interrupted"], 1);
+        assert!(summary["prompt_open_since"].is_null());
+        // Settled once: a third agent does not count it again.
+        drop(second);
+        let third = PresenceStats::persisted_at(path.clone());
+        assert_eq!(third.summary_at(900)["totals"]["interrupted"], 1);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn an_abandoned_prompt_is_counted_once_and_no_longer_open() {
+        let stats = PresenceStats::in_memory();
+        stats.prompt_started_at(1_000, "unlock:work");
+        stats.prompt_abandoned();
+        stats.prompt_abandoned();
+        let summary = stats.summary_at(1_010);
+        assert_eq!(summary["totals"]["interrupted"], 1);
+        assert_eq!(summary["last_prompt_at"], 1_000);
+        assert!(summary["prompt_open_since"].is_null());
     }
 }
