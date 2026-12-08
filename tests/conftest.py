@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -86,6 +87,53 @@ def _isolate_default_blumkin_config(
         encoding="utf-8",
     )
     monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(root))
+
+
+def _remove_tree(path: str) -> None:
+    """Remove `path` and everything under it, best effort.
+
+    Not `shutil.rmtree`: it lists directories through `os.scandir`, which some tests replace for
+    the whole process while this teardown runs. A sandbox holds at most a `blumkin-agent-<uid>`
+    directory and a socket file, so plain `os.listdir`, `os.unlink` and `os.rmdir` are enough.
+    """
+    try:
+        if os.path.isdir(path) and not os.path.islink(path):
+            for name in os.listdir(path):
+                _remove_tree(os.path.join(path, name))
+            os.rmdir(path)
+        else:
+            os.unlink(path)
+    except OSError:
+        pass
+
+
+@pytest.fixture(autouse=True)
+def _sandboxed_agent_runtime_dir(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    """Never let a test reach the developer's real `blumkin-agent` (issue #902).
+
+    `_disable_agent_secret_cache` keeps tests from *using* the agent for secrets, but some
+    paths talk to it regardless: `invalidate_agent_cache` and `delete_keyring_entry` send a
+    `lock`, and a lock ends the device's presence grant for every profile, so the next real
+    request prompts Touch ID. A test run on a machine with a live agent therefore made the
+    developer's own agent ask for authentication. Every non-live test gets its own empty
+    runtime directory instead: the same call finds no agent and is a no-op, and a test that
+    means to talk to a (fake or real) agent sets its own directory, as
+    `test_agent_client_server_unit.py` does.
+
+    Deliberately a short, flat directory under `/tmp`, not `tmp_path`: the `AF_UNIX` path
+    limit is about 104 bytes.
+    """
+    if request.node.get_closest_marker("live") is not None:
+        yield
+        return
+    runtime_dir = tempfile.mkdtemp(dir="/tmp", prefix="blk-agent-")
+    monkeypatch.setenv("BLUMKIN_AGENT_RUNTIME_DIR", runtime_dir)
+    try:
+        yield
+    finally:
+        _remove_tree(runtime_dir)
 
 
 @pytest.fixture(autouse=True)
