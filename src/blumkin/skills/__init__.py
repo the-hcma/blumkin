@@ -2804,6 +2804,12 @@ SKILLS: list[SkillSpec] = [
         scopes=[],
         args=[
             {
+                "name": "--append-prompt",
+                "required": False,
+                "type": "string",
+                "note": "add this text after the end of the Prompt: block",
+            },
+            {
                 "name": "--input",
                 "required": False,
                 "type": "string",
@@ -2826,6 +2832,18 @@ SKILLS: list[SkillSpec] = [
                 "required": False,
                 "type": "string",
                 "note": "replace the Prompt: block body",
+            },
+            {
+                "name": "--replace-new",
+                "required": False,
+                "type": "string",
+                "note": "with --replace-old: the text that takes the passage's place",
+            },
+            {
+                "name": "--replace-old",
+                "required": False,
+                "type": "string",
+                "note": "with --replace-new: the passage of the prompt to change; must match once",
             },
             {
                 "name": "--title",

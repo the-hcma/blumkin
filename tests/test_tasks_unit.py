@@ -822,3 +822,169 @@ def test_updating_a_fields_only_file_without_a_prompt_cannot_drop_other_content(
         asyncio.run(tasks_update(config=cfg, name="notes", prompt="Do it"))
 
     assert (tmp_path / "tasks" / "notes.md").read_bytes() == before
+
+
+def _report(cfg, **kwargs):
+    asyncio.run(
+        tasks_create(
+            config=cfg,
+            name="weekly-report",
+            prompt="Summarise the input.\nKeep each bullet short.\nUse plain words.",
+            **kwargs,
+        )
+    )
+
+
+def test_append_prompt_adds_a_line_without_resending_the_rest(tmp_path, monkeypatch) -> None:
+    cfg = _cfg(tmp_path, monkeypatch)
+    _report(cfg)
+
+    payload = asyncio.run(
+        tasks_update(config=cfg, name="weekly-report", append_prompt="Mention blockers.")
+    )
+
+    assert payload["task"]["prompt"] == (
+        "Summarise the input.\nKeep each bullet short.\nUse plain words.\nMention blockers."
+    )
+
+
+def test_replace_text_changes_one_passage_that_matches_exactly_once(tmp_path, monkeypatch) -> None:
+    cfg = _cfg(tmp_path, monkeypatch)
+    _report(cfg)
+
+    payload = asyncio.run(
+        tasks_update(
+            config=cfg,
+            name="weekly-report",
+            replace_old="Keep each bullet short.",
+            replace_new="Keep each bullet under 15 words.",
+        )
+    )
+
+    assert payload["task"]["prompt"] == (
+        "Summarise the input.\nKeep each bullet under 15 words.\nUse plain words."
+    )
+
+
+def test_replace_text_can_delete_a_passage(tmp_path, monkeypatch) -> None:
+    cfg = _cfg(tmp_path, monkeypatch)
+    _report(cfg)
+
+    payload = asyncio.run(
+        tasks_update(
+            config=cfg, name="weekly-report", replace_old="\nUse plain words.", replace_new=""
+        )
+    )
+
+    assert payload["task"]["prompt"] == "Summarise the input.\nKeep each bullet short."
+
+
+@pytest.mark.parametrize(("old", "found"), [("bullet", 1), ("the", 2), ("nowhere", 0)])
+def test_replace_text_fails_unless_it_matches_exactly_once(
+    tmp_path, monkeypatch, old: str, found: int
+) -> None:
+    cfg = _cfg(tmp_path, monkeypatch)
+    asyncio.run(
+        tasks_create(
+            config=cfg, name="weekly-report", prompt="Use the data.\nCheck the totals.\nbullet"
+        )
+    )
+    before = (tmp_path / "tasks" / "weekly-report.md").read_text()
+
+    if found == 1:
+        asyncio.run(
+            tasks_update(config=cfg, name="weekly-report", replace_old=old, replace_new="x")
+        )
+        return
+    with pytest.raises(TaskValidationError, match=f"got {found} match"):
+        asyncio.run(
+            tasks_update(config=cfg, name="weekly-report", replace_old=old, replace_new="x")
+        )
+    assert (tmp_path / "tasks" / "weekly-report.md").read_text() == before  # nothing changed
+
+
+def test_replace_old_and_new_must_come_together(tmp_path, monkeypatch) -> None:
+    cfg = _cfg(tmp_path, monkeypatch)
+    _report(cfg)
+    with pytest.raises(TaskValidationError, match="together"):
+        asyncio.run(tasks_update(config=cfg, name="weekly-report", replace_old="Use"))
+    with pytest.raises(TaskValidationError, match="together"):
+        asyncio.run(tasks_update(config=cfg, name="weekly-report", replace_new="Use"))
+
+
+def test_only_one_way_of_editing_the_prompt_at_a_time(tmp_path, monkeypatch) -> None:
+    cfg = _cfg(tmp_path, monkeypatch)
+    _report(cfg)
+    with pytest.raises(TaskValidationError, match="only one of"):
+        asyncio.run(
+            tasks_update(config=cfg, name="weekly-report", prompt="new", append_prompt="more")
+        )
+
+
+def test_replacing_the_whole_prompt_away_is_refused(tmp_path, monkeypatch) -> None:
+    cfg = _cfg(tmp_path, monkeypatch)
+    asyncio.run(tasks_create(config=cfg, name="weekly-report", prompt="only this"))
+    with pytest.raises(TaskValidationError, match="empty"):
+        asyncio.run(
+            tasks_update(config=cfg, name="weekly-report", replace_old="only this", replace_new="")
+        )
+
+
+def test_an_empty_append_is_refused(tmp_path, monkeypatch) -> None:
+    cfg = _cfg(tmp_path, monkeypatch)
+    _report(cfg)
+    with pytest.raises(TaskValidationError, match="non-empty"):
+        asyncio.run(tasks_update(config=cfg, name="weekly-report", append_prompt="  "))
+
+
+def test_update_reports_the_path_tasks_list_shows_and_the_real_one_for_a_symlinked_dir(
+    tmp_path, monkeypatch
+) -> None:
+    cfg = _cfg(tmp_path, monkeypatch)
+    real = tmp_path / "elsewhere" / "tasks"
+    real.mkdir(parents=True)
+    (tmp_path / "tasks").rmdir()
+    (tmp_path / "tasks").symlink_to(real)
+    _report(cfg)
+
+    payload = asyncio.run(tasks_update(config=cfg, name="weekly-report", title="Weekly"))
+
+    assert payload["path"] == str(tmp_path / "tasks" / "weekly-report.md")
+    assert payload["real_path"] == str(real.resolve() / "weekly-report.md")
+    lines = format_tasks_update_human(payload)
+    assert lines[0] == f"updated {payload['path']}"
+    assert any("the same file as" in line for line in lines)
+
+
+def test_update_says_when_the_file_sits_inside_a_git_repository(tmp_path, monkeypatch) -> None:
+    cfg = _cfg(tmp_path, monkeypatch)
+    _report(cfg)
+
+    plain = asyncio.run(tasks_update(config=cfg, name="weekly-report", title="A"))
+    (tmp_path / ".git").mkdir()
+    tracked = asyncio.run(tasks_update(config=cfg, name="weekly-report", title="B"))
+
+    assert plain["in_git_repository"] is False and plain["real_path"] is None
+    assert tracked["in_git_repository"] is True
+    assert any("git repository" in line for line in format_tasks_update_human(tracked))
+
+
+def test_cli_tasks_update_append_and_replace(tmp_path, monkeypatch) -> None:
+    cfg = _cfg(tmp_path, monkeypatch)
+    _report(cfg)
+    runner = CliRunner()
+
+    appended = runner.invoke(
+        main, ["--json", "tasks", "update", "--name", "weekly-report", "--append-prompt", "Extra."]
+    )
+    replaced = runner.invoke(
+        main,
+        [
+            "--json", "tasks", "update", "--name", "weekly-report",
+            "--replace-old", "plain words", "--replace-new", "short words",
+        ],
+    )  # fmt: skip
+
+    assert appended.exit_code == 0, appended.output
+    assert replaced.exit_code == 0, replaced.output
+    assert json.loads(replaced.output)["task"]["prompt"].endswith("Use short words.\nExtra.")
