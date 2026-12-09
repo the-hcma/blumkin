@@ -192,7 +192,7 @@ def stale_mcp_serve_processes(
     stale: list[McpServeProcess] = []
     for proc in processes:
         started = proc.started_at
-        if started is None or not _runs_from_this_install(proc.command):
+        if started is None or not _runs_from_this_install(proc.command, started=started):
             continue
         if started.tzinfo is None:
             started = started.astimezone()
@@ -335,8 +335,22 @@ def _inside_this_environment(path: Path, prefix: Path) -> bool:
     return root is None or root == prefix
 
 
-def _runs_from_this_install(command: str) -> bool:
-    """Whether `command` launches a path inside this interpreter's environment."""
+def _modified_after(path: Path, moment: datetime) -> bool:
+    """Whether `path` itself (not its target) changed after `moment`."""
+    changed = datetime.fromtimestamp(path.lstat().st_mtime, tz=UTC)
+    if moment.tzinfo is None:
+        moment = moment.astimezone()
+    # `moment` comes from `ps` at whole-second resolution.
+    return changed.replace(microsecond=0) > moment
+
+
+def _runs_from_this_install(command: str, *, started: datetime) -> bool:
+    """Whether `command` launches a path inside this interpreter's environment.
+
+    A launcher symlink (`~/.local/bin/blumkin`) is followed only if it has not been
+    repointed since the process started: a newer link may now lead to a different
+    installation than the one the process was launched from, so it is left unclassified.
+    """
     try:
         tokens = shlex.split(command)
     except ValueError:
@@ -355,6 +369,8 @@ def _runs_from_this_install(command: str) -> bool:
             # the path as written. Console-script launchers are resolved below.
             continue
         try:
+            if path.is_symlink() and _modified_after(path, started):
+                continue
             if _inside_this_environment(path.resolve(), resolved_prefix):
                 return True
         except OSError:

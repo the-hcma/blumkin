@@ -647,6 +647,12 @@ def test_stale_mcp_serve_ignores_another_environments_interpreter(monkeypatch, t
     )
 
 
+def _age_symlink(link: Path, when) -> None:
+    import os
+
+    os.utime(link, (when.timestamp(), when.timestamp()), follow_symlinks=False)
+
+
 def test_stale_mcp_serve_follows_a_symlinked_console_script(monkeypatch, tmp_path) -> None:
     from datetime import UTC, datetime
 
@@ -658,6 +664,7 @@ def test_stale_mcp_serve_follows_a_symlinked_console_script(monkeypatch, tmp_pat
     launcher = tmp_path / "local" / "bin"
     launcher.mkdir(parents=True)
     (launcher / "blumkin").symlink_to(venv / "bin" / "blumkin")
+    _age_symlink(launcher / "blumkin", datetime(2026, 12, 1, tzinfo=UTC))
     monkeypatch.setattr(sys, "prefix", str(venv))
     proc = agent_processes.McpServeProcess(
         pid=1,
@@ -716,3 +723,27 @@ def test_stale_mcp_serve_ignores_a_conda_environment_and_its_symlinked_launcher(
         for n, command in enumerate(commands, start=1)
     ]
     assert agent_processes.stale_mcp_serve_processes(procs, installed_at=installed) == []
+
+
+def test_stale_mcp_serve_skips_a_launcher_repointed_after_the_process_started(
+    monkeypatch, tmp_path
+) -> None:
+    from datetime import UTC, datetime
+
+    from blumkin.agent import processes as agent_processes
+
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "bin" / "blumkin").write_text("")
+    launcher = tmp_path / "local" / "bin"
+    launcher.mkdir(parents=True)
+    (launcher / "blumkin").symlink_to(venv / "bin" / "blumkin")
+    _age_symlink(launcher / "blumkin", datetime(2026, 12, 6, tzinfo=UTC))
+    monkeypatch.setattr(sys, "prefix", str(venv))
+    proc = agent_processes.McpServeProcess(
+        pid=1,
+        command=f"/usr/bin/python3 {shlex.quote(str(launcher / 'blumkin'))} mcp serve",
+        started_at=datetime(2026, 12, 4, tzinfo=UTC),
+    )
+    installed = datetime(2026, 12, 8, tzinfo=UTC)
+    assert agent_processes.stale_mcp_serve_processes([proc], installed_at=installed) == []
