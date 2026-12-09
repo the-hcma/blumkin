@@ -308,8 +308,6 @@ async def calendar_view(
             "seriesMasterId",
             "showAs",
             "onlineMeeting",
-            "originalStartTimeZone",
-            "originalEndTimeZone",
         ],
         top=_VIEW_PAGE_SIZE,
     )
@@ -937,34 +935,24 @@ def _freebusy_schedule_label(item: dict[str, Any]) -> str:
 def _graph_all_day_dates(ev: Any) -> dict[str, str] | None:
     """The calendar dates (end exclusive) of an all-day event.
 
-    `calendar_view` sends no `Prefer: outlook.timezone`, so Graph gives the bounds in UTC, while
-    an all-day event is midnight in its own zone (22:00 UTC the evening before for Helsinki,
-    00:00 UTC for a UTC event). Each bound is read in the event's original zone when Graph names
-    one, and otherwise rounded to the nearest midnight, which is right for any zone within 12
-    hours of UTC.
+    `calendar_view` sends no `Prefer: outlook.timezone`, so Graph gives the bounds in UTC.
+    Graph has been seen to give an all-day event as midnight UTC (the evening before once
+    converted west of UTC), and an event made in another zone can sit a few hours off midnight.
+    Rounding each bound to the nearest midnight UTC gives the calendar date in every such case
+    (any zone within 12 hours of UTC), whatever zone the event or the display uses.
     """
     if not getattr(ev, "is_all_day", False):
         return None
     dates: dict[str, str] = {}
-    for key, zone_attr in (
-        ("start", "original_start_time_zone"),
-        ("end", "original_end_time_zone"),
-    ):
+    for key in ("start", "end"):
         raw = str(getattr(getattr(ev, key, None), "date_time", "") or "")
-        if len(raw) < 10:
-            return None
         try:
             moment = datetime.fromisoformat(raw.replace("Z", "+00:00"))
         except ValueError:
             return None
         if moment.tzinfo is None:
             moment = moment.replace(tzinfo=ZoneInfo("UTC"))
-        zone = _resolve_tz(getattr(ev, zone_attr, None))
-        if zone is not None:
-            day = moment.astimezone(zone).date()
-        else:
-            day = (moment + timedelta(hours=12)).astimezone(ZoneInfo("UTC")).date()
-        dates[key] = day.isoformat()
+        dates[key] = (moment + timedelta(hours=12)).astimezone(ZoneInfo("UTC")).date().isoformat()
     return dates
 
 
@@ -977,10 +965,10 @@ def _graph_dt_to_iso(value: Any, display_tz: ZoneInfo) -> str | None:
     else:
         dt = datetime.fromisoformat(raw)
         if dt.tzinfo is None:
-            # calendarView sends a Prefer: outlook.timezone header and omits timeZone,
-            # so UTC is right there. POST /me/events has no such header: it echoes a
-            # naive dateTime alongside the zone the event was created in, and reading
-            # that as UTC shifts the reported time by the local offset (issue #46).
+            # `calendar_view` sends no Prefer header, so a bound without a zone label is UTC
+            # there. POST /me/events echoes a naive dateTime alongside the zone the event
+            # was created in, and reading that as UTC shifts the reported time by the local
+            # offset (issue #46).
             source_tz = _resolve_tz(getattr(value, "time_zone", None))
             dt = dt.replace(tzinfo=source_tz or ZoneInfo("UTC"))
     return dt.astimezone(display_tz).isoformat()

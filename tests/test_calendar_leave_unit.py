@@ -165,19 +165,17 @@ def test_format_leave_lines_strips_terminal_controls() -> None:
 
 
 @pytest.mark.parametrize(
-    ("start", "end", "zone", "expected"),
+    ("start", "end"),
     [
-        ("2026-12-14T22:00:00.0000000", "2026-12-15T22:00:00.0000000", "Europe/Helsinki", "15"),
-        ("2026-12-15T00:00:00.0000000", "2026-12-16T00:00:00.0000000", "UTC", "15"),
-        ("2026-12-15T05:00:00.0000000", "2026-12-16T05:00:00.0000000", "America/New_York", "15"),
-        ("2026-12-14T22:00:00.0000000", "2026-12-15T22:00:00.0000000", None, "15"),
-        ("2026-12-15T05:00:00.0000000", "2026-12-16T05:00:00.0000000", None, "15"),
-        ("2026-12-15T00:00:00.0000000", "2026-12-16T00:00:00.0000000", None, "15"),
+        ("2026-12-14T22:00:00.0000000", "2026-12-15T22:00:00.0000000"),
+        ("2026-12-15T00:00:00.0000000", "2026-12-16T00:00:00.0000000"),
+        ("2026-12-15T00:00:00.0000000Z", "2026-12-16T00:00:00.0000000Z"),
+        ("2026-12-15T05:00:00.0000000", "2026-12-16T05:00:00.0000000"),
     ],
 )
-def test_graph_all_day_dates_from_utc_bounds(
-    start: str, end: str, zone: str | None, expected: str
-) -> None:
+@pytest.mark.parametrize("zone", [None, "America/New_York", "Eastern Standard Time", "UTC"])
+def test_graph_all_day_dates_from_utc_bounds(start: str, end: str, zone: str | None) -> None:
+    """Whatever zone Graph names, midnight UTC and a few hours off it all date to the 15th."""
     from types import SimpleNamespace as NS
 
     from blumkin.skills.calendar import _graph_all_day_dates
@@ -189,10 +187,7 @@ def test_graph_all_day_dates_from_utc_bounds(
         original_start_time_zone=zone,
         original_end_time_zone=zone,
     )
-    dates = _graph_all_day_dates(ev)
-    assert dates is not None
-    assert dates["start"] == f"2026-12-{expected}"
-    assert dates["end"] == f"2026-12-{int(expected) + 1}"
+    assert _graph_all_day_dates(ev) == {"start": "2026-12-15", "end": "2026-12-16"}
     assert _graph_all_day_dates(NS(is_all_day=False)) is None
 
 
