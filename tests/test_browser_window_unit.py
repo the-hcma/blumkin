@@ -139,6 +139,8 @@ def _config_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(
         "blumkin.browser.cdp._fetch_targets", lambda endpoint, timeout_s: [{"type": "page"}]
     )
+    monkeypatch.setattr("blumkin.browser.commands.window_title", lambda pid, **_kw: None)
+    monkeypatch.setattr("blumkin.browser.commands.time.sleep", lambda _s: None)
     return tmp_path
 
 
@@ -476,3 +478,59 @@ def test_pages_without_a_title_leave_the_process_id_to_decide(
 
     assert _run("browser", "raise", "expense-report").exit_code == EXIT_SUCCESS
     assert seen == [os.getpid()]
+
+
+def test_a_blank_foreground_tab_leaves_the_process_id_to_decide(
+    _config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_session(create_profile(_config_dir, "expense-report").path, _SESSION)
+    seen = _titles(monkeypatch, "Expense Report", "New Tab", window="New Tab - Edge")
+
+    assert _run("browser", "raise", "expense-report").exit_code == EXIT_SUCCESS
+    assert seen == [os.getpid()]
+
+
+def test_a_title_that_changes_while_loading_is_rechecked(
+    _config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_session(create_profile(_config_dir, "expense-report").path, _SESSION)
+    seen = _fake_raise(monkeypatch)
+    snapshots = iter([["Loading"], ["Expense Report"], ["Expense Report"]])
+    monkeypatch.setattr(
+        "blumkin.browser.cdp._fetch_targets",
+        lambda endpoint, timeout_s: [{"type": "page", "title": t} for t in next(snapshots)],
+    )
+    monkeypatch.setattr(
+        "blumkin.browser.commands.window_title", lambda pid, **_kw: "Expense Report - Edge"
+    )
+
+    assert _run("browser", "raise", "expense-report").exit_code == EXIT_SUCCESS
+    assert seen == [os.getpid()]
+
+
+def test_page_titles_are_cleaned_like_the_window_title() -> None:
+    from blumkin.browser.window import shows_any_page
+
+    assert shows_any_page("Report 1 2 - Edge", ["Report\t1\n2"])
+    long_title = "x" * 300
+    assert shows_any_page(f"{'x' * 200} - Edge", [long_title])
+    assert not shows_any_page("GitHub - Edge", ["Expense Report"])
+    assert not shows_any_page("Anything", [""])
+
+
+def test_the_window_title_is_not_read_when_no_page_has_a_usable_title(
+    _config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_session(create_profile(_config_dir, "expense-report").path, _SESSION)
+    reads: list[int] = []
+    _fake_raise(monkeypatch)
+    monkeypatch.setattr(
+        "blumkin.browser.cdp._fetch_targets",
+        lambda endpoint, timeout_s: [{"type": "page", "title": "about:blank"}],
+    )
+    monkeypatch.setattr(
+        "blumkin.browser.commands.window_title", lambda pid, **_kw: reads.append(pid) or "x"
+    )
+
+    assert _run("browser", "raise", "expense-report").exit_code == EXIT_SUCCESS
+    assert reads == []

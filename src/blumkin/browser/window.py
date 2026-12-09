@@ -104,6 +104,11 @@ def raise_window(
     return RaisedWindow(pid=pid, title=_clean(title))
 
 
+def shows_any_page(shown: str, page_titles: list[str]) -> bool:
+    """Whether the window title `shown` contains one of the page titles, both cleaned alike."""
+    return any(clean and clean in shown for clean in (_clean(title) for title in page_titles))
+
+
 def window_title(pid: int, *, platform: str | None = None, run: Runner | None = None) -> str | None:
     """The title of the process's first window, or None when it cannot be read (best effort)."""
     try:

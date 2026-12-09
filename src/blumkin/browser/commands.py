@@ -7,6 +7,7 @@ envelope and exit codes.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -25,10 +26,12 @@ from blumkin.browser.profiles import (
     read_session,
     validate_task_name,
 )
-from blumkin.browser.window import WindowRaiseError, raise_window, window_title
+from blumkin.browser.window import WindowRaiseError, raise_window, shows_any_page, window_title
 from blumkin.config import BrowserSetup
 
 _PAGE_COUNT_TIMEOUT_S = 1.0
+
+_TITLE_RECHECK_S = 0.5
 
 _BLANK_TITLES = frozenset({"", "about:blank", "New Tab", "Untitled"})
 
@@ -142,20 +145,27 @@ def raise_task_window(config_dir: Path, task: str) -> dict[str, Any]:
     }
 
 
-def _require_task_window(session: BrowserSession) -> None:
+def _require_task_window(
+    session: BrowserSession, sleep: Callable[[float], None] = time.sleep
+) -> None:
     """Refuse to raise a window that does not belong to the task's own browser (issue #916).
 
     The window's title is compared with the titles of the pages the task's browser reports on
     its own DevTools endpoint. A title that names none of them is another browser's window, so
-    nothing is raised. When the pages carry no usable title (blank or still loading) there is
-    nothing to compare, and the recorded process id alone decides.
+    nothing is raised. Nothing is compared, and the recorded process id alone decides, when a
+    page has no usable title (blank or still loading: the foreground tab may be the blank one) or
+    the window title cannot be read. A mismatch is checked once more against a fresh snapshot,
+    since a page changes its title as it loads.
     """
-    expected = [t for t in (page_titles(session.endpoint) or []) if t.strip() not in _BLANK_TITLES]
-    shown = window_title(session.pid)
-    if not expected or not shown:
-        return
-    if any(title in shown for title in expected):
-        return
+    for attempt in range(2):
+        titles = page_titles(session.endpoint)
+        if not titles or any(title.strip() in _BLANK_TITLES for title in titles):
+            return
+        shown = window_title(session.pid)
+        if not shown or shows_any_page(shown, titles):
+            return
+        if attempt == 0:
+            sleep(_TITLE_RECHECK_S)
     raise WindowRaiseError(
         f"Expected the window of the task browser (process {session.pid}), got none: its window "
         "does not show any of the task's pages, so no window was raised; find the browser "
