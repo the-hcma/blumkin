@@ -133,6 +133,12 @@ def create_profile(config_dir: Path, task: str, *, shared: bool = False) -> Brow
     from blumkin.config import shared_profile_name
 
     name = task if shared else (shared_profile_name(config_dir, task) or task)
+    if not shared and name == task and _declared_shared(config_dir, task):
+        raise BrowserProfileError(
+            f"Expected {task!r} to be a task name, got the name of the shared profile "
+            f"[browser.profiles.{task}]; create its folder with `blumkin browser profile create "
+            f"{task} --shared`"
+        )
     is_shared = shared or name != task
     root = ensure_private_dir(config_dir / PROFILES_DIRNAME)
     path = root / name
@@ -518,6 +524,12 @@ def _pid_alive(pid: int) -> bool:
     except PermissionError:
         return True
     return True
+
+
+def _declared_shared(config_dir: Path, name: str) -> bool:
+    from blumkin.config import shared_profile_declared
+
+    return shared_profile_declared(config_dir, name)
 
 
 def _require_declared(config_dir: Path, name: str) -> None:

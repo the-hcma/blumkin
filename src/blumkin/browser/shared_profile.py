@@ -93,6 +93,11 @@ def share_profiles(
         unused=tuple(t for t in ordered if t != keeper),
     )
     path = config_dir / "config.toml"
+    if path.is_symlink():
+        raise ShareProfileError(
+            f"Expected {path} to be a regular file, got a symlink; it would be replaced by a "
+            "plain file, so edit the real file by hand"
+        )
     with config_file_lock(path), contextlib.ExitStack() as stack:
         doc = _load_document(path)
         _refuse_declared(doc, plan)

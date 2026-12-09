@@ -3473,9 +3473,10 @@ def browser_close(
         return
     if payload.get("kept_running"):
         others = ", ".join(payload["still_attached"])
+        verb = "detached" if payload.get("was_attached") else "was not attached"
         emit_lines(
             [
-                f"{task}: detached; the browser stays open for {others} "
+                f"{task}: {verb}; the browser stays open for {others} "
                 f"(it closes with the last one, or `browser close {task} --force`)"
             ]
         )

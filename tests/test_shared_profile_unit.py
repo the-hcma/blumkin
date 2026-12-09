@@ -491,7 +491,9 @@ def test_a_broken_config_is_an_error_never_a_private_folder(tmp_path: Path) -> N
 
 def test_a_private_folder_is_not_taken_for_the_shared_one(tmp_path: Path) -> None:
     _config(tmp_path, _SHARED)
-    create_profile(tmp_path, "work-entra")  # a private folder of that name, not marked shared
+    private = tmp_path / "browser-profiles" / "work-entra"
+    private.mkdir(parents=True)  # a private folder of that name, not marked shared
+    (private / ".blumkin-profile.json").write_text('{"task": "work-entra"}')
 
     with pytest.raises(BrowserProfileError, match="marked shared"):
         load_profile(tmp_path, "time-sheet")
@@ -644,3 +646,51 @@ def test_msn_is_a_personal_domain() -> None:
 
     with pytest.raises(ProviderConfigError, match="personal account"):
         _browser_config(tomllib.loads('[browser.profiles.w]\naccount = "someone@msn.com"\n'))
+
+
+def test_a_declared_shared_name_cannot_be_created_as_a_private_task(tmp_path: Path) -> None:
+    _config(tmp_path, _SHARED)
+
+    with pytest.raises(BrowserProfileError, match="--shared"):
+        create_profile(tmp_path, "work-entra")
+
+    assert not (tmp_path / "browser-profiles" / "work-entra").exists()
+
+
+def test_share_refuses_a_symlinked_config(tmp_path: Path) -> None:
+    _private_tasks(tmp_path, "time-sheet", "expense-report")
+    real = tmp_path / "real.toml"
+    (tmp_path / "config.toml").rename(real)
+    (tmp_path / "config.toml").symlink_to(real)
+
+    with pytest.raises(ShareProfileError, match="symlink"):
+        share_profiles(
+            tmp_path, ["time-sheet", "expense-report"], "work-entra", account="sign-in-name"
+        )
+
+
+def test_close_says_when_the_task_was_never_attached(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = _cli_env(tmp_path, monkeypatch)
+    _config(tmp_path, _SHARED)
+    profile = create_profile(tmp_path, "time-sheet")
+    write_session(profile.path, _SESSION)
+    record_attached(profile.path, _SESSION, "expense-report")
+    _closer(monkeypatch)
+
+    result = runner.invoke(main, ["browser", "close", "time-sheet"])
+
+    assert "was not attached" in result.output and "detached" not in result.output
+
+
+def test_share_completes_task_names_and_keep() -> None:
+    from blumkin.completion_values import _WIRING, browser_task_names
+
+    wired = {
+        (kind, name): fn
+        for kind, name, fn, prefixes in _WIRING
+        if ("browser", "profile", "share") in prefixes
+    }
+    assert wired[("argument", "tasks")] is browser_task_names
+    assert wired[("option", "--keep")] is browser_task_names

@@ -316,6 +316,8 @@ _RECIPIENT_COMMANDS = (("mail", "draft"), ("mail", "forward"), ("mail", "reply")
 #: An empty prefix list means any command. A parameter that is a `click.Choice` completes itself.
 _WIRING: tuple[tuple[str, str, object, tuple[tuple[str, ...], ...]], ...] = (
     ("argument", "task", browser_task_names, (("browser",),)),
+    ("argument", "tasks", browser_task_names, (("browser", "profile", "share"),)),
+    ("option", "--keep", browser_task_names, (("browser", "profile", "share"),)),
     ("argument", "instance", ledger_instances, (("browser",),)),
     ("argument", "page_id", model_page_ids, (("browser",),)),
     ("option", "--role", browser_roles, (("browser",),)),
