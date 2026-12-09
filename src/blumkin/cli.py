@@ -6181,8 +6181,15 @@ def browser_profile_share(
     ]
     if not payload["written"]:
         lines.append("nothing was changed; run it again with --yes to do it")
+    elif payload["delete_failed"]:
+        lines.append(
+            "could not delete: " + ", ".join(payload["delete_failed"]) + " (remove them by hand)"
+        )
     elif payload["unused"] and not payload["deleted_unused"]:
-        lines.append("the other tasks' old folders are unused; delete them with --delete-unused")
+        lines.append(
+            "the other tasks' old folders are unused; delete each with "
+            "`blumkin browser profile delete TASK --yes`, or share again with --delete-unused"
+        )
     emit_lines(lines)
 
 

@@ -23,9 +23,11 @@ from blumkin.browser.profiles import (
     MARKER_FILENAME,
     PROFILES_DIRNAME,
     BrowserProfileError,
+    ProfileBusyError,
     is_valid_task_name,
     load_profile,
     process_is_browser_for,
+    profile_lock,
     read_session,
     running_browser_pid,
     write_private,
@@ -76,6 +78,11 @@ def share_profiles(
     if keeper not in ordered:
         raise ShareProfileError(f"Expected --keep to be one of the tasks {ordered}, got {keeper!r}")
     root = config_dir / PROFILES_DIRNAME
+    if _inside_git(root):
+        raise ShareProfileError(
+            f"Expected the shared browser profile outside a git working tree, got {root}: it "
+            "holds session cookies"
+        )
     if (root / name).exists() or name in ordered:
         raise ShareProfileError(
             f"Expected a new name for the shared profile, got {name!r}, which is already a "
@@ -120,11 +127,11 @@ def share_profiles(
             raise ShareProfileError(
                 f"Expected the tasks to fit one shared profile, got: {exc}"
             ) from exc
-        if write:
-            _perform(config_dir, path, doc, plan, private, delete_unused)
+        failed = _perform(config_dir, path, doc, plan, private, delete_unused) if write else []
     return {
         "account": account,
-        "deleted_unused": bool(write and delete_unused),
+        "deleted_unused": bool(write and delete_unused and not failed),
+        "delete_failed": failed,
         "kept": keeper,
         "name": name,
         "ok": True,
@@ -178,26 +185,52 @@ def _perform(
     plan: SharePlan,
     private: dict[str, Path],
     delete_unused: bool,
-) -> None:
+) -> list[str]:
+    """Move the kept folder, write the config and delete the unused folders; return failures.
+
+    Every task's launch lock is held from the closed-browser check to the end, so no `browser
+    launch` can start a browser on a folder that is being moved or deleted.
+    """
     root = config_dir / PROFILES_DIRNAME
     target = root / plan.name
-    if _inside_git(root):
-        raise ShareProfileError(
-            f"Expected the shared browser profile outside a git working tree, got {root}: it "
-            "holds session cookies"
-        )
     source = private[plan.keep]
-    os.rename(source, target)
-    try:
-        _mark_shared(target, plan.name)
-        write_private(config_path, tomlkit.dumps(doc))
-    except Exception:
-        with contextlib.suppress(OSError):
-            os.rename(target, source)
-        raise
-    if delete_unused:
-        for task in plan.unused:
-            shutil.rmtree(private[task], ignore_errors=True)
+    with contextlib.ExitStack() as stack:
+        for task in plan.tasks:
+            profile = load_profile(config_dir, task)
+            if profile is None:
+                raise ShareProfileError(f"Expected a browser profile for task {task!r}, got none")
+            try:
+                stack.enter_context(profile_lock(profile))
+            except ProfileBusyError as exc:
+                raise ShareProfileError(
+                    f"Expected no launch of task {task!r} in progress, got one running"
+                ) from exc
+            if read_session(profile.path, pid_alive=_alive(profile.path)) is not None or (
+                running_browser_pid(profile.path, is_browser=_alive_pair) is not None
+            ):
+                raise ShareProfileError(
+                    f"Expected the browser of task {task!r} to be closed, got a running browser "
+                    f"(`blumkin browser close {task}`)"
+                )
+        marker_path = source / MARKER_FILENAME
+        original_marker = marker_path.read_text(encoding="utf-8")
+        os.rename(source, target)
+        try:
+            _mark_shared(target, plan.name)
+            write_private(config_path, tomlkit.dumps(doc))
+        except Exception:
+            with contextlib.suppress(OSError):
+                write_private(target / MARKER_FILENAME, original_marker)
+            with contextlib.suppress(OSError):
+                os.rename(target, source)
+            raise
+        failed: list[str] = []
+        if delete_unused:
+            for task in plan.unused:
+                shutil.rmtree(private[task], ignore_errors=True)
+                if private[task].exists():
+                    failed.append(str(private[task]))
+        return failed
 
 
 def _inside_git(path: Path) -> bool:

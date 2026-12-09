@@ -862,6 +862,14 @@ def shared_profile_name(directory: Path, task: str) -> str | None:
     return _shared_profile_tasks(directory).get(task)
 
 
+def shared_profile_declared(directory: Path, name: str) -> bool:
+    """Whether `[browser.profiles.NAME]` is declared in the config in `directory`."""
+    try:
+        return name in _browser_config(_read_toml(directory / "config.toml")).profiles
+    except OSError, tomllib.TOMLDecodeError, ProviderConfigError:
+        return False
+
+
 def shared_profile_tasks(directory: Path, name: str) -> list[str]:
     """The tasks that use the shared profile `name`, sorted."""
     return sorted(t for t, shared in _shared_profile_tasks(directory).items() if shared == name)

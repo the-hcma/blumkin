@@ -311,3 +311,150 @@ def test_status_lists_who_is_attached(tmp_path: Path, monkeypatch: pytest.Monkey
     (entry,) = payload["profiles"]
     assert entry["attached"] == ["time-sheet"] and entry["shared_profile"] == "work-entra"
     json.dumps(payload)
+
+
+def _cli_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> CliRunner:
+    monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
+    return CliRunner()
+
+
+def test_share_cli_prints_the_plan_then_the_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = _cli_env(tmp_path, monkeypatch)
+    _private_tasks(tmp_path, "time-sheet", "expense-report")
+    args = ["browser", "profile", "share", "time-sheet", "expense-report"]
+    args += ["--as", "work-entra", "--account", "sign-in-name"]
+
+    plan = runner.invoke(main, args)
+    done = runner.invoke(main, [*args, "--yes"])
+
+    assert plan.exit_code == 0 and "would share" in plan.output and "--yes" in plan.output
+    assert done.exit_code == 0 and "shared the profile" in done.output
+    assert "profile delete TASK --yes" in done.output
+
+
+def test_old_private_folders_can_be_deleted_after_a_share(tmp_path: Path) -> None:
+    from blumkin.browser.commands import delete_task_profile
+
+    _private_tasks(tmp_path, "time-sheet", "expense-report")
+    share_profiles(
+        tmp_path, ["time-sheet", "expense-report"], "work-entra", account="sign-in-name", write=True
+    )
+
+    delete_task_profile(tmp_path, "expense-report")
+
+    assert not (tmp_path / "browser-profiles" / "expense-report").exists()
+    assert (tmp_path / "browser-profiles" / "work-entra").is_dir()
+    with pytest.raises(BrowserProfileError, match="no private folder"):
+        delete_task_profile(tmp_path, "expense-report")
+
+
+def test_a_private_folder_named_like_an_undeclared_shared_one_is_not_shared(
+    tmp_path: Path,
+) -> None:
+    create_task_profile(tmp_path, "orphan", shared=True)  # no [browser.profiles.orphan]
+
+    assert load_profile(tmp_path, "orphan") is None
+    with pytest.raises(BrowserProfileError, match="--shared"):
+        create_profile(tmp_path, "orphan")
+
+
+def test_a_failed_config_write_restores_the_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _private_tasks(tmp_path, "time-sheet", "expense-report")
+
+    def boom(path: Path, text: str) -> None:
+        if path.name == "config.toml":
+            raise OSError("disk full")
+        path.write_text(text)
+
+    monkeypatch.setattr("blumkin.browser.shared_profile.write_private", boom)
+
+    with pytest.raises(OSError, match="disk full"):
+        share_profiles(
+            tmp_path,
+            ["time-sheet", "expense-report"],
+            "work-entra",
+            account="sign-in-name",
+            write=True,
+        )
+
+    marker = json.loads(
+        (tmp_path / "browser-profiles" / "time-sheet" / ".blumkin-profile.json").read_text()
+    )
+    assert "shared" not in marker and marker["task"] == "time-sheet"
+    assert load_profile(tmp_path, "time-sheet").shared is None  # type: ignore[union-attr]
+
+
+def test_a_failed_deletion_is_reported_not_claimed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _private_tasks(tmp_path, "time-sheet", "expense-report")
+    monkeypatch.setattr("blumkin.browser.shared_profile.shutil.rmtree", lambda *a, **k: None)
+
+    result = share_profiles(
+        tmp_path,
+        ["time-sheet", "expense-report"],
+        "work-entra",
+        account="sign-in-name",
+        delete_unused=True,
+        write=True,
+    )
+
+    assert result["deleted_unused"] is False
+    assert result["delete_failed"] == [str(tmp_path / "browser-profiles" / "expense-report")]
+
+
+def test_the_plan_refuses_a_folder_inside_a_git_working_tree(tmp_path: Path) -> None:
+    _private_tasks(tmp_path, "time-sheet", "expense-report")
+    (tmp_path / ".git").mkdir()
+
+    with pytest.raises(ShareProfileError, match="git working tree"):
+        share_profiles(
+            tmp_path, ["time-sheet", "expense-report"], "work-entra", account="sign-in-name"
+        )
+
+
+def test_a_launch_in_progress_blocks_the_move(tmp_path: Path) -> None:
+    from blumkin.browser.profiles import profile_lock
+
+    _private_tasks(tmp_path, "time-sheet", "expense-report")
+    holder = load_profile(tmp_path, "expense-report")
+    assert holder is not None
+
+    with profile_lock(holder), pytest.raises(ShareProfileError, match="launch"):
+        share_profiles(
+            tmp_path,
+            ["time-sheet", "expense-report"],
+            "work-entra",
+            account="sign-in-name",
+            write=True,
+        )
+
+    assert (tmp_path / "browser-profiles" / "time-sheet").is_dir()
+
+
+def test_create_shared_and_close_and_status_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = _cli_env(tmp_path, monkeypatch)
+    _config(tmp_path, _SHARED)
+
+    made = runner.invoke(main, ["browser", "profile", "create", "work-entra", "--shared"])
+    assert made.exit_code == 0 and "shared profile work-entra" in made.output
+
+    profile = load_profile(tmp_path, "time-sheet")
+    assert profile is not None
+    write_session(profile.path, _SESSION)
+    record_attached(profile.path, _SESSION, "time-sheet")
+    record_attached(profile.path, _SESSION, "expense-report")
+    closed = _closer(monkeypatch)
+
+    status = runner.invoke(main, ["browser", "status", "time-sheet"])
+    detached = runner.invoke(main, ["browser", "close", "time-sheet"])
+
+    assert "shared profile work-entra" in status.output and "attached:" in status.output
+    assert detached.exit_code == 0 and "stays open for expense-report" in detached.output
+    assert closed == []

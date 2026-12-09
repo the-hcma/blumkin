@@ -122,6 +122,11 @@ def create_profile(config_dir: Path, task: str, *, shared: bool = False) -> Brow
         raise BrowserProfileError(f"Expected a real directory at {path}, got a symlink")
     if path.exists():
         found = require_blumkin_profile(path)
+        if not is_shared and _shared_marker(path, name) is not None:
+            raise BrowserProfileError(
+                f"Expected a private profile for task {task!r}, got a shared browser profile of "
+                f"that name; use `--shared` for it, or pick another task name"
+            )
         return BrowserProfile(task=task, path=found.path, shared=name if is_shared else None)
     if is_shared and _inside_git_repository(root):
         raise BrowserProfileError(
@@ -161,11 +166,23 @@ def delete_profile(
             f"Expected an existing browser profile for task {task!r}, got none"
         )
     if profile.shared is not None and profile.shared != task:
-        raise BrowserProfileError(
-            f"Expected a private profile to delete, got task {task!r}, which uses the shared "
-            f"profile {profile.shared!r}; delete that by its own name "
-            f"(`blumkin browser profile delete {profile.shared} --yes`)"
-        )
+        # The task now uses a shared folder: what `delete` removes is the private folder it had
+        # before `profile share` (cookies included), never the shared one.
+        leftover = config_dir / PROFILES_DIRNAME / task
+        if (
+            leftover.is_dir()
+            and not leftover.is_symlink()
+            and _has_marker(leftover)
+            and _shared_marker(leftover, task) is None
+        ):
+            profile = BrowserProfile(task=task, path=leftover)
+        else:
+            raise BrowserProfileError(
+                f"Expected a private profile to delete, got task {task!r}, which uses the shared "
+                f"profile {profile.shared!r} and has no private folder of its own; delete the "
+                f"shared one by its own name (`blumkin browser profile delete {profile.shared} "
+                "--yes`)"
+            )
     try:
         with profile_lock(profile):
             if (
@@ -233,12 +250,19 @@ def load_profile(config_dir: Path, task: str) -> BrowserProfile | None:
         validate_task_name(task)
     except BrowserProfileError:
         return None
-    from blumkin.config import shared_profile_name
+    from blumkin.config import shared_profile_declared, shared_profile_name
 
     shared = shared_profile_name(config_dir, task)
     path = config_dir / PROFILES_DIRNAME / (shared or task)
     if path.is_dir() and not path.is_symlink() and _has_marker(path):
-        return BrowserProfile(task=task, path=path, shared=shared or _shared_marker(path, task))
+        folder_shared = shared or _shared_marker(path, task)
+        if (
+            folder_shared is not None
+            and shared is None
+            and not shared_profile_declared(config_dir, task)
+        ):
+            return None  # a shared folder that no `[browser.profiles.NAME]` declares is nobody's
+        return BrowserProfile(task=task, path=path, shared=folder_shared)
     return None
 
 
