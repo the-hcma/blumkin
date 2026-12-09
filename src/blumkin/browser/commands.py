@@ -19,16 +19,20 @@ from blumkin.browser.indicator import task_colour
 from blumkin.browser.launcher import DEFAULT_CLOSE_TIMEOUT_S, close_browser, launch
 from blumkin.browser.profiles import (
     BrowserProfile,
+    BrowserProfileError,
     BrowserSession,
+    attached_tasks,
     create_profile,
     delete_profile,
+    detach_task,
     list_profiles,
     load_profile,
     read_session,
+    record_attached,
     validate_task_name,
 )
 from blumkin.browser.window import WindowRaiseError, raise_window, shows_any_page, window_title
-from blumkin.config import BrowserSetup
+from blumkin.config import BrowserSetup, shared_profile_tasks
 
 _BLANK_TITLES = frozenset({"", "New Tab", "Untitled", "about:blank"})
 
@@ -55,25 +59,49 @@ def close_task_browser(
     force: bool = False,
     timeout_s: float = DEFAULT_CLOSE_TIMEOUT_S,
 ) -> dict[str, Any]:
-    """Close the task's browser, keeping its profile (cookies, saved sign-in) for next time."""
+    """Close the task's browser, keeping its profile (cookies, saved sign-in) for next time.
+
+    A browser that tasks of a shared profile attach to is closed only by the last one to leave;
+    until then `close` only detaches this task (and `force` closes it for everyone).
+    """
     profile = require_profile(config_dir, task)
+    if profile.shared is not None and not force:
+        session = read_session(profile.path, strict=True)
+        if session is not None:
+            left = [t for t in detach_task(profile.path, session, task) if t != task]
+            if left:
+                return {
+                    "forced": False,
+                    "ok": True,
+                    "still_attached": left,
+                    "task": task,
+                    "was_running": True,
+                    "kept_running": True,
+                }
     result = close_browser(profile, force=force, timeout_s=timeout_s)
     return {
         "forced": result.forced,
         "ok": True,
+        "still_attached": [],
         "task": task,
         "was_running": result.was_running,
+        "kept_running": False,
     }
 
 
-def create_task_profile(config_dir: Path, task: str) -> dict[str, Any]:
-    """Create the profile for `task` (idempotent) and report whether it was new."""
+def create_task_profile(config_dir: Path, task: str, *, shared: bool = False) -> dict[str, Any]:
+    """Create the profile for `task` (idempotent) and report whether it was new.
+
+    A task that names a `[browser.profiles.NAME]` gets that shared folder; `shared` makes `task`
+    itself the name of a shared folder (declared as `[browser.profiles.NAME]`).
+    """
     existed = load_profile(config_dir, task) is not None
-    profile = create_profile(config_dir, task)
+    profile = create_profile(config_dir, task, shared=shared)
     return {
         "created": not existed,
         "ok": True,
         "path": str(profile.path),
+        "shared_profile": profile.shared,
         "task": profile.task,
     }
 
@@ -85,7 +113,13 @@ def delete_task_profile(
     pid_alive: Callable[[int], bool] | None = None,
 ) -> dict[str, Any]:
     """Delete the profile for `task`, saved sign-in included; refuses while it runs."""
-    require_profile(config_dir, task)
+    profile = require_profile(config_dir, task)
+    users = shared_profile_tasks(config_dir, task) if profile.shared == task else []
+    if users:
+        raise BrowserProfileError(
+            f"Expected no task to use the shared profile {task!r} before deleting it, got "
+            f"{', '.join(users)}; point them at another profile or remove their `profile` key"
+        )
     delete_profile(config_dir, task, pid_alive=pid_alive)
     return {"deleted": True, "ok": True, "task": task}
 
@@ -97,7 +131,9 @@ def launch_task_browser(config: BrowserSetup, task: str) -> dict[str, Any]:
     # can be found any more: nothing needs launching, so nothing needs resolving.
     running = read_session(profile.path, strict=True)
     if running is not None:
-        return _launch_payload(task, running, already_running=True, fallback_from=None)
+        return _launch_payload(
+            task, running, already_running=True, fallback_from=None, profile=profile
+        )
     browser = resolve_browser(config.browser.default)
     result = launch(profile, browser)
     # Report what is actually running: with a session already open that is the browser it
@@ -109,6 +145,7 @@ def launch_task_browser(config: BrowserSetup, task: str) -> dict[str, Any]:
         result.session,
         already_running=result.already_running,
         fallback_from=started_fallback.value if started_fallback else None,
+        profile=profile,
     )
 
 
@@ -201,10 +238,20 @@ def _is_unusable_title(title: str) -> bool:
 
 
 def _launch_payload(
-    task: str, session: BrowserSession, *, already_running: bool, fallback_from: str | None
+    task: str,
+    session: BrowserSession,
+    *,
+    already_running: bool,
+    fallback_from: str | None,
+    profile: BrowserProfile,
 ) -> dict[str, Any]:
+    attached: list[str] = []
+    if profile.shared is not None:
+        attached = record_attached(profile.path, session, task)
     return {
         "already_running": already_running,
+        "attached": attached,
+        "shared_profile": profile.shared,
         "browser": session.browser,
         "colour": task_colour(task),
         "endpoint": session.endpoint,
@@ -239,6 +286,8 @@ def _profile_entry(
             f"`blumkin browser goto {profile.task} URL` (a blank page is opened for you)"
         )
     return {
+        "attached": attached_tasks(profile.path, session) if session and profile.shared else [],
+        "shared_profile": profile.shared,
         "browser": session.browser if session else None,
         "colour": task_colour(profile.task),
         "endpoint": session.endpoint if session else None,

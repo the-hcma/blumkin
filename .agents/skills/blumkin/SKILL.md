@@ -99,7 +99,7 @@ Rules that hold for every `blumkin browser` command:
 Session:
 
 - `blumkin browser profile create TASK` once, then `blumkin browser launch TASK` and `blumkin browser goto TASK URL` (add `--sign-in-wait 0` to not wait for you: it looks once and returns, though it follows a login that is still moving between pages for up to 20 seconds). A login that stops at an account picker: `blumkin browser sign-in TASK` clicks only the profile's own account tile, and the user finishes any password or MFA.
-- `blumkin browser status`, `blumkin browser raise TASK` (bring the window to the front on macOS), `blumkin browser close TASK` (keeps the profile), `blumkin browser reset-session TASK --yes` (signs the profile out) and `blumkin browser clear-cache TASK` (for a page stuck blank on an old script). A page that stays blank or stuck is reloaded for you, a few times, never on a sign-in page.
+- `blumkin browser status`, `blumkin browser raise TASK` (bring the window to the front on macOS), `blumkin browser close TASK` (keeps the profile; for a task on a shared profile it only detaches until the last attached task leaves, `--force` closes it for everyone), `blumkin browser profile share TASK... --as NAME --account ACCOUNT [--yes]` (tasks of one account share one signed-in browser folder: plan without `--yes`, never for an admin task, a different account or a personal account), `blumkin browser reset-session TASK --yes` (signs the profile out) and `blumkin browser clear-cache TASK` (for a page stuck blank on an old script). A page that stays blank or stuck is reloaded for you, a few times, never on a sign-in page.
 
 Read (these change nothing on the page):
 

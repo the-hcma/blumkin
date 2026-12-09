@@ -469,7 +469,9 @@ def test_close_stops_the_task_browser_and_reports_it(
     assert result.exit_code == EXIT_SUCCESS, result.output
     assert _json(result) == {
         "forced": False,
+        "kept_running": False,
         "ok": True,
+        "still_attached": [],
         "task": "youtube-transcript",
         "was_running": True,
     }

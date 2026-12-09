@@ -212,6 +212,7 @@ from blumkin.browser.recording import (
     start_recording,
     stop_recording,
 )
+from blumkin.browser.shared_profile import share_profiles
 from blumkin.browser.transcript import parse_duration
 from blumkin.browser.window import WindowRaiseError, window_title
 from blumkin.capabilities import capability_summary
@@ -1249,6 +1250,10 @@ def _browser_profile_lines(payload: dict[str, Any]) -> list[str]:
         state = f"running ({entry['endpoint']})" if entry["running"] else "not running"
         if entry["running"] and entry.get("pid"):
             state += f", process {entry['pid']}"
+        if entry.get("shared_profile") and entry["shared_profile"] != entry["task"]:
+            state += f", shared profile {entry['shared_profile']}"
+        if entry.get("attached"):
+            state += f", attached: {', '.join(entry['attached'])}"
         lines.append(f"{entry['task']}: {state}")
         if entry.get("note"):
             lines.append(f"  note: {entry['note']}")
@@ -3465,6 +3470,15 @@ def browser_close(
         return
     if not payload["was_running"]:
         emit_lines([f"{task}: no browser was running"])
+        return
+    if payload.get("kept_running"):
+        others = ", ".join(payload["still_attached"])
+        emit_lines(
+            [
+                f"{task}: detached; the browser stays open for {others} "
+                f"(it closes with the last one, or `browser close {task} --force`)"
+            ]
+        )
         return
     how = "killed" if payload["forced"] else "closed"
     emit_lines([f"{task}: browser {how} (profile kept; `browser launch {task}` opens it again)"])
@@ -6085,20 +6099,91 @@ def browser_profile() -> None:
 
 @browser_profile.command("create", epilog=help_text.BROWSER_PROFILE_CREATE_EPILOG)
 @click.argument("task")
+@click.option(
+    "--shared",
+    is_flag=True,
+    help="TASK names a shared identity profile (`[browser.profiles.NAME]`), not a task.",
+)
 @click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
 @click.pass_context
-def browser_profile_create(ctx: click.Context, task: str, as_json_flag: bool) -> None:
-    """Create the private browser profile for TASK (a no-op if it exists)."""
+def browser_profile_create(ctx: click.Context, task: str, shared: bool, as_json_flag: bool) -> None:
+    """Create the browser profile for TASK: private, or the shared one its config names."""
     as_json = _as_json(ctx, as_json_flag)
     try:
-        payload = create_task_profile(config_dir(), task)
+        payload = create_task_profile(config_dir(), task, shared=shared)
     except Exception as exc:  # noqa: BLE001 - _browser_fail owns the mapping
         _browser_fail(exc, as_json=as_json, task=task)
     if as_json:
         emit_json(payload)
         return
     verb = "created" if payload["created"] else "already exists"
-    emit_lines([f"{task}: profile {verb} at {payload['path']}"])
+    kind = f" (shared profile {payload['shared_profile']})" if payload["shared_profile"] else ""
+    emit_lines([f"{task}: profile {verb} at {payload['path']}{kind}"])
+
+
+@browser_profile.command("share", epilog=help_text.BROWSER_PROFILE_SHARE_EPILOG)
+@click.argument("tasks", nargs=-1, required=True)
+@click.option("--as", "name", required=True, help="The name of the shared profile to create.")
+@click.option(
+    "--account",
+    required=True,
+    help="The account every task uses (the sign-in name); written to config.toml.",
+)
+@click.option(
+    "--keep", default=None, help="The task whose signed-in folder is kept (default: first)."
+)
+@click.option(
+    "--delete-unused",
+    is_flag=True,
+    help="Also delete the other tasks' now-unused folders (their cookies); needs --yes.",
+)
+@click.option("--yes", is_flag=True, help="Do it: without it, only the plan is shown.")
+@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
+@click.pass_context
+def browser_profile_share(
+    ctx: click.Context,
+    tasks: tuple[str, ...],
+    name: str,
+    account: str,
+    keep: str | None,
+    delete_unused: bool,
+    yes: bool,
+    as_json_flag: bool,
+) -> None:
+    """Put TASKS (one account) on one shared, signed-in browser profile."""
+    as_json = _as_json(ctx, as_json_flag)
+    if delete_unused and not yes:
+        _emit_error(
+            error="usage_error",
+            message="Expected --yes with --delete-unused (it deletes the saved sign-ins), got none",
+            as_json=as_json,
+        )
+        raise SystemExit(EXIT_USAGE)
+    try:
+        payload = share_profiles(
+            config_dir(),
+            list(tasks),
+            name,
+            account=account,
+            keep=keep,
+            delete_unused=delete_unused,
+            write=yes,
+        )
+    except Exception as exc:  # noqa: BLE001 - _browser_fail owns the mapping
+        _browser_fail(exc, as_json=as_json, task=name)
+    if as_json:
+        emit_json(payload)
+        return
+    verb = "shared" if payload["written"] else "would share"
+    lines = [
+        f"{', '.join(payload['tasks'])}: {verb} the profile {name!r} (account {account}), "
+        f"keeping the signed-in folder of {payload['kept']}"
+    ]
+    if not payload["written"]:
+        lines.append("nothing was changed; run it again with --yes to do it")
+    elif payload["unused"] and not payload["deleted_unused"]:
+        lines.append("the other tasks' old folders are unused; delete them with --delete-unused")
+    emit_lines(lines)
 
 
 @browser_profile.command("delete", epilog=help_text.BROWSER_PROFILE_DELETE_EPILOG)
