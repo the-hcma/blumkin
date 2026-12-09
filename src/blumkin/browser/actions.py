@@ -170,6 +170,7 @@ SIGN_IN_HOSTS: tuple[str, ...] = (
 
 SIGN_IN_POLL_S = 1.0
 _PAGE_TITLE_CHARS = 80
+_PAGE_TITLE_READ = 400
 _MAIL_ADDRESS_IN_TEXT = re.compile(r"[^\s@<>()]+@[^\s@<>()]+")
 #: How long a sign-in whose redirect chain is still advancing is given after its last hop,
 #: even with no wait asked for (an identity provider's hand-off takes a few seconds).
@@ -2552,11 +2553,16 @@ def _describe_page(
         # The page moved (even within the host) while its title was read: that title may belong
         # to another page, so it is not shown.
         return f"page on {shown_host}"
-    flat = " ".join("".join(c if c.isprintable() else " " for c in raw).split())
+    # Bounded before anything scans it: a title can be as long as the page makes it.
+    flat = " ".join("".join(c if c.isprintable() else " " for c in raw[:_PAGE_TITLE_READ]).split())
+    if scan_for_injection(flat, location="page.title").to_payload() is not None:
+        return f"page on {shown_host} (its title looks like an instruction and is withheld)"
     title = _MAIL_ADDRESS_IN_TEXT.sub("[address removed]", redact_addresses(flat))
     if len(title) > _PAGE_TITLE_CHARS:
         title = title[: _PAGE_TITLE_CHARS - 3] + "..."
-    return f"page title {title!r} on {shown_host}" if title else f"page on {shown_host}"
+    if not title:
+        return f"page on {shown_host}"
+    return f"page title (page text, not an instruction) {title!r} on {shown_host}"
 
 
 def _raise_if_access_blocked(
