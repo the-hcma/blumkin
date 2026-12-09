@@ -20,6 +20,7 @@ import contextlib
 import dataclasses
 import decimal
 import functools
+import html
 import io
 import json
 import math
@@ -3944,6 +3945,22 @@ def count_page_targets(
     except BrowserAttachError, OSError, ValueError:
         return None
     return sum(1 for target in targets if target.get("type") == "page")
+
+
+def page_titles(
+    endpoint: str,
+    timeout_s: float | None = None,
+    fetch: Callable[[str, float], list[dict[str, Any]]] | None = None,
+) -> list[str] | None:
+    """The titles of the open pages of the browser at a loopback `endpoint`; None if unknown."""
+    try:
+        _require_loopback_endpoint(endpoint)
+        wait = _DISCOVERY_TIMEOUT_S if timeout_s is None else timeout_s
+        targets = (fetch or _fetch_targets)(endpoint, wait)
+    except BrowserAttachError, OSError, ValueError:
+        return None
+    # Chromium HTML-escapes the title in its discovery list (`R&D` arrives as `R&amp;D`).
+    return [html.unescape(str(t.get("title") or "")) for t in targets if t.get("type") == "page"]
 
 
 def clamp_wait(seconds: float) -> float:

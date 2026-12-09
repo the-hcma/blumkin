@@ -9,6 +9,7 @@ so instead of guessing.
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import time
@@ -19,6 +20,8 @@ from dataclasses import dataclass
 RAISE_TIMEOUT_S = 10.0
 #: How long to wait before trying again when the process is not listed yet.
 RETRY_AFTER_S = 1.0
+#: `and N more pages - ...` (or `and 1 more page`), which a window with several tabs adds.
+_MORE_PAGES = re.compile(r"^ and \d+ more pages?( - |$)")
 #: The longest window title kept.
 _MAX_TITLE_CHARS = 200
 
@@ -104,19 +107,52 @@ def raise_window(
     return RaisedWindow(pid=pid, title=_clean(title))
 
 
-def window_title(pid: int, *, platform: str | None = None, run: Runner | None = None) -> str | None:
-    """The title of the process's first window, or None when it cannot be read (best effort)."""
+def shows_any_page(shown: str, page_titles: list[str]) -> bool:
+    """Whether the window title `shown` is one of the page titles plus the browser's decoration.
+
+    A browser shows `<page title> - <profile> - <browser>`, or `<page title> and N more pages -
+    ...` when the window has several tabs. After the page title only that decoration may follow
+    (`Old Expense Report - Edge`, `Expense Report android - Edge` and `Expense Report and tax
+    history - Edge` do not show a page titled `Expense Report`). Both sides are compared whole
+    (whitespace normalized, never cut to the display length), so two long titles that differ
+    only late do not pass for each other.
+    """
+    window = _normalize(shown)
+    for title in (_normalize(t) for t in page_titles):
+        if title and window.startswith(title) and _is_decoration(window[len(title) :]):
+            return True
+    return False
+
+
+def window_title(
+    pid: int, *, full: bool = False, platform: str | None = None, run: Runner | None = None
+) -> str | None:
+    """The title of the process's first window, or None when it cannot be read (best effort).
+
+    `full` keeps the whole title (to compare it), where the default cuts it to a display length.
+    """
     try:
         _require_supported(platform)
-        return _clean(_osascript(_TITLE_SCRIPT, pid, run))
+        text = _osascript(_TITLE_SCRIPT, pid, run)
+        return _normalize(text) if full else _clean(text)
     except Exception:  # noqa: BLE001 - best effort: a title is never worth a traceback
         return None
 
 
+def _is_decoration(tail: str) -> bool:
+    """Whether `tail`, what follows a page title in a window title, is the browser's own."""
+    return not tail or tail.startswith(" - ") or _MORE_PAGES.match(tail) is not None
+
+
 def _clean(text: str) -> str:
     """One short printable line: window titles are page text, so no control characters."""
+    return _normalize(text)[:_MAX_TITLE_CHARS]
+
+
+def _normalize(text: str) -> str:
+    """One printable line with whitespace collapsed, at any length."""
     kept = "".join(char if char.isprintable() else " " for char in text)
-    return " ".join(kept.split())[:_MAX_TITLE_CHARS]
+    return " ".join(kept.split())
 
 
 def _osascript(script: str, pid: int, run: Runner | None) -> str:
