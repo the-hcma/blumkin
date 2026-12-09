@@ -3917,6 +3917,8 @@ Examples:
   blumkin tasks show --name weekly-report --json
   blumkin tasks create --name weekly-report --prompt 'Summarise in five bullets.'
   blumkin tasks update --name weekly-report --title 'Weekly status'
+  blumkin tasks update --name weekly-report --append-prompt 'Mention blockers.'
+  blumkin tasks update --name weekly-report --replace-old 'five' --replace-new 'three'
   blumkin tasks delete --name weekly-report --yes
 
 One markdown file per template under `~/.config/blumkin/tasks/` (or
@@ -3926,8 +3928,12 @@ read too and their entries combined. Each file: an optional `# Title` line,
 written as a `>` blockquote. `tasks create` / `update` / `delete` mutate files
 (create writes into the profile `tasks/` dir when that directory already
 exists, otherwise the config-dir one). `update` refuses a file with content beyond
-those fields (it would drop it) and `delete` needs the exact name; both write files
-atomically and privately. blumkin never matches a trigger for you and never runs a
+those fields (it would drop it). A small change to a long prompt does not need the whole
+prompt again: `--append-prompt TEXT` adds text after it, and `--replace-old OLD --replace-new NEW`
+changes one passage (it fails, changing nothing, unless OLD matches exactly once). `update`
+reports the path `tasks list` shows, the real one when that is a symlink, and says when the file
+sits inside a git repository so you know to commit it. `delete` needs the exact name; both
+write files atomically and privately. blumkin never matches a trigger for you and never runs a
 model. See docs/operator-config.md.
 """
 

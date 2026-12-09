@@ -132,7 +132,13 @@ def format_tasks_show_human(payload: dict[str, Any]) -> list[str]:
 
 
 def format_tasks_update_human(payload: dict[str, Any]) -> list[str]:
-    return [sanitize_terminal(f"updated {payload.get('path', '')}")]
+    lines = [sanitize_terminal(f"updated {payload.get('path', '')}")]
+    real = payload.get("real_path")
+    if real:
+        lines.append(sanitize_terminal(f"  (the same file as {real})"))
+    if payload.get("in_git_repository"):
+        lines.append("  it sits inside a git repository: commit the change there")
+    return lines
 
 
 def load_tasks(config: BlumkinConfig) -> list[Task]:
@@ -284,16 +290,43 @@ async def tasks_update(
     *,
     config: BlumkinConfig,
     name: str,
+    append_prompt: str | None = None,
     input: str | None = None,
     output: str | None = None,
     prompt: str | None = None,
+    replace_new: str | None = None,
+    replace_old: str | None = None,
     title: str | None = None,
     trigger: str | None = None,
 ) -> dict[str, Any]:
-    """Rewrite one template, preserving fields the caller did not pass."""
-    if all(value is None for value in (input, output, prompt, title, trigger)):
+    """Rewrite one template, preserving fields the caller did not pass.
+
+    `prompt` replaces the whole Prompt block. `append_prompt` adds text after it, and
+    `replace_old` / `replace_new` change one passage of it (`replace_old` must match exactly
+    once): a small edit to a long prompt without sending the rest of it again.
+    """
+    if (replace_old is None) != (replace_new is None):
+        raise TaskValidationError("pass --replace-old and --replace-new together")
+    editing_prompt = [
+        flag
+        for flag, value in (
+            ("--prompt", prompt),
+            ("--append-prompt", append_prompt),
+            ("--replace-old/--replace-new", replace_old),
+        )
+        if value is not None
+    ]
+    if len(editing_prompt) > 1:
         raise TaskValidationError(
-            "pass at least one of --title, --trigger, --input, --output, --prompt to update"
+            f"pass only one of {', '.join(editing_prompt)}: each one edits the prompt"
+        )
+    if all(
+        value is None
+        for value in (input, output, prompt, append_prompt, replace_old, title, trigger)
+    ):
+        raise TaskValidationError(
+            "pass at least one of --title, --trigger, --input, --output, --prompt, "
+            "--append-prompt, --replace-old/--replace-new to update"
         )
     task = _select(load_tasks(config), name)
     _require_single_source(task)
@@ -304,12 +337,30 @@ async def tasks_update(
     )
     input_value = task.input if input is None else _validate_oneline(input, field="--input")
     output_value = task.output if output is None else _validate_oneline(output, field="--output")
-    if prompt is None:
-        prompt_value = task.prompt
-    else:
+    if prompt is not None:
         prompt_value = prompt if isinstance(prompt, str) else ""
         if not prompt_value.strip():
             raise TaskValidationError("--prompt must be non-empty when provided")
+    elif append_prompt is not None:
+        if not append_prompt.strip():
+            raise TaskValidationError("--append-prompt must be non-empty when provided")
+        prompt_value = (
+            f"{task.prompt.rstrip()}\n{append_prompt}" if task.prompt.strip() else (append_prompt)
+        )
+    elif replace_old is not None and replace_new is not None:
+        if not replace_old:
+            raise TaskValidationError("--replace-old must be non-empty")
+        found = _count_overlapping(task.prompt, replace_old)
+        if found != 1:
+            raise TaskValidationError(
+                f"Expected --replace-old to match the prompt of {task.name!r} exactly once, "
+                f"got {found} match(es); nothing was changed"
+            )
+        prompt_value = task.prompt.replace(replace_old, replace_new, 1)
+        if not prompt_value.strip():
+            raise TaskValidationError("the replacement would leave the prompt empty")
+    else:
+        prompt_value = task.prompt
     # Rewriting renders only the modeled fields. Refuse when that would drop
     # anything else in the file (notes, extra headings, a second blockquote).
     try:
@@ -363,9 +414,17 @@ async def tasks_update(
         ),
     )
     updated = _select(load_tasks(config), task.name)
+    listed = Path(task.sources[-1])
+    # Compared as an absolute path whose symlinks are not followed, so a relative config
+    # directory with no symlink in it does not look like one.
+    listed_absolute = Path(os.path.abspath(listed))
     return {
+        "in_git_repository": _inside_git_repository(path),
         "ok": True,
-        "path": str(path),
+        # The path `tasks list` shows for this template, not the symlink target it resolves
+        # to; `real_path` is only given when the two differ.
+        "path": str(listed),
+        "real_path": str(path) if path != listed_absolute else None,
         "task": {
             "conflict": updated.conflict,
             "input": updated.input,
@@ -377,6 +436,20 @@ async def tasks_update(
             "trigger": updated.trigger,
         },
     }
+
+
+def _count_overlapping(text: str, passage: str) -> int:
+    """How many times `passage` starts in `text`, overlapping starts included.
+
+    `str.count` skips overlapping matches (`"aba"` in `"ababa"` counts once), which would let an
+    ambiguous passage through as if it were unique.
+    """
+    count = 0
+    start = text.find(passage)
+    while start != -1:
+        count += 1
+        start = text.find(passage, start + 1)
+    return count
 
 
 def _create_path(directory: Path, name: str) -> Path:
@@ -398,6 +471,11 @@ def _create_tasks_dir(config: BlumkinConfig) -> Path:
     if profile_tasks.is_dir():
         return profile_tasks
     return config.config_dir / "tasks"
+
+
+def _inside_git_repository(path: Path) -> bool:
+    """Whether `path` sits inside a git working tree (a `.git` entry in a parent directory)."""
+    return any((parent / ".git").exists() for parent in path.parents)
 
 
 def _merge(merged: dict[str, Task], parsed: Task) -> None:

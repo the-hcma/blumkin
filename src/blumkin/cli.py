@@ -12006,6 +12006,24 @@ def tasks_show_cmd(ctx: click.Context, name: str, as_json_flag: bool) -> None:
 @click.option("--input", "input", default=None, help="Replace the Input: field.")
 @click.option("--output", "output", default=None, help="Replace the Output: field.")
 @click.option("--prompt", "prompt", default=None, help="Replace the Prompt: block body.")
+@click.option(
+    "--append-prompt",
+    "append_prompt",
+    default=None,
+    help="Add this text after the end of the Prompt: block (instead of resending it all).",
+)
+@click.option(
+    "--replace-old",
+    "replace_old",
+    default=None,
+    help="With --replace-new: the passage of the prompt to change; it must match exactly once.",
+)
+@click.option(
+    "--replace-new",
+    "replace_new",
+    default=None,
+    help="With --replace-old: the text that takes its place (empty to delete the passage).",
+)
 @click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
 @click.pass_context
 def tasks_update_cmd(
@@ -12016,14 +12034,24 @@ def tasks_update_cmd(
     input: str | None,
     output: str | None,
     prompt: str | None,
+    append_prompt: str | None,
+    replace_old: str | None,
+    replace_new: str | None,
     as_json_flag: bool,
 ) -> None:
     """Update fields on an existing template; unspecified fields are preserved.
 
     Unknown name exits 5; conflict or ambiguous prefix exits 2. Pass at least
-    one of `--title` / `--trigger` / `--input` / `--output` / `--prompt`.
+    one of `--title` / `--trigger` / `--input` / `--output` / `--prompt` /
+    `--append-prompt` / `--replace-old` with `--replace-new`.
     """
     arguments: dict[str, object] = {"name": name}
+    if append_prompt is not None:
+        arguments["append_prompt"] = append_prompt
+    if replace_old is not None:
+        arguments["replace_old"] = replace_old
+    if replace_new is not None:
+        arguments["replace_new"] = replace_new
     if title is not None:
         arguments["title"] = title
     if trigger is not None:

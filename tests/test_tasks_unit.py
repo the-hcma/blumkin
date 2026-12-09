@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+import blumkin.tasks as tasks_module
 from blumkin.cli import main
 from blumkin.config import load_config
 from blumkin.exit_codes import EXIT_NOT_FOUND, EXIT_USAGE
@@ -57,6 +58,17 @@ def _cfg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, profile: str = "wor
     monkeypatch.setenv("BLUMKIN_PROFILE", profile)
     (tmp_path / "tasks").mkdir()
     return load_config(profile=profile)
+
+
+def _report(cfg, **kwargs):
+    asyncio.run(
+        tasks_create(
+            config=cfg,
+            name="weekly-report",
+            prompt="Summarise the input.\nKeep each bullet short.\nUse plain words.",
+            **kwargs,
+        )
+    )
 
 
 def test_parse_fields_title_and_prompt_blockquote(tmp_path, monkeypatch) -> None:
@@ -822,3 +834,223 @@ def test_updating_a_fields_only_file_without_a_prompt_cannot_drop_other_content(
         asyncio.run(tasks_update(config=cfg, name="notes", prompt="Do it"))
 
     assert (tmp_path / "tasks" / "notes.md").read_bytes() == before
+
+
+def test_a_second_blockquote_set_apart_by_other_text_is_refused_and_nothing_changes(
+    tmp_path, monkeypatch
+) -> None:
+    cfg = _cfg(tmp_path, monkeypatch)
+    body = "# Wk\n**Trigger:** wk\n\n**Prompt:**\n\n> body\n\nA note in between.\n\n> second\n"
+    path = tmp_path / "tasks" / "wk.md"
+    path.write_text(body, encoding="utf-8")
+
+    with pytest.raises(TaskValidationError, match="Expected"):
+        asyncio.run(tasks_update(config=cfg, name="wk", trigger="new"))
+
+    assert path.read_text(encoding="utf-8") == body
+
+
+def test_an_empty_append_is_refused(tmp_path, monkeypatch) -> None:
+    cfg = _cfg(tmp_path, monkeypatch)
+    _report(cfg)
+    with pytest.raises(TaskValidationError, match="non-empty"):
+        asyncio.run(tasks_update(config=cfg, name="weekly-report", append_prompt="  "))
+
+
+def test_append_prompt_adds_a_line_without_resending_the_rest(tmp_path, monkeypatch) -> None:
+    cfg = _cfg(tmp_path, monkeypatch)
+    _report(cfg)
+
+    payload = asyncio.run(
+        tasks_update(config=cfg, name="weekly-report", append_prompt="Mention blockers.")
+    )
+
+    assert payload["task"]["prompt"] == (
+        "Summarise the input.\nKeep each bullet short.\nUse plain words.\nMention blockers."
+    )
+
+
+def test_cli_tasks_update_append_and_replace(tmp_path, monkeypatch) -> None:
+    cfg = _cfg(tmp_path, monkeypatch)
+    _report(cfg)
+    runner = CliRunner()
+
+    appended = runner.invoke(
+        main, ["--json", "tasks", "update", "--name", "weekly-report", "--append-prompt", "Extra."]
+    )
+    replaced = runner.invoke(
+        main,
+        [
+            "--json", "tasks", "update", "--name", "weekly-report",
+            "--replace-old", "plain words", "--replace-new", "short words",
+        ],
+    )  # fmt: skip
+
+    assert appended.exit_code == 0, appended.output
+    assert replaced.exit_code == 0, replaced.output
+    assert json.loads(replaced.output)["task"]["prompt"].endswith("Use short words.\nExtra.")
+
+
+def test_only_one_way_of_editing_the_prompt_at_a_time(tmp_path, monkeypatch) -> None:
+    cfg = _cfg(tmp_path, monkeypatch)
+    _report(cfg)
+    with pytest.raises(TaskValidationError, match="only one of"):
+        asyncio.run(
+            tasks_update(config=cfg, name="weekly-report", prompt="new", append_prompt="more")
+        )
+
+
+def test_replace_old_and_new_must_come_together(tmp_path, monkeypatch) -> None:
+    cfg = _cfg(tmp_path, monkeypatch)
+    _report(cfg)
+    with pytest.raises(TaskValidationError, match="together"):
+        asyncio.run(tasks_update(config=cfg, name="weekly-report", replace_old="Use"))
+    with pytest.raises(TaskValidationError, match="together"):
+        asyncio.run(tasks_update(config=cfg, name="weekly-report", replace_new="Use"))
+
+
+def test_replace_text_can_delete_a_passage(tmp_path, monkeypatch) -> None:
+    cfg = _cfg(tmp_path, monkeypatch)
+    _report(cfg)
+
+    payload = asyncio.run(
+        tasks_update(
+            config=cfg, name="weekly-report", replace_old="\nUse plain words.", replace_new=""
+        )
+    )
+
+    assert payload["task"]["prompt"] == "Summarise the input.\nKeep each bullet short."
+
+
+def test_replace_text_changes_one_passage_that_matches_exactly_once(tmp_path, monkeypatch) -> None:
+    cfg = _cfg(tmp_path, monkeypatch)
+    _report(cfg)
+
+    payload = asyncio.run(
+        tasks_update(
+            config=cfg,
+            name="weekly-report",
+            replace_old="Keep each bullet short.",
+            replace_new="Keep each bullet under 15 words.",
+        )
+    )
+
+    assert payload["task"]["prompt"] == (
+        "Summarise the input.\nKeep each bullet under 15 words.\nUse plain words."
+    )
+
+
+@pytest.mark.parametrize(("old", "found"), [("the", 2), ("nowhere", 0), ("aba", 2)])
+def test_replace_text_fails_unless_it_matches_exactly_once(
+    tmp_path, monkeypatch, old: str, found: int
+) -> None:
+    cfg = _cfg(tmp_path, monkeypatch)
+    asyncio.run(
+        tasks_create(
+            config=cfg,
+            name="weekly-report",
+            prompt="Use the data.\nCheck the totals.\nababa",  # `aba` starts twice, overlapping
+        )
+    )
+    before = (tmp_path / "tasks" / "weekly-report.md").read_text()
+
+    with pytest.raises(TaskValidationError, match=f"got {found} match"):
+        asyncio.run(
+            tasks_update(config=cfg, name="weekly-report", replace_old=old, replace_new="x")
+        )
+
+    assert (tmp_path / "tasks" / "weekly-report.md").read_text() == before  # nothing changed
+
+
+def test_replace_text_with_a_single_match_changes_the_file(tmp_path, monkeypatch) -> None:
+    cfg = _cfg(tmp_path, monkeypatch)
+    asyncio.run(
+        tasks_create(config=cfg, name="weekly-report", prompt="Use the data.\nCheck totals.")
+    )
+    path = tmp_path / "tasks" / "weekly-report.md"
+    before = path.read_text()
+
+    asyncio.run(
+        tasks_update(
+            config=cfg, name="weekly-report", replace_old="Check totals.", replace_new="Verify."
+        )
+    )
+
+    assert path.read_text() != before
+    assert "Verify." in path.read_text() and "Check totals." not in path.read_text()
+
+
+def test_replacing_the_whole_prompt_away_is_refused(tmp_path, monkeypatch) -> None:
+    cfg = _cfg(tmp_path, monkeypatch)
+    asyncio.run(tasks_create(config=cfg, name="weekly-report", prompt="only this"))
+    with pytest.raises(TaskValidationError, match="empty"):
+        asyncio.run(
+            tasks_update(config=cfg, name="weekly-report", replace_old="only this", replace_new="")
+        )
+
+
+def test_two_blockquotes_split_only_by_a_blank_line_are_read_and_rewritten_as_one(
+    tmp_path, monkeypatch
+) -> None:
+    cfg = _cfg(tmp_path, monkeypatch)
+    body = "# Wk\n**Trigger:** wk\n\n**Prompt:**\n\n> first\n\n> second\n"
+    path = tmp_path / "tasks" / "wk.md"
+    path.write_text(body, encoding="utf-8")
+
+    payload = asyncio.run(tasks_update(config=cfg, name="wk", trigger="new"))
+
+    assert payload["task"]["prompt"] == "first\n\nsecond"
+    rewritten = path.read_text(encoding="utf-8")
+    assert rewritten.count("\n> ") + rewritten.count("\n>\n") >= 2  # one run of > lines
+    assert "\n\n> second" not in rewritten  # no blank line splits it into two blockquotes
+
+
+def test_update_gives_no_real_path_for_a_relative_config_directory_without_a_symlink(
+    tmp_path, monkeypatch
+) -> None:
+    cfg = _cfg(tmp_path, monkeypatch)
+    _report(cfg)
+    monkeypatch.chdir(tmp_path.parent)
+    monkeypatch.setenv("BLUMKIN_CONFIG_DIR", tmp_path.name)
+    relative = load_config(profile="work")
+
+    payload = asyncio.run(tasks_update(config=relative, name="weekly-report", title="Weekly"))
+
+    assert not Path(payload["path"]).is_absolute()  # the relative spelling is kept
+    assert payload["real_path"] is None
+
+
+def test_update_reports_the_path_tasks_list_shows_and_the_real_one_for_a_symlinked_dir(
+    tmp_path, monkeypatch
+) -> None:
+    cfg = _cfg(tmp_path, monkeypatch)
+    real = tmp_path / "elsewhere" / "tasks"
+    real.mkdir(parents=True)
+    (tmp_path / "tasks").rmdir()
+    (tmp_path / "tasks").symlink_to(real)
+    _report(cfg)
+
+    payload = asyncio.run(tasks_update(config=cfg, name="weekly-report", title="Weekly"))
+
+    assert payload["path"] == str(tmp_path / "tasks" / "weekly-report.md")
+    assert payload["real_path"] == str(real.resolve() / "weekly-report.md")
+    lines = format_tasks_update_human(payload)
+    assert lines[0] == f"updated {payload['path']}"
+    assert any("the same file as" in line for line in lines)
+
+
+def test_update_says_when_the_file_sits_inside_a_git_repository(tmp_path, monkeypatch) -> None:
+    cfg = _cfg(tmp_path, monkeypatch)
+    _report(cfg)
+
+    # Whether the sandbox's own ancestors hold a repository is not under the test's control
+    # (a base temp directory inside a checkout does); the file's own directory tree is.
+    with monkeypatch.context() as scoped:
+        scoped.setattr(tasks_module, "_inside_git_repository", lambda path: False)
+        plain = asyncio.run(tasks_update(config=cfg, name="weekly-report", title="A"))
+    (tmp_path / ".git").mkdir()
+    tracked = asyncio.run(tasks_update(config=cfg, name="weekly-report", title="B"))
+
+    assert plain["in_git_repository"] is False and plain["real_path"] is None
+    assert tracked["in_git_repository"] is True
+    assert any("git repository" in line for line in format_tasks_update_human(tracked))
