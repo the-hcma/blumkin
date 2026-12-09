@@ -123,3 +123,20 @@ def test_google_show_as(event: dict[str, Any], expected: str) -> None:
 def test_google_non_leave_all_day_types_are_skipped(event_type: str) -> None:
     out = leave_view(_payload(_item(event_type=event_type)), judge_ownership=True)
     assert out["items"] == []
+
+
+def test_oof_ending_at_midnight_does_not_cover_the_next_day() -> None:
+    item = _item(
+        is_all_day=False, show_as="oof", start="2026-12-02T09:00:00", end="2026-12-03T00:00:00"
+    )
+    assert [d.isoformat() for d in days_covered(item)] == ["2026-12-02"]
+
+
+def test_dispatch_judges_ownership_unless_calendar_is_named() -> None:
+    theirs = _item(is_organizer=False)
+    own = _postprocess_items("calendar.view", _payload(theirs), {"only": "leave"})
+    assert own["items"] == []
+    named = _postprocess_items(
+        "calendar.view", _payload(theirs), {"only": "leave", "calendar": "Holidays"}
+    )
+    assert len(named["items"]) == 1
