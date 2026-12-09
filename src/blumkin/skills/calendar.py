@@ -25,6 +25,7 @@ from blumkin.auth import AuthRequiredError
 from blumkin.config import BlumkinConfig, load_config
 from blumkin.graph import create_graph_client, is_id_lookup_failure, request_config
 from blumkin.output import sanitize_terminal
+from blumkin.skills.calendar_leave import format_leave_lines
 from blumkin.skills.freebusy_suggest import collect_busy_intervals, raise_if_schedule_errors
 
 
@@ -144,6 +145,8 @@ async def calendar_get(
             "location",
             "onlineMeeting",
             "organizer",
+            "originalEndTimeZone",
+            "originalStartTimeZone",
             "recurrence",
             "responseStatus",
             "seriesMasterId",
@@ -301,12 +304,15 @@ async def calendar_view(
             "end",
             "location",
             "isAllDay",
+            "isCancelled",
             "organizer",
             "isOrganizer",
             "responseStatus",
             "seriesMasterId",
             "showAs",
             "onlineMeeting",
+            "originalStartTimeZone",
+            "originalEndTimeZone",
         ],
         top=_VIEW_PAGE_SIZE,
     )
@@ -516,6 +522,9 @@ def format_view_human(payload: dict[str, Any]) -> list[str]:
             "  warning: more events exist than were read; this list is incomplete, so narrow "
             "the range"
         )
+    if payload.get("only") == "leave":  # sanitized there: subjects can come from other owners
+        lines.extend(format_leave_lines(payload))
+        return lines
     if not payload["items"]:
         lines.append("  (none)")
         return lines
@@ -874,9 +883,11 @@ def _event_to_dict(ev: Any, display_tz: ZoneInfo) -> dict[str, Any]:
     if ev.online_meeting and getattr(ev.online_meeting, "join_url", None):
         online = ev.online_meeting.join_url
     return {
+        "all_day_dates": _graph_all_day_dates(ev),
         "end": end,
         "id": ev.id,
         "is_all_day": bool(ev.is_all_day),
+        "is_cancelled": bool(getattr(ev, "is_cancelled", False)),
         "is_organizer": None if ev.is_organizer is None else bool(ev.is_organizer),
         "location": location,
         "online_join_url": online,
@@ -927,6 +938,39 @@ def _freebusy_schedule_label(item: dict[str, Any]) -> str:
     return str(schedule)
 
 
+def _graph_all_day_dates(ev: Any) -> dict[str, str] | None:
+    """The calendar dates (end exclusive) of an all-day event.
+
+    `calendar_view` sends no `Prefer: outlook.timezone`, so Graph gives the bounds in UTC, and
+    which instant stands for an all-day date has been seen to vary: midnight UTC, or midnight in
+    the event's own zone. A bound is read in the event's original zone when that lands exactly on
+    local midnight (this settles zones 12 or more hours from UTC); otherwise it is rounded to the
+    nearest UTC midnight, which is right for a UTC-midnight bound and for any zone within 12 hours.
+    """
+    if not getattr(ev, "is_all_day", False):
+        return None
+    dates: dict[str, str] = {}
+    for key, zone_attr in (
+        ("start", "original_start_time_zone"),
+        ("end", "original_end_time_zone"),
+    ):
+        raw = str(getattr(getattr(ev, key, None), "date_time", "") or "")
+        try:
+            moment = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=ZoneInfo("UTC"))
+        day = (moment + timedelta(hours=12)).astimezone(ZoneInfo("UTC")).date()
+        zone = _resolve_tz(getattr(ev, zone_attr, None))
+        if zone is not None:
+            local = moment.astimezone(zone)
+            if local.time() == time(0):
+                day = local.date()
+        dates[key] = day.isoformat()
+    return dates
+
+
 def _graph_dt_to_iso(value: Any, display_tz: ZoneInfo) -> str | None:
     if value is None or not getattr(value, "date_time", None):
         return None
@@ -936,10 +980,10 @@ def _graph_dt_to_iso(value: Any, display_tz: ZoneInfo) -> str | None:
     else:
         dt = datetime.fromisoformat(raw)
         if dt.tzinfo is None:
-            # calendarView sends a Prefer: outlook.timezone header and omits timeZone,
-            # so UTC is right there. POST /me/events has no such header: it echoes a
-            # naive dateTime alongside the zone the event was created in, and reading
-            # that as UTC shifts the reported time by the local offset (issue #46).
+            # `calendar_view` sends no Prefer header, so a bound without a zone label is UTC
+            # there. POST /me/events echoes a naive dateTime alongside the zone the event
+            # was created in, and reading that as UTC shifts the reported time by the local
+            # offset (issue #46).
             source_tz = _resolve_tz(getattr(value, "time_zone", None))
             dt = dt.replace(tzinfo=source_tz or ZoneInfo("UTC"))
     return dt.astimezone(display_tz).isoformat()

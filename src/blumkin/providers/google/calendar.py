@@ -848,9 +848,16 @@ def _event_to_dict(ev: dict[str, Any], display_tz: ZoneInfo) -> dict[str, Any]:
     organizer = ev.get("organizer") or {}
     location = ev.get("location") or None
     return {
+        "all_day_dates": (
+            {"start": str(start_raw["date"]), "end": str(end_raw.get("date") or start_raw["date"])}
+            if is_all_day
+            else None
+        ),
         "end": end,
+        "event_type": ev.get("eventType"),
         "id": ev.get("id"),
         "is_all_day": is_all_day,
+        "is_cancelled": ev.get("status") == "cancelled",
         "is_organizer": bool(organizer.get("self")),
         "location": location,
         "online_join_url": _meet_link(ev),
@@ -859,6 +866,7 @@ def _event_to_dict(ev: dict[str, Any], display_tz: ZoneInfo) -> dict[str, Any]:
             "name": organizer.get("displayName"),
         },
         "response": _self_response(ev),
+        "show_as": _show_as(ev),
         "start": start,
         "subject": ev.get("summary"),
         "timezone": str(display_tz),
@@ -1009,6 +1017,13 @@ def _rfc3339(value: datetime) -> str:
     if value.tzinfo is None:
         raise ValueError("datetime must be timezone-aware")
     return value.astimezone(ZoneInfo("UTC")).isoformat().replace("+00:00", "Z")
+
+
+def _show_as(ev: dict[str, Any]) -> str:
+    """Microsoft's `show_as` for a Google event: `oof` (out of office), `free` or `busy`."""
+    if ev.get("eventType") == "outOfOffice":
+        return "oof"
+    return "free" if ev.get("transparency") == "transparent" else "busy"
 
 
 def _start_date(ev: Mapping[str, Any]) -> date | None:

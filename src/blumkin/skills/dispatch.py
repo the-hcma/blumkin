@@ -38,6 +38,7 @@ from blumkin.skills import (
     describe_skill,
 )
 from blumkin.skills.calendar import parse_local_datetime
+from blumkin.skills.calendar_leave import leave_view
 from blumkin.skills.calendar_writes import parse_duration, parse_recurrence
 from blumkin.skills.docs_read import docs_read
 from blumkin.skills.errors import (
@@ -799,6 +800,11 @@ def _postprocess_items(
     if skill_id not in _ITEMS_SKILLS or not isinstance(payload.get("items"), list):
         return payload
     payload = _truncate_body_previews(payload)
+    only = arguments.get("only")
+    if only is not None:
+        if skill_id != "calendar.view" or only != "leave":
+            raise ValueError(f"unknown --only value {only!r}; the only one is 'leave'")
+        payload = leave_view(payload, judge_ownership=not arguments.get("calendar"))
     fields = _as_list(arguments.get("fields"))
     if fields:
         payload = _filter_fields(payload, fields)

@@ -2007,6 +2007,9 @@ Common workflows:
   blumkin calendar today --json
   blumkin calendar view --from 2026-09-01 --to 2026-09-08 --json
 \b
+  # Only your own leave, out-of-office and all-day entries, by day
+  blumkin calendar view --from 2026-09-01 --to 2026-10-01 --only leave --json
+\b
   # Find and book a mutual slot
   blumkin calendar suggest --with sam@example.com --with dana@example.com \\
     --start "2026-09-01T09:00" --end "2026-09-03T18:00" --duration 45m --json

@@ -170,6 +170,7 @@ _ARG_PARAM: dict[tuple[str, str], str | None] = {
     ("calendar.update", "--tz"): "tz_name",
     ("calendar.freebusy", "--tz"): None,
     ("calendar.suggest", "--tz"): None,
+    ("calendar.view", "--only"): None,
     ("calendar.view", "--tz"): None,
     ("mail.inbox", "--tz"): None,
     ("mail.list", "--tz"): None,
@@ -748,6 +749,15 @@ SKILLS: list[SkillSpec] = [
                 "type": "string",
                 "multiple": True,
                 "note": "repeatable or comma-separated; restrict each item to only these fields",
+            },
+            {
+                "name": "--only",
+                "required": False,
+                "type": "string",
+                "note": (
+                    "`leave`: only your own all-day and out-of-office entries, with a per-day "
+                    "`days` list (the listing's `complete` flag is kept)"
+                ),
             },
         ],
     ),

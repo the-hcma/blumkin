@@ -8068,6 +8068,16 @@ def calendar_today_cmd(
     default=(),
     help="Restrict each item to only these fields; repeatable or comma-separated.",
 )
+@click.option(
+    "--only",
+    "only",
+    type=click.Choice(["leave"]),
+    default=None,
+    help=(
+        "`leave`: only your own all-day and out-of-office entries, listed per day "
+        "(other people's are skipped; with --calendar every entry on that calendar counts)."
+    ),
+)
 @click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
 @click.option("--tz", "tz_flag", default=None, help="IANA timezone (default from config).")
 @click.pass_context
@@ -8077,6 +8087,7 @@ def calendar_view_cmd(
     to_day: Any,
     calendar: str | None,
     fields: tuple[str, ...],
+    only: str | None,
     as_json_flag: bool,
     tz_flag: str | None,
 ) -> None:
@@ -8093,6 +8104,7 @@ def calendar_view_cmd(
             "to": to_day,
             "calendar": calendar,
             "fields": list(fields),
+            **({"only": only} if only is not None else {}),
             "tz": _tz_name(ctx, tz_flag),
         },
         human=format_view_human,
