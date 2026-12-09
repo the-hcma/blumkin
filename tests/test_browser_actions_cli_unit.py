@@ -7030,3 +7030,20 @@ def test_the_timeout_message_reports_the_time_actually_waited(raw: _Raw, _config
 
     # Hops at 1 and 2 seconds, then 3 more seconds of settle: it waited 5, not 0.
     assert "within 5 seconds" in str(excinfo.value)
+
+
+def test_a_title_read_while_the_page_moves_is_not_shown(raw: _Raw, _config_dir: Path) -> None:
+    _authorize_sign_in(_config_dir)
+    raw.url = _IDP
+    raw.pick_result = AccountPick("unsupported", 0)
+
+    def title_after_navigating() -> str:
+        raw.url = "https://docs.example.org/private"
+        return "Quarterly layoffs plan"
+
+    raw.title = title_after_navigating  # type: ignore[method-assign]
+
+    result = _run("browser", "sign-in", "expense-report", "--wait", "0")
+
+    assert "layoffs" not in result.output
+    assert "login.microsoftonline.com" in result.output
