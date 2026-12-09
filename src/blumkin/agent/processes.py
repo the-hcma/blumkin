@@ -122,8 +122,9 @@ def installed_build_time() -> datetime | None:
     `RECORD`) is used: unlike the package sources, which a wheel install can leave
     with the wheel's build-time mtimes, those are stamped at install time. For an
     editable install (`uv tool install -e .`) a `git pull` changes the code without
-    rewriting them, so the checkout's `.git/logs/HEAD` (touched by every pull and
-    checkout) counts too. No installed distribution gives None.
+    rewriting them, so the newest real HEAD move in the checkout's reflog (an entry whose
+    old and new commit differ, so a no-op `git checkout` does not count) counts too.
+    No installed distribution gives None.
     """
     try:
         dist = metadata.distribution("blumkin")
@@ -139,10 +140,7 @@ def installed_build_time() -> datetime | None:
             continue
     checkout_log = _editable_checkout_head_log(dist)
     if checkout_log is not None:
-        try:
-            stamps.append(checkout_log.stat().st_mtime)
-        except OSError:
-            pass
+        stamps.extend(_head_transition_times(checkout_log))
     if not stamps:
         return None
     # `ps lstart` has whole-second resolution, so a process started in the same second
@@ -298,6 +296,25 @@ def _editable_checkout_head_log(dist: metadata.Distribution) -> Path | None:
     return git_dir / "logs" / "HEAD"
 
 
+def _head_transition_times(log: Path) -> list[float]:
+    """Epoch times of the reflog entries in `log` that moved HEAD to a new commit."""
+    try:
+        lines = log.read_text(errors="replace").splitlines()
+    except OSError:
+        return []
+    times: list[float] = []
+    for line in lines:
+        head, _, _message = line.partition("\t")
+        fields = head.split()
+        if len(fields) < 5 or fields[0] == fields[1]:
+            continue
+        try:
+            times.append(float(fields[-2]))
+        except ValueError:
+            continue
+    return times
+
+
 def _runs_from_this_install(command: str) -> bool:
     """Whether `command` launches a path inside this interpreter's environment."""
     try:
@@ -312,6 +329,11 @@ def _runs_from_this_install(command: str) -> bool:
         path = Path(token)
         if path.is_relative_to(prefix):
             return True
+        if path.name.startswith("python"):
+            # Another environment's interpreter symlink can resolve into this prefix
+            # (a base install), yet load that environment's own blumkin: trust only
+            # the path as written. Console-script launchers are resolved below.
+            continue
         try:
             if path.resolve().is_relative_to(resolved_prefix):
                 return True

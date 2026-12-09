@@ -532,7 +532,6 @@ def test_stale_mcp_serve_skips_a_process_with_no_start_time() -> None:
 
 def test_installed_build_time_counts_an_editable_checkout_pull(monkeypatch, tmp_path: Path) -> None:
     import json as json_module
-    import os
     from datetime import UTC, datetime
     from importlib import metadata
 
@@ -540,8 +539,14 @@ def test_installed_build_time_counts_an_editable_checkout_pull(monkeypatch, tmp_
 
     log = tmp_path / ".git" / "logs" / "HEAD"
     log.parent.mkdir(parents=True)
-    log.write_text("x")
-    os.utime(log, (1_700_000_500, 1_700_000_500))
+    sha_a, sha_b = "a" * 40, "b" * 40
+    log.write_text(
+        f"{'0' * 40} {sha_a} Me <me@example.com> 1700000100 -0500\tclone\n"
+        f"{sha_a} {sha_b} Me <me@example.com> 1700000500 -0500\tpull: Fast-forward\n"
+        f"{sha_b} {sha_b} Me <me@example.com> 1700009999 -0500\tcheckout: moving\n"
+        "garbage line\n"
+        f"{sha_a} {sha_b} Me <me@example.com> notatime -0500\tbad\n"
+    )
 
     class _Dist:
         files = None
@@ -573,7 +578,6 @@ def test_installed_build_time_follows_a_linked_worktree_git_pointer(
     monkeypatch, tmp_path: Path
 ) -> None:
     import json as json_module
-    import os
     from datetime import UTC, datetime
     from importlib import metadata
 
@@ -583,8 +587,9 @@ def test_installed_build_time_follows_a_linked_worktree_git_pointer(
     checkout.mkdir()
     git_dir = tmp_path / "main" / ".git" / "worktrees" / "wt"
     (git_dir / "logs").mkdir(parents=True)
-    (git_dir / "logs" / "HEAD").write_text("x")
-    os.utime(git_dir / "logs" / "HEAD", (1_700_000_900, 1_700_000_900))
+    (git_dir / "logs" / "HEAD").write_text(
+        f"{'a' * 40} {'b' * 40} Me <me@example.com> 1700000900 -0500\tpull\n"
+    )
     (checkout / ".git").write_text(f"gitdir: {git_dir}\n")
 
     class _Dist:
@@ -614,3 +619,51 @@ def test_stale_mcp_serve_leaves_other_installations_unclassified() -> None:
         )
     ]
     assert agent_processes.stale_mcp_serve_processes(others, installed_at=installed) == []
+
+
+def test_stale_mcp_serve_ignores_another_environments_interpreter(monkeypatch, tmp_path) -> None:
+    from datetime import UTC, datetime
+
+    from blumkin.agent import processes as agent_processes
+
+    base = tmp_path / "base"
+    (base / "bin").mkdir(parents=True)
+    (base / "bin" / "python3").write_text("")
+    other = tmp_path / "other-venv" / "bin"
+    other.mkdir(parents=True)
+    (other / "python3").symlink_to(base / "bin" / "python3")
+    monkeypatch.setattr(sys, "prefix", str(base))
+    proc = agent_processes.McpServeProcess(
+        pid=1,
+        command=f"{other / 'python3'} -m blumkin mcp serve",
+        started_at=datetime(2026, 12, 4, tzinfo=UTC),
+    )
+    assert (
+        agent_processes.stale_mcp_serve_processes(
+            [proc], installed_at=datetime(2026, 12, 8, tzinfo=UTC)
+        )
+        == []
+    )
+
+
+def test_stale_mcp_serve_follows_a_symlinked_console_script(monkeypatch, tmp_path) -> None:
+    from datetime import UTC, datetime
+
+    from blumkin.agent import processes as agent_processes
+
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "bin" / "blumkin").write_text("")
+    launcher = tmp_path / "local" / "bin"
+    launcher.mkdir(parents=True)
+    (launcher / "blumkin").symlink_to(venv / "bin" / "blumkin")
+    monkeypatch.setattr(sys, "prefix", str(venv))
+    proc = agent_processes.McpServeProcess(
+        pid=1,
+        command=f"/usr/bin/python3 {launcher / 'blumkin'} mcp serve",
+        started_at=datetime(2026, 12, 4, tzinfo=UTC),
+    )
+    stale = agent_processes.stale_mcp_serve_processes(
+        [proc], installed_at=datetime(2026, 12, 8, tzinfo=UTC)
+    )
+    assert [p.pid for p in stale] == [1]
