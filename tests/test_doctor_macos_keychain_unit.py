@@ -687,3 +687,32 @@ def test_stale_mcp_serve_ignores_a_nested_environment(monkeypatch, tmp_path) -> 
     )
     installed = datetime(2026, 12, 8, tzinfo=UTC)
     assert agent_processes.stale_mcp_serve_processes([proc], installed_at=installed) == []
+
+
+def test_stale_mcp_serve_ignores_a_conda_environment_and_its_symlinked_launcher(
+    monkeypatch, tmp_path
+) -> None:
+    from datetime import UTC, datetime
+
+    from blumkin.agent import processes as agent_processes
+
+    base = tmp_path / "base"
+    conda_env = base / "envs" / "other"
+    (conda_env / "bin").mkdir(parents=True)
+    (conda_env / "conda-meta").mkdir()
+    (conda_env / "bin" / "blumkin").write_text("")
+    launcher = tmp_path / "local" / "bin"
+    launcher.mkdir(parents=True)
+    (launcher / "blumkin").symlink_to(conda_env / "bin" / "blumkin")
+    monkeypatch.setattr(sys, "prefix", str(base))
+    started = datetime(2026, 12, 4, tzinfo=UTC)
+    installed = datetime(2026, 12, 8, tzinfo=UTC)
+    commands = (
+        f"{shlex.quote(str(conda_env / 'bin' / 'python'))} -m blumkin mcp serve",
+        f"/usr/bin/python3 {shlex.quote(str(launcher / 'blumkin'))} mcp serve",
+    )
+    procs = [
+        agent_processes.McpServeProcess(pid=n, command=command, started_at=started)
+        for n, command in enumerate(commands, start=1)
+    ]
+    assert agent_processes.stale_mcp_serve_processes(procs, installed_at=installed) == []

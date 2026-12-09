@@ -316,9 +316,9 @@ def _head_transition_times(log: Path) -> list[float]:
 
 
 def _environment_root(path: Path) -> Path | None:
-    """The nearest enclosing virtual environment (a directory with `pyvenv.cfg`)."""
+    """The nearest enclosing environment: a venv (`pyvenv.cfg`) or a conda one (`conda-meta`)."""
     for parent in path.parents:
-        if (parent / "pyvenv.cfg").is_file():
+        if (parent / "pyvenv.cfg").is_file() or (parent / "conda-meta").is_dir():
             return parent
     return None
 
