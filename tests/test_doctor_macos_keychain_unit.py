@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -14,7 +15,7 @@ from blumkin.cli import main
 from blumkin.config import BlumkinConfig, MailSignatureConfig, PreferencesConfig, ProviderKind
 from blumkin.secret_store import macos_keychain_missing
 
-_OWN_COMMAND = f"{sys.prefix}/bin/blumkin mcp serve"
+_OWN_COMMAND = f"{shlex.quote(sys.prefix + '/bin/blumkin')} mcp serve"
 _CONFIG = '[profiles.default]\nclient_id = "abc"\ntenant_id = "example.com"\ndefault_tz = "UTC"\n'
 
 
@@ -635,7 +636,7 @@ def test_stale_mcp_serve_ignores_another_environments_interpreter(monkeypatch, t
     monkeypatch.setattr(sys, "prefix", str(base))
     proc = agent_processes.McpServeProcess(
         pid=1,
-        command=f"{other / 'python3'} -m blumkin mcp serve",
+        command=f"{shlex.quote(str(other / 'python3'))} -m blumkin mcp serve",
         started_at=datetime(2026, 12, 4, tzinfo=UTC),
     )
     assert (
@@ -660,10 +661,29 @@ def test_stale_mcp_serve_follows_a_symlinked_console_script(monkeypatch, tmp_pat
     monkeypatch.setattr(sys, "prefix", str(venv))
     proc = agent_processes.McpServeProcess(
         pid=1,
-        command=f"/usr/bin/python3 {launcher / 'blumkin'} mcp serve",
+        command=f"/usr/bin/python3 {shlex.quote(str(launcher / 'blumkin'))} mcp serve",
         started_at=datetime(2026, 12, 4, tzinfo=UTC),
     )
     stale = agent_processes.stale_mcp_serve_processes(
         [proc], installed_at=datetime(2026, 12, 8, tzinfo=UTC)
     )
     assert [p.pid for p in stale] == [1]
+
+
+def test_stale_mcp_serve_ignores_a_nested_environment(monkeypatch, tmp_path) -> None:
+    from datetime import UTC, datetime
+
+    from blumkin.agent import processes as agent_processes
+
+    base = tmp_path / "base"
+    nested = base / "envs" / "other"
+    (nested / "bin").mkdir(parents=True)
+    (nested / "pyvenv.cfg").write_text("home = /usr\n")
+    monkeypatch.setattr(sys, "prefix", str(base))
+    proc = agent_processes.McpServeProcess(
+        pid=1,
+        command=f"{shlex.quote(str(nested / 'bin' / 'python'))} -m blumkin mcp serve",
+        started_at=datetime(2026, 12, 4, tzinfo=UTC),
+    )
+    installed = datetime(2026, 12, 8, tzinfo=UTC)
+    assert agent_processes.stale_mcp_serve_processes([proc], installed_at=installed) == []

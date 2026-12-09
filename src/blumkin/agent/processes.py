@@ -315,6 +315,26 @@ def _head_transition_times(log: Path) -> list[float]:
     return times
 
 
+def _environment_root(path: Path) -> Path | None:
+    """The nearest enclosing virtual environment (a directory with `pyvenv.cfg`)."""
+    for parent in path.parents:
+        if (parent / "pyvenv.cfg").is_file():
+            return parent
+    return None
+
+
+def _inside_this_environment(path: Path, prefix: Path) -> bool:
+    """Whether `path` belongs to the environment rooted at `prefix`.
+
+    A path inside a nested virtual environment belongs to that one, not to a base
+    prefix that happens to contain it.
+    """
+    if not path.is_relative_to(prefix):
+        return False
+    root = _environment_root(path)
+    return root is None or root == prefix
+
+
 def _runs_from_this_install(command: str) -> bool:
     """Whether `command` launches a path inside this interpreter's environment."""
     try:
@@ -327,7 +347,7 @@ def _runs_from_this_install(command: str) -> bool:
         if not os.path.isabs(token):
             continue
         path = Path(token)
-        if path.is_relative_to(prefix):
+        if _inside_this_environment(path, prefix):
             return True
         if path.name.startswith("python"):
             # Another environment's interpreter symlink can resolve into this prefix
@@ -335,7 +355,7 @@ def _runs_from_this_install(command: str) -> bool:
             # the path as written. Console-script launchers are resolved below.
             continue
         try:
-            if path.resolve().is_relative_to(resolved_prefix):
+            if _inside_this_environment(path.resolve(), resolved_prefix):
                 return True
         except OSError:
             continue
