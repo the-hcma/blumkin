@@ -6932,9 +6932,11 @@ def test_a_sign_in_refusal_without_a_title_still_names_the_host(
     assert "page on login.microsoftonline.com" in result.output
 
 
-@pytest.mark.parametrize("address", ["", "about:blank"])
+@pytest.mark.parametrize(
+    ("address", "wording"), [("", "no open page"), ("about:blank", "a blank page")]
+)
 def test_a_browser_with_no_page_says_so_instead_of_no_host(
-    raw: _Raw, _config_dir: Path, address: str
+    raw: _Raw, _config_dir: Path, address: str, wording: str
 ) -> None:
     _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
     raw.url = address
@@ -6942,9 +6944,10 @@ def test_a_browser_with_no_page_says_so_instead_of_no_host(
     result = _run("browser", "read", "expense-report")
 
     assert result.exit_code != EXIT_SUCCESS
-    assert "no open page" in result.output
+    assert wording in result.output
     assert "blumkin browser goto expense-report" in result.output
     assert "no host" not in result.output
+    assert ("the browser has none" in result.output) == (address == "")
 
 
 def test_a_sign_in_refusal_redacts_an_address_or_token_in_the_page_title(

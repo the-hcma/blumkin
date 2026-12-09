@@ -2636,9 +2636,10 @@ def _require_allowed_url(url: str, task: str, hosts: Sequence[str], when: str) -
     if not hosts:
         return
     if url in ("", "about:blank"):
+        what = "no open page (the browser has none)" if not url else "a blank page"
         raise HostBlockedError(
             f"Expected the page to be on an allowed_hosts host of task {task!r} after {when}, "
-            f"got no open page (the browser has none); run `blumkin browser goto {task}` first"
+            f"got {what}; run `blumkin browser goto {task}` first"
         )
     parts = urlsplit(url)
     host = parts.hostname or "" if parts.scheme in ("http", "https") else ""
