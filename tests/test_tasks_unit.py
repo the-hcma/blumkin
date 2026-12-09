@@ -836,6 +836,20 @@ def test_updating_a_fields_only_file_without_a_prompt_cannot_drop_other_content(
     assert (tmp_path / "tasks" / "notes.md").read_bytes() == before
 
 
+def test_a_second_blockquote_set_apart_by_other_text_is_refused_and_nothing_changes(
+    tmp_path, monkeypatch
+) -> None:
+    cfg = _cfg(tmp_path, monkeypatch)
+    body = "# Wk\n**Trigger:** wk\n\n**Prompt:**\n\n> body\n\nA note in between.\n\n> second\n"
+    path = tmp_path / "tasks" / "wk.md"
+    path.write_text(body, encoding="utf-8")
+
+    with pytest.raises(TaskValidationError, match="Expected"):
+        asyncio.run(tasks_update(config=cfg, name="wk", trigger="new"))
+
+    assert path.read_text(encoding="utf-8") == body
+
+
 def test_an_empty_append_is_refused(tmp_path, monkeypatch) -> None:
     cfg = _cfg(tmp_path, monkeypatch)
     _report(cfg)
@@ -973,6 +987,22 @@ def test_replacing_the_whole_prompt_away_is_refused(tmp_path, monkeypatch) -> No
         asyncio.run(
             tasks_update(config=cfg, name="weekly-report", replace_old="only this", replace_new="")
         )
+
+
+def test_two_blockquotes_split_only_by_a_blank_line_are_read_and_rewritten_as_one(
+    tmp_path, monkeypatch
+) -> None:
+    cfg = _cfg(tmp_path, monkeypatch)
+    body = "# Wk\n**Trigger:** wk\n\n**Prompt:**\n\n> first\n\n> second\n"
+    path = tmp_path / "tasks" / "wk.md"
+    path.write_text(body, encoding="utf-8")
+
+    payload = asyncio.run(tasks_update(config=cfg, name="wk", trigger="new"))
+
+    assert payload["task"]["prompt"] == "first\n\nsecond"
+    rewritten = path.read_text(encoding="utf-8")
+    assert rewritten.count("\n> ") + rewritten.count("\n>\n") >= 2  # one run of > lines
+    assert "\n\n> second" not in rewritten  # no blank line splits it into two blockquotes
 
 
 def test_update_gives_no_real_path_for_a_relative_config_directory_without_a_symlink(
