@@ -2582,6 +2582,8 @@ class _Clock:
     def __init__(self) -> None:
         self.t = 0.0
         self.sleeps = 0
+        #: Called after each sleep (a test advances the redirect chain here).
+        self.on_sleep: Callable[[], None] | None = None
 
     def now(self) -> float:
         return self.t
@@ -2589,6 +2591,8 @@ class _Clock:
     def sleep(self, seconds: float) -> None:
         self.t += seconds
         self.sleeps += 1
+        if self.on_sleep is not None:
+            self.on_sleep()
 
 
 def _goto(wait: float, clock: _Clock, url: str | None = _FORM) -> dict[str, Any]:
@@ -2633,7 +2637,7 @@ def test_goto_that_stays_on_the_identity_provider_times_out_with_what_to_do(
     assert clock.sleeps == 5
 
 
-def test_a_wait_of_zero_does_not_wait_and_reports_the_blocked_host(
+def test_a_wait_of_zero_polls_once_and_reports_a_page_that_is_not_moving(
     raw: _Raw, _config_dir: Path
 ) -> None:
     from blumkin.browser.actions import HostBlockedError
@@ -2642,10 +2646,45 @@ def test_a_wait_of_zero_does_not_wait_and_reports_the_blocked_host(
     raw.url_script = [_IDP]
     clock = _Clock()
 
+    with pytest.raises(HostBlockedError) as excinfo:
+        _goto(0.0, clock)
+
+    assert clock.sleeps == 1  # one look, then it is over: nothing is advancing
+    assert "login.microsoftonline.com" in str(excinfo.value)
+
+
+def test_a_wait_of_zero_follows_a_redirect_chain_that_is_still_advancing(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.url_script = [_IDP, _IDP, _IDP, _IDP, _FORM]
+    clock = _Clock()
+    chain: list[str] = []
+    raw.chain = chain
+    clock.on_sleep = lambda: chain.append(f"https://x{len(chain)}.example.net/")
+
+    _goto(0.0, clock)  # reaches the form: the hand-off was progressing
+
+    assert clock.sleeps >= 3
+
+
+def test_the_settle_is_bounded_when_the_chain_keeps_advancing_on_a_sign_in_page(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    from blumkin.browser.actions import HostBlockedError
+
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.url_script = [_IDP]
+    clock = _Clock()
+    chain: list[str] = []
+    raw.chain = chain
+    clock.on_sleep = lambda: chain.append(f"https://x{len(chain)}.example.net/")
+
     with pytest.raises(HostBlockedError):
         _goto(0.0, clock)
 
-    assert clock.sleeps == 0
+    assert clock.sleeps <= 30  # it kept moving, so it was followed, but not forever
+    assert clock.sleeps > 1
 
 
 def test_a_host_that_is_not_an_identity_provider_is_never_waited_on(
@@ -6864,3 +6903,45 @@ def test_goto_does_not_call_a_task_page_that_quotes_the_wording_a_block(
     )  # fmt: skip
 
     assert result["ok"] is True
+
+
+def test_a_sign_in_refusal_says_what_the_page_is(raw: _Raw, _config_dir: Path) -> None:
+    _authorize_sign_in(_config_dir)
+    raw.url = _IDP
+    raw.title_text = "Sign in to your account\n  now " + "x" * 200
+    raw.pick_result = AccountPick("unsupported", 0)
+
+    result = _run("browser", "sign-in", "expense-report", "--wait", "0")
+
+    assert result.exit_code != EXIT_SUCCESS
+    assert "login.microsoftonline.com" in result.output
+    assert "Sign in to your account now" in result.output
+    assert "x" * 100 not in result.output  # the title is shortened
+
+
+def test_a_sign_in_refusal_without_a_title_still_names_the_host(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    _authorize_sign_in(_config_dir)
+    raw.url = _IDP
+    raw.title_text = ""
+    raw.pick_result = AccountPick("wrong_origin", 0)
+
+    result = _run("browser", "sign-in", "expense-report", "--wait", "0")
+
+    assert "page on login.microsoftonline.com" in result.output
+
+
+@pytest.mark.parametrize("address", ["", "about:blank"])
+def test_a_browser_with_no_page_says_so_instead_of_no_host(
+    raw: _Raw, _config_dir: Path, address: str
+) -> None:
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.url = address
+
+    result = _run("browser", "read", "expense-report")
+
+    assert result.exit_code != EXIT_SUCCESS
+    assert "no open page" in result.output
+    assert "blumkin browser goto expense-report" in result.output
+    assert "no host" not in result.output

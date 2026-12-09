@@ -965,7 +965,8 @@ A site that redirects to an identity provider (login.microsoftonline.com, login.
 login.live.com, accounts.google.com, or a host in the task's `sign_in_hosts`; name an Okta,
 Auth0, OneLogin or Ping tenant there, for example `acme.okta.com`, since anyone can register
 one) is waited through: the page address is polled for up to `--sign-in-wait` seconds (default
-120, 0 to not wait) while you sign in by hand, nothing is ever done on the sign-in page, and the
+120, 0 to not wait; a redirect chain that is still moving, such as an identity provider's
+hand-off, is followed for a few more seconds even then, up to 20) while you sign in by hand, nothing is ever done on the sign-in page, and the
 command finishes as soon as the page is on an allowed host (`waited_for_sign_in_s` says how
 long, `sign_in_host` where). If the page is still on the sign-in page when the time is up
 (`sign_in_timeout`), sign in and run the command again; the browser keeps running.
