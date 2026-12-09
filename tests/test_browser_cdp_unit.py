@@ -5328,3 +5328,16 @@ def test_access_blocked_asks_the_page_and_returns_only_a_yes_or_no() -> None:
     assert ("evaluate", {"hosts": ["login.example.net"]}) in pw.page.calls
     pw.page.access_blocked_result = False
     assert driver.access_blocked(["login.example.net"]) is False
+
+
+def test_access_blocked_treats_a_page_in_transition_as_not_blocked() -> None:
+    pw, driver = _driver()
+
+    def torn_down(script: str, arg: Any = None) -> Any:
+        raise PlaywrightError(
+            "Execution context was destroyed, most likely because of a navigation"
+        )
+
+    pw.page.evaluate = torn_down
+
+    assert driver.access_blocked(["login.example.net"]) is False

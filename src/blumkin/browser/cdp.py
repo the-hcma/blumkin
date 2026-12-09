@@ -1613,8 +1613,10 @@ class PlaywrightDriver:
         try:
             with self._bounded(self._timeout_s, "check the sign-in page for an access block"):
                 return bool(self._page.evaluate(_ACCESS_BLOCKED_JS, {"hosts": list(hosts)}))
-        except _playwright_error() as exc:
-            raise self._action_error("check the sign-in page for an access block", exc) from exc
+        except _playwright_error():
+            # The page is often between redirects when this runs ("Execution context was
+            # destroyed"): that is not a block, and a sign-in in progress must not abort.
+            return False
 
     def pick_account(
         self,
@@ -4238,13 +4240,8 @@ _SELECTED_TEXT_JS = (
     "(e) => e.selectedOptions && e.selectedOptions[0] ? e.selectedOptions[0].label : ''"
 )
 
-#: Finds the one account tile for an address on an identity provider's picker; run on the page.
-#: Returns [status, element, count] (see `AccountPick`). The page must be https on a listed
-#: host and not on a blocked one, and must show nothing to type into. A tile is the actionable
-#: element (a button or link, or the nearest one around a marked child) whose own names (text,
-#: labels, titles, referenced labels) hold the address as a whole token and no other address,
-#: carry no word such as remove, sign out, send, code, confirm or allow, and link nowhere off
-#: the listed hosts. Anything with `@` in a name must be exactly the address.
+#: The Conditional Access block page: https on a listed sign-in host, showing the "you cannot
+#: access this right now" wording. Returns a boolean; no page text leaves the page.
 _ACCESS_BLOCKED_JS = r"""(args) => {
   const strip = (h) => h.toLowerCase().replace(/\.+$/, '');
   const hostMatch = (host, p) => p.startsWith('*.')
@@ -4256,6 +4253,13 @@ _ACCESS_BLOCKED_JS = r"""(args) => {
   return text.includes('you cannot access this right now');
 }"""
 
+#: Finds the one account tile for an address on an identity provider's picker; run on the page.
+#: Returns [status, element, count] (see `AccountPick`). The page must be https on a listed
+#: host and not on a blocked one, and must show nothing to type into. A tile is the actionable
+#: element (a button or link, or the nearest one around a marked child) whose own names (text,
+#: labels, titles, referenced labels) hold the address as a whole token and no other address,
+#: carry no word such as remove, sign out, send, code, confirm or allow, and link nowhere off
+#: the listed hosts. Anything with `@` in a name must be exactly the address.
 _PICK_ACCOUNT_JS = r"""(args) => {
   const lower = (t) => String(t || '').replace(/[A-Z]/g, (c) => c.toLowerCase());
   const want = lower(args.email);

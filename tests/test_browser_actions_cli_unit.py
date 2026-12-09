@@ -6773,3 +6773,34 @@ def test_sign_in_still_refuses_a_page_that_is_not_an_access_block(
 
     assert result.exit_code != EXIT_SUCCESS
     assert "sign_in_refused" in result.output
+
+
+def test_goto_recognizes_an_access_block_after_a_zero_wait(raw: _Raw, _config_dir: Path) -> None:
+    from blumkin.browser.actions import AccessBlockedError, goto_task
+    from blumkin.config import load_browser_setup
+
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.lands_on = _IDP
+    raw.blocked_page = True
+    clock = _Clock()
+
+    with pytest.raises(AccessBlockedError):
+        goto_task(
+            load_browser_setup(), "expense-report", _FORM,
+            sign_in_wait_s=0.0, sleep=clock.sleep, now=clock.now,
+        )  # fmt: skip
+
+    assert clock.sleeps == 0  # the loop never ran: the check after it caught the block
+
+
+def test_sign_in_reports_an_access_block_that_follows_the_account_pick(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    _authorize_sign_in(_config_dir)
+    raw.url = _IDP  # still on the identity provider after the click
+    raw.blocked_page = True
+
+    result = _run("browser", "sign-in", "expense-report", "--wait", "0")
+
+    assert result.exit_code != EXIT_SUCCESS
+    assert "access_blocked" in result.output

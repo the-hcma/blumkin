@@ -6,7 +6,7 @@ import os
 
 import pytest
 
-from blumkin.browser.cdp import _PICK_ACCOUNT_JS
+from blumkin.browser.cdp import _ACCESS_BLOCKED_JS, _PICK_ACCOUNT_JS
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("BLUMKIN_BROWSER_TESTS") != "1", reason="needs BLUMKIN_BROWSER_TESTS=1"
@@ -349,3 +349,51 @@ def test_a_tile_changed_after_it_was_judged_is_not_clicked() -> None:
 )
 def test_a_hidden_disabled_or_inert_tile_is_not_a_tile(page: str) -> None:
     assert _pick(page, "ada@example.com")[:2] == ("none", 0)
+
+
+_BLOCK = "<h1>You cannot access this right now</h1><p>Your sign-in was successful.</p>"
+
+
+def _blocked(html: str, *, url: str = "https://login.example.net/", hosts=("login.example.net",)):
+    from playwright.sync_api import sync_playwright
+
+    from blumkin.browser.discovery import resolve_browser
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            executable_path=str(resolve_browser(None).path),
+            headless=True,
+            args=[
+                "--no-sandbox",
+                "--disable-features=HttpsUpgrades,HttpsFirstBalancedModeAutoEnable",
+            ],
+        )
+        try:
+            page = browser.new_page()
+            page.route(
+                "http*://**/*",
+                lambda route: route.fulfill(body=html, content_type="text/html"),
+            )
+            page.goto(url)
+            return page.evaluate(_ACCESS_BLOCKED_JS, {"hosts": list(hosts)})
+        finally:
+            browser.close()
+
+
+def test_the_access_block_page_is_recognized_on_a_sign_in_host_whatever_the_case() -> None:
+    assert _blocked(_BLOCK) is True
+    assert _blocked("<p>YOU  CANNOT\n access this RIGHT now</p>") is True
+
+
+def test_the_access_block_check_honours_a_wildcard_sign_in_host() -> None:
+    assert _blocked(_BLOCK, url="https://a.login.example.net/", hosts=["*.login.example.net"])
+    assert not _blocked(_BLOCK, url="https://login.example.net/", hosts=["*.login.example.net"])
+
+
+def test_the_access_block_wording_is_ignored_off_a_sign_in_host_or_over_http() -> None:
+    assert _blocked(_BLOCK, url="https://erp.example.com/") is False
+    assert _blocked(_BLOCK, url="http://login.example.net/") is False
+
+
+def test_an_ordinary_sign_in_page_is_not_an_access_block() -> None:
+    assert _blocked("<h1>Sign in</h1><input type=password>") is False

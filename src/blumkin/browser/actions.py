@@ -957,6 +957,8 @@ def sign_in_task(
             handover = False
             try:
                 _wait_through_sign_in(driver, hosts, sign_in_hosts, wait_s, pause, now)
+            except AccessBlockedError:
+                raise
             except SignInTimeoutError:
                 handover = True
         host = urlsplit(driver.url).hostname or ""
@@ -2453,8 +2455,10 @@ def _wait_through_sign_in(
 
     None when the page was never on a sign-in host.
 
-    Only `driver.url` is read: nothing is clicked, filled or read on the identity provider's
-    page. With no `allowed_hosts` declared there is nothing to arrive at, so nothing is waited.
+    The address is read on each poll, and a yes or no from `driver.access_blocked` (whether the
+    page is the Conditional Access block): nothing is clicked or filled on the identity
+    provider's page, and none of its text is returned. With no `allowed_hosts` declared there is
+    nothing to arrive at, so nothing is waited.
     """
     if not hosts:
         return None
