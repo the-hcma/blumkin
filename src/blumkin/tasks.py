@@ -438,6 +438,20 @@ async def tasks_update(
     }
 
 
+def _count_overlapping(text: str, passage: str) -> int:
+    """How many times `passage` starts in `text`, overlapping starts included.
+
+    `str.count` skips overlapping matches (`"aba"` in `"ababa"` counts once), which would let an
+    ambiguous passage through as if it were unique.
+    """
+    count = 0
+    start = text.find(passage)
+    while start != -1:
+        count += 1
+        start = text.find(passage, start + 1)
+    return count
+
+
 def _create_path(directory: Path, name: str) -> Path:
     """Resolve ``directory/name.md`` and refuse anything outside ``directory``."""
     directory_resolved = directory.resolve()
@@ -457,6 +471,11 @@ def _create_tasks_dir(config: BlumkinConfig) -> Path:
     if profile_tasks.is_dir():
         return profile_tasks
     return config.config_dir / "tasks"
+
+
+def _inside_git_repository(path: Path) -> bool:
+    """Whether `path` sits inside a git working tree (a `.git` entry in a parent directory)."""
+    return any((parent / ".git").exists() for parent in path.parents)
 
 
 def _merge(merged: dict[str, Task], parsed: Task) -> None:
@@ -482,25 +501,6 @@ def _merge(merged: dict[str, Task], parsed: Task) -> None:
         title=parsed.title,
         trigger=parsed.trigger,
     )
-
-
-def _count_overlapping(text: str, passage: str) -> int:
-    """How many times `passage` starts in `text`, overlapping starts included.
-
-    `str.count` skips overlapping matches (`"aba"` in `"ababa"` counts once), which would let an
-    ambiguous passage through as if it were unique.
-    """
-    count = 0
-    start = text.find(passage)
-    while start != -1:
-        count += 1
-        start = text.find(passage, start + 1)
-    return count
-
-
-def _inside_git_repository(path: Path) -> bool:
-    """Whether `path` sits inside a git working tree (a `.git` entry in a parent directory)."""
-    return any((parent / ".git").exists() for parent in path.parents)
 
 
 def _mutable_path(config: BlumkinConfig, task: Task) -> Path:
