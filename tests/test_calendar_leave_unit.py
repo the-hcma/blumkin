@@ -78,3 +78,42 @@ def test_leave_view_skips_others_unless_calendar_named() -> None:
     theirs = _item(is_organizer=False)
     assert leave_view(_payload(theirs), judge_ownership=True)["items"] == []
     assert len(leave_view(_payload(theirs), judge_ownership=False)["items"]) == 1
+
+
+def test_days_covered_microsoft_all_day_west_of_utc() -> None:
+    """Graph's midnight-UTC all-day entry arrives as 19:00 the evening before in New York."""
+    item = _item(start="2026-12-14T19:00:00-05:00", end="2026-12-15T19:00:00-05:00")
+    assert [d.isoformat() for d in days_covered(item)] == ["2026-12-15"]
+
+
+def test_days_covered_microsoft_all_day_east_of_utc() -> None:
+    item = _item(start="2026-12-15T02:00:00+02:00", end="2026-12-16T02:00:00+02:00")
+    assert [d.isoformat() for d in days_covered(item)] == ["2026-12-15"]
+
+
+def test_days_covered_google_all_day_is_local_midnight() -> None:
+    item = _item(start="2026-12-15T00:00:00+02:00", end="2026-12-16T00:00:00+02:00")
+    assert [d.isoformat() for d in days_covered(item)] == ["2026-12-15"]
+
+
+def test_leave_view_first_day_west_of_utc_is_kept() -> None:
+    item = _item(start="2026-11-30T19:00:00-05:00", end="2026-12-01T19:00:00-05:00")
+    out = leave_view(_payload(item), judge_ownership=True)
+    assert [d["date"] for d in out["days"]] == ["2026-12-01"]
+
+
+@pytest.mark.parametrize(
+    ("event", "expected"),
+    [
+        ({"eventType": "outOfOffice"}, "oof"),
+        ({"transparency": "transparent"}, "free"),
+        ({}, "busy"),
+    ],
+)
+def test_google_show_as(event: dict[str, Any], expected: str) -> None:
+    from zoneinfo import ZoneInfo
+
+    from blumkin.providers.google.calendar import _event_to_dict
+
+    ev = {"id": "g", "start": {"dateTime": "2026-12-02T09:00:00-05:00"}, "end": {}, **event}
+    assert _event_to_dict(ev, ZoneInfo("UTC"))["show_as"] == expected

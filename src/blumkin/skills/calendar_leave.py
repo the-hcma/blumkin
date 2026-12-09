@@ -12,7 +12,7 @@ there (a holiday calendar's entries are organized by the calendar, not by the us
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
 #: The kinds an entry is reported as: `out_of_office` (shown as out of office) or `all_day`.
@@ -25,9 +25,13 @@ def days_covered(item: dict[str, Any]) -> list[date]:
 
     A timed entry that ends exactly at midnight does not cover the day it ends on either.
     """
-    start = _day_of(item.get("start"))
+    # Graph stores an all-day entry as midnight UTC, which `calendar view` converts to the
+    # display zone (the evening before, west of UTC), so its calendar date is the UTC date.
+    # Google's is already local midnight, which `_day_of` keeps as is.
+    all_day = bool(item.get("is_all_day"))
+    start = _day_of(item.get("start"), utc=all_day)
     end_text = item.get("end")
-    end = _day_of(end_text)
+    end = _day_of(end_text, utc=all_day)
     if start is None:
         return []
     if end is None or end <= start:
@@ -98,11 +102,14 @@ def leave_view(payload: dict[str, Any], *, judge_ownership: bool) -> dict[str, A
     }
 
 
-def _day_of(raw: Any) -> date | None:
+def _day_of(raw: Any, *, utc: bool = False) -> date | None:
     if not isinstance(raw, str) or not raw:
         return None
     try:
-        return datetime.fromisoformat(raw).date()
+        moment = datetime.fromisoformat(raw)
+        if utc and moment.tzinfo is not None and moment.time() != time(0):
+            moment = moment.astimezone(UTC)
+        return moment.date()
     except ValueError:
         try:
             return date.fromisoformat(raw[:10])
