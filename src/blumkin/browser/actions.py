@@ -2460,8 +2460,6 @@ def _wait_through_sign_in(
     provider's page, and none of its text is returned. With no `allowed_hosts` declared there is
     nothing to arrive at, so nothing is waited.
     """
-    if not hosts:
-        return None
     started = now()
 
     def host_of(address: str) -> str:
@@ -2469,6 +2467,11 @@ def _wait_through_sign_in(
         return parts.hostname or "" if parts.scheme in ("http", "https") else ""
 
     host = host_of(driver.url)
+    if host_allowed(host, sign_in_hosts) and not host_allowed(host, hosts):
+        # Even a task with no `allowed_hosts` (nothing to wait for) is told about the block.
+        _raise_if_access_blocked(driver, sign_in_hosts, host)
+    if not hosts:
+        return None
     if host_allowed(host, hosts) or not host_allowed(host, sign_in_hosts):
         return None
     waiting_on = host

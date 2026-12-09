@@ -50,6 +50,8 @@ class _Raw:
         self.pick_result = AccountPick("ok", 1)
         #: Whether the page shows the Conditional Access block (what `access_blocked` answers).
         self.blocked_page = False
+        #: Successive `access_blocked` answers, used before `blocked_page` once set.
+        self.blocked_script: list[bool] = []
         #: What `upload` reports back about the page (default: the file is shown).
         self.upload_result: UploadObservation | None = None
         self.closed = 0
@@ -441,6 +443,8 @@ class _Raw:
         self.marks.append((task, tuple(hosts), tuple(blocked)))
 
     def access_blocked(self, hosts: Sequence[str]) -> bool:
+        if self.blocked_script:
+            return self.blocked_script.pop(0)
         return self.blocked_page
 
     def pick_account(
@@ -6700,7 +6704,7 @@ def test_goto_stops_at_once_with_the_remedy_when_the_sign_in_ends_on_an_access_b
 
     _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
     raw.url_script = [_IDP, _IDP, _IDP, _IDP]
-    raw.blocked_page = True
+    raw.blocked_script = [False, True]  # the page shows the block only after the first poll
     clock = _Clock()
 
     with pytest.raises(AccessBlockedError) as excinfo:
@@ -6804,3 +6808,35 @@ def test_sign_in_reports_an_access_block_that_follows_the_account_pick(
 
     assert result.exit_code != EXIT_SUCCESS
     assert "access_blocked" in result.output
+
+
+def test_goto_reports_an_access_block_even_for_a_task_with_no_allowed_hosts(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    from blumkin.browser.actions import AccessBlockedError, goto_task
+    from blumkin.config import load_browser_setup
+
+    _policy(_config_dir, "")
+    raw.lands_on = _IDP
+    raw.blocked_page = True
+    clock = _Clock()
+
+    with pytest.raises(AccessBlockedError):
+        goto_task(
+            load_browser_setup(), "expense-report", _FORM,
+            sign_in_wait_s=120.0, sleep=clock.sleep, now=clock.now,
+        )  # fmt: skip
+
+    assert clock.sleeps == 0  # nothing is waited for with no allowed_hosts
+
+
+def test_goto_with_no_allowed_hosts_still_opens_an_ordinary_page(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    from blumkin.browser.actions import goto_task
+    from blumkin.config import load_browser_setup
+
+    _policy(_config_dir, "")
+    result = goto_task(load_browser_setup(), "expense-report", _FORM, sleep=_Clock().sleep)
+
+    assert result["ok"] is True
