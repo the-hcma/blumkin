@@ -406,3 +406,73 @@ def test_status_withholds_the_window_title_when_the_page_title_was_withheld(
     result = _run("browser", "status", "expense-report", "--verbose")
 
     assert "window_title" not in json.loads(result.output)
+
+
+def _titles(monkeypatch: pytest.MonkeyPatch, *titles: str, window: str | None) -> list[int]:
+    monkeypatch.setattr(
+        "blumkin.browser.cdp._fetch_targets",
+        lambda endpoint, timeout_s: [{"type": "page", "title": t} for t in titles],
+    )
+    monkeypatch.setattr("blumkin.browser.commands.window_title", lambda pid, **_kw: window)
+    return _fake_raise(monkeypatch)
+
+
+def test_a_window_that_shows_none_of_the_tasks_pages_is_not_raised(
+    _config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_session(create_profile(_config_dir, "expense-report").path, _SESSION)
+    seen = _titles(monkeypatch, "Expense Report", window="Pull request #1 - GitHub - Edge")
+
+    result = _run("browser", "raise", "expense-report")
+
+    assert result.exit_code != EXIT_SUCCESS
+    assert "no window was raised" in result.output
+    assert seen == []
+
+
+def test_a_window_that_shows_a_task_page_is_raised(
+    _config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_session(create_profile(_config_dir, "expense-report").path, _SESSION)
+    seen = _titles(monkeypatch, "Home", "Expense Report", window="Expense Report - Edge")
+
+    result = _run("browser", "raise", "expense-report")
+
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    assert seen == [os.getpid()]
+
+
+def test_two_task_browsers_each_raise_only_their_own_window(
+    _config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each task's pages are matched against the window of that task's own process."""
+    other = BrowserSession(browser="edge", pid=os.getpid(), port=40999, started_at="2026-01-01Z")
+    write_session(create_profile(_config_dir, "expense-report").path, _SESSION)
+    write_session(create_profile(_config_dir, "time-card").path, other)
+    seen = _fake_raise(monkeypatch)
+    pages = {40123: "Expense Report", 40999: "Time Card"}
+    monkeypatch.setattr(
+        "blumkin.browser.cdp._fetch_targets",
+        lambda endpoint, timeout_s: [
+            {"type": "page", "title": pages[int(endpoint.rsplit(":", 1)[1])]}
+        ],
+    )
+    monkeypatch.setattr(
+        "blumkin.browser.commands.window_title", lambda pid, **_kw: "Time Card - Edge"
+    )
+
+    assert _run("browser", "raise", "time-card").exit_code == EXIT_SUCCESS
+    refused = _run("browser", "raise", "expense-report")
+
+    assert refused.exit_code != EXIT_SUCCESS
+    assert seen == [os.getpid()]
+
+
+def test_pages_without_a_title_leave_the_process_id_to_decide(
+    _config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_session(create_profile(_config_dir, "expense-report").path, _SESSION)
+    seen = _titles(monkeypatch, "about:blank", "", window="Anything - Edge")
+
+    assert _run("browser", "raise", "expense-report").exit_code == EXIT_SUCCESS
+    assert seen == [os.getpid()]

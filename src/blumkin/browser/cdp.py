@@ -3946,6 +3946,21 @@ def count_page_targets(
     return sum(1 for target in targets if target.get("type") == "page")
 
 
+def page_titles(
+    endpoint: str,
+    timeout_s: float | None = None,
+    fetch: Callable[[str, float], list[dict[str, Any]]] | None = None,
+) -> list[str] | None:
+    """The titles of the open pages of the browser at a loopback `endpoint`; None if unknown."""
+    try:
+        _require_loopback_endpoint(endpoint)
+        wait = _DISCOVERY_TIMEOUT_S if timeout_s is None else timeout_s
+        targets = (fetch or _fetch_targets)(endpoint, wait)
+    except BrowserAttachError, OSError, ValueError:
+        return None
+    return [str(t.get("title") or "") for t in targets if t.get("type") == "page"]
+
+
 def clamp_wait(seconds: float) -> float:
     """`seconds` as a wait that is finite and between 0 and `MAX_WAIT_S` (nan counts as 0)."""
     if math.isnan(seconds) or seconds <= 0.0:
