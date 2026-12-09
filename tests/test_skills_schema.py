@@ -117,6 +117,7 @@ _ARG_PARAM_PINS = {
         "--calendar": ("calendar", None),
         "--tz": (None, None),
         "--fields": (None, "list"),
+        "--only": (None, None),
     },
     "calendar.decline": {
         "--event-id": ("event_id", None),

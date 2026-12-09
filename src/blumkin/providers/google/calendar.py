@@ -859,10 +859,18 @@ def _event_to_dict(ev: dict[str, Any], display_tz: ZoneInfo) -> dict[str, Any]:
             "name": organizer.get("displayName"),
         },
         "response": _self_response(ev),
+        "show_as": _show_as(ev),
         "start": start,
         "subject": ev.get("summary"),
         "timezone": str(display_tz),
     }
+
+
+def _show_as(ev: dict[str, Any]) -> str:
+    """Microsoft's `show_as` for a Google event: `oof` (out of office), `free` or `busy`."""
+    if ev.get("eventType") == "outOfOffice":
+        return "oof"
+    return "free" if ev.get("transparency") == "transparent" else "busy"
 
 
 def _google_dt_to_iso(raw: Any, display_tz: ZoneInfo) -> str | None:

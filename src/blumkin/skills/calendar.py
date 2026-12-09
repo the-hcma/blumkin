@@ -25,6 +25,7 @@ from blumkin.auth import AuthRequiredError
 from blumkin.config import BlumkinConfig, load_config
 from blumkin.graph import create_graph_client, is_id_lookup_failure, request_config
 from blumkin.output import sanitize_terminal
+from blumkin.skills.calendar_leave import format_leave_lines
 from blumkin.skills.freebusy_suggest import collect_busy_intervals, raise_if_schedule_errors
 
 
@@ -516,6 +517,9 @@ def format_view_human(payload: dict[str, Any]) -> list[str]:
             "  warning: more events exist than were read; this list is incomplete, so narrow "
             "the range"
         )
+    if payload.get("only") == "leave":
+        lines.extend(format_leave_lines(payload))
+        return lines
     if not payload["items"]:
         lines.append("  (none)")
         return lines
