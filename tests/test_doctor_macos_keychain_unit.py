@@ -566,3 +566,31 @@ def test_installed_build_time_ignores_a_non_editable_direct_url(monkeypatch) -> 
 
     monkeypatch.setattr(metadata, "distribution", lambda name: _Dist())
     assert agent_processes.installed_build_time() is None
+
+
+def test_installed_build_time_follows_a_linked_worktree_git_pointer(
+    monkeypatch, tmp_path: Path
+) -> None:
+    import json as json_module
+    import os
+    from datetime import UTC, datetime
+    from importlib import metadata
+
+    from blumkin.agent import processes as agent_processes
+
+    checkout = tmp_path / "wt"
+    checkout.mkdir()
+    git_dir = tmp_path / "main" / ".git" / "worktrees" / "wt"
+    (git_dir / "logs").mkdir(parents=True)
+    (git_dir / "logs" / "HEAD").write_text("x")
+    os.utime(git_dir / "logs" / "HEAD", (1_700_000_900, 1_700_000_900))
+    (checkout / ".git").write_text(f"gitdir: {git_dir}\n")
+
+    class _Dist:
+        files = None
+
+        def read_text(self, name: str) -> str:
+            return json_module.dumps({"url": checkout.as_uri(), "dir_info": {"editable": True}})
+
+    monkeypatch.setattr(metadata, "distribution", lambda name: _Dist())
+    assert agent_processes.installed_build_time() == datetime.fromtimestamp(1_700_000_900, tz=UTC)

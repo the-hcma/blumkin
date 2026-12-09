@@ -268,7 +268,8 @@ _GLOBAL_FLAGS = frozenset({"--json", "--version"})
 
 
 def _editable_checkout_head_log(dist: metadata.Distribution) -> Path | None:
-    """`<checkout>/.git/logs/HEAD` for an editable install, else None."""
+    """The checkout's git `logs/HEAD` for an editable install (resolving a linked
+    worktree's `.git` pointer file), else None."""
     raw = dist.read_text("direct_url.json")
     if not raw:
         return None
@@ -280,7 +281,19 @@ def _editable_checkout_head_log(dist: metadata.Distribution) -> Path | None:
         return None
     if not editable or not isinstance(url, str) or not url.startswith("file://"):
         return None
-    return Path(urllib.parse.unquote(urllib.parse.urlparse(url).path)) / ".git" / "logs" / "HEAD"
+    checkout = Path(urllib.parse.unquote(urllib.parse.urlparse(url).path))
+    git_dir = checkout / ".git"
+    if git_dir.is_file():
+        # A linked worktree or submodule: `.git` is a file reading `gitdir: <path>`.
+        try:
+            pointer = git_dir.read_text().strip()
+        except OSError:
+            return None
+        if not pointer.startswith("gitdir:"):
+            return None
+        target = Path(pointer.removeprefix("gitdir:").strip())
+        git_dir = target if target.is_absolute() else checkout / target
+    return git_dir / "logs" / "HEAD"
 
 
 def _skip_global_options(tokens: list[str]) -> list[str]:
