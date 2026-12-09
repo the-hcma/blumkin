@@ -2512,10 +2512,12 @@ def _raise_if_access_blocked(
     raise AccessBlockedError(
         f"Expected the sign-in to reach an allowed host, got the identity provider's "
         f'"You cannot access this right now" page on {host!r}: the sign-in worked, but a '
-        "Conditional Access policy refuses it because this profile's browser is not signed in "
-        "to the account. In the browser window use the profile icon, choose Sign in, pick the "
-        "account and finish the MFA prompt, then run the command again (blumkin never types "
-        "credentials)"
+        "Conditional Access policy refuses it, most often because this profile's browser is not "
+        "signed in to the account. In the browser window use the profile icon, choose Sign in, "
+        "pick the account and finish the MFA prompt, then run the command again (blumkin never "
+        "types credentials). If the page comes back, the policy may require something else "
+        "(a compliant device, say): ask your administrator, who can see the policy in the "
+        "sign-in logs"
     )
 
 
