@@ -1122,8 +1122,9 @@ def _browser_fail(exc: BaseException, *, as_json: bool, task: str) -> NoReturn:
         slug, code = "access_blocked", EXIT_OTHER
         hint = (
             "Sign the profile's browser in to the work account (profile icon, Sign in, the "
-            "account, MFA), then run "
-            f"`blumkin browser goto {task or 'TASK'}` again; blumkin never types credentials."
+            "account, MFA), then run the original `blumkin browser goto "
+            f"{task or 'TASK'}` command again, with its URL if it had one; blumkin never types "
+            "credentials."
         )
     elif isinstance(exc, SignInTimeoutError):
         slug, code = "sign_in_timeout", EXIT_OTHER

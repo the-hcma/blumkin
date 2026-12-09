@@ -6756,6 +6756,7 @@ def test_sign_in_names_an_access_block_instead_of_a_generic_refusal(
     raw: _Raw, _config_dir: Path
 ) -> None:
     _authorize_sign_in(_config_dir)
+    raw.url = _IDP  # the page the picker was refused on is a sign-in host
     raw.pick_result = AccountPick("unsupported", 0)
     raw.blocked_page = True
 
@@ -6838,5 +6839,28 @@ def test_goto_with_no_allowed_hosts_still_opens_an_ordinary_page(
 
     _policy(_config_dir, "")
     result = goto_task(load_browser_setup(), "expense-report", _FORM, sleep=_Clock().sleep)
+
+    assert result["ok"] is True
+
+
+def test_goto_does_not_call_a_task_page_that_quotes_the_wording_a_block(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    from blumkin.browser.actions import goto_task
+    from blumkin.config import load_browser_setup
+
+    _policy(
+        _config_dir,
+        'allowed_hosts = ["erp.example.com"]\nsign_in_hosts = ["*.example.com"]',
+    )
+    raw.url_script = [_IDP, _FORM]
+    raw.blocked_script = [False]  # the identity provider's page is not a block...
+    raw.blocked_page = True  # ...but the application page quotes the error text
+    clock = _Clock()
+
+    result = goto_task(
+        load_browser_setup(), "expense-report", _FORM,
+        sign_in_wait_s=120.0, sleep=clock.sleep, now=clock.now,
+    )  # fmt: skip
 
     assert result["ok"] is True

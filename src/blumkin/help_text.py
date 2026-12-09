@@ -1017,7 +1017,7 @@ account), `goto` and
 `sign-in` stop with `access_blocked` and the remedy: sign the profile's browser in (profile
 icon, Sign in, the account, MFA), then run `goto` again; if the page returns, the policy may
 need something else (a compliant device), which your administrator can see in the sign-in
-logs. Only a yes or no is read from the page.
+logs. The page's text is matched on the page itself; only a yes or no leaves it.
 
 It clicks one tile and only when it is sure: the page must be https on a sign-in host (the
 built-in ones and the task's `sign_in_hosts`) that is not one of the task's own sites, show no
