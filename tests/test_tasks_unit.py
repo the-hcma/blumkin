@@ -1009,3 +1009,18 @@ def test_cli_tasks_update_append_and_replace(tmp_path, monkeypatch) -> None:
     assert appended.exit_code == 0, appended.output
     assert replaced.exit_code == 0, replaced.output
     assert json.loads(replaced.output)["task"]["prompt"].endswith("Use short words.\nExtra.")
+
+
+def test_update_gives_no_real_path_for_a_relative_config_directory_without_a_symlink(
+    tmp_path, monkeypatch
+) -> None:
+    cfg = _cfg(tmp_path, monkeypatch)
+    _report(cfg)
+    monkeypatch.chdir(tmp_path.parent)
+    monkeypatch.setenv("BLUMKIN_CONFIG_DIR", tmp_path.name)
+    relative = load_config(profile="work")
+
+    payload = asyncio.run(tasks_update(config=relative, name="weekly-report", title="Weekly"))
+
+    assert not Path(payload["path"]).is_absolute()  # the relative spelling is kept
+    assert payload["real_path"] is None

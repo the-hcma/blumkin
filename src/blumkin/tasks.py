@@ -415,13 +415,16 @@ async def tasks_update(
     )
     updated = _select(load_tasks(config), task.name)
     listed = Path(task.sources[-1])
+    # Compared as an absolute path whose symlinks are not followed, so a relative config
+    # directory with no symlink in it does not look like one.
+    listed_absolute = Path(os.path.abspath(listed))
     return {
         "in_git_repository": _inside_git_repository(path),
         "ok": True,
         # The path `tasks list` shows for this template, not the symlink target it resolves
         # to; `real_path` is only given when the two differ.
         "path": str(listed),
-        "real_path": str(path) if path != listed else None,
+        "real_path": str(path) if path != listed_absolute else None,
         "task": {
             "conflict": updated.conflict,
             "input": updated.input,
