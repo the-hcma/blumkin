@@ -188,7 +188,8 @@ class AccessBlockedError(SignInTimeoutError):
     """The identity provider ended on its "You cannot access this right now" page.
 
     The sign-in itself worked, but a Conditional Access policy refuses it because the
-    profile's browser is not signed in to the account (issues #837, #910).
+    profile's browser is not signed in to the account, or fails another condition such as a
+    compliant device (issues #837, #910).
     """
 
 
