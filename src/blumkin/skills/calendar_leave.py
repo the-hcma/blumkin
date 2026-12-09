@@ -12,8 +12,10 @@ there (a holiday calendar's entries are organized by the calendar, not by the us
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
+
+from blumkin.output import sanitize_terminal
 
 #: The kinds an entry is reported as: `out_of_office` (shown as out of office) or `all_day`.
 KIND_ALL_DAY = "all_day"
@@ -28,13 +30,17 @@ def days_covered(item: dict[str, Any]) -> list[date]:
 
     A timed entry that ends exactly at midnight does not cover the day it ends on either.
     """
-    # Graph stores an all-day entry as midnight UTC, which `calendar view` converts to the
-    # display zone (the evening before, west of UTC), so its calendar date is the UTC date.
-    # Google's is already local midnight, which `_day_of` keeps as is.
-    all_day = bool(item.get("is_all_day"))
-    start = _day_of(item.get("start"), utc=all_day)
-    end_text = item.get("end")
-    end = _day_of(end_text, utc=all_day)
+    # An all-day entry carries its own calendar dates (`all_day_dates`): its start and end,
+    # converted to the display zone, can fall on the evening before.
+    own = item.get("all_day_dates")
+    if isinstance(own, dict) and _day_of(own.get("start")) is not None:
+        start = _day_of(own.get("start"))
+        end_text = own.get("end")
+        end = _day_of(end_text)
+    else:
+        start = _day_of(item.get("start"))
+        end_text = item.get("end")
+        end = _day_of(end_text)
     if start is None:
         return []
     if end is None or end <= start:
@@ -63,7 +69,8 @@ def format_leave_lines(payload: dict[str, Any]) -> list[str]:
     lines: list[str] = []
     for day in payload.get("days") or []:
         names = ", ".join(
-            f"{entry.get('subject') or '(no subject)'} [{entry.get('kind')}]"
+            f"{sanitize_terminal(str(entry.get('subject') or '(no subject)'))} "
+            f"[{entry.get('kind')}]"
             for entry in day.get("entries") or []
         )
         lines.append(f"  {day['date']}: {names}")
@@ -107,14 +114,11 @@ def leave_view(payload: dict[str, Any], *, judge_ownership: bool) -> dict[str, A
     }
 
 
-def _day_of(raw: Any, *, utc: bool = False) -> date | None:
+def _day_of(raw: Any) -> date | None:
     if not isinstance(raw, str) or not raw:
         return None
     try:
-        moment = datetime.fromisoformat(raw)
-        if utc and moment.tzinfo is not None and moment.time() != time(0):
-            moment = moment.astimezone(UTC)
-        return moment.date()
+        return datetime.fromisoformat(raw).date()
     except ValueError:
         try:
             return date.fromisoformat(raw[:10])

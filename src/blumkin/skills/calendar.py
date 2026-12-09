@@ -517,7 +517,7 @@ def format_view_human(payload: dict[str, Any]) -> list[str]:
             "  warning: more events exist than were read; this list is incomplete, so narrow "
             "the range"
         )
-    if payload.get("only") == "leave":
+    if payload.get("only") == "leave":  # sanitized there: subjects can come from other owners
         lines.extend(format_leave_lines(payload))
         return lines
     if not payload["items"]:
@@ -878,6 +878,7 @@ def _event_to_dict(ev: Any, display_tz: ZoneInfo) -> dict[str, Any]:
     if ev.online_meeting and getattr(ev.online_meeting, "join_url", None):
         online = ev.online_meeting.join_url
     return {
+        "all_day_dates": _graph_all_day_dates(ev),
         "end": end,
         "id": ev.id,
         "is_all_day": bool(ev.is_all_day),
@@ -929,6 +930,23 @@ def _freebusy_schedule_label(item: dict[str, Any]) -> str:
     if tz:
         return f"{schedule} ({tz})"
     return str(schedule)
+
+
+def _graph_all_day_dates(ev: Any) -> dict[str, str] | None:
+    """The calendar dates (end exclusive) of an all-day event, read from Graph's own wall clock.
+
+    Graph gives an all-day event as midnight in the event's zone, so the date part of the raw
+    `dateTime` is the calendar date whatever zone the event or the display uses.
+    """
+    if not getattr(ev, "is_all_day", False):
+        return None
+    dates: dict[str, str] = {}
+    for key in ("start", "end"):
+        raw = str(getattr(getattr(ev, key, None), "date_time", "") or "")
+        if len(raw) < 10:
+            return None
+        dates[key] = raw[:10]
+    return dates
 
 
 def _graph_dt_to_iso(value: Any, display_tz: ZoneInfo) -> str | None:

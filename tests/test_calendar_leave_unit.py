@@ -80,15 +80,26 @@ def test_leave_view_skips_others_unless_calendar_named() -> None:
     assert len(leave_view(_payload(theirs), judge_ownership=False)["items"]) == 1
 
 
-def test_days_covered_microsoft_all_day_west_of_utc() -> None:
-    """Graph's midnight-UTC all-day entry arrives as 19:00 the evening before in New York."""
-    item = _item(start="2026-12-14T19:00:00-05:00", end="2026-12-15T19:00:00-05:00")
+def test_days_covered_uses_the_events_own_calendar_dates_west_of_utc() -> None:
+    """Midnight UTC shows as 19:00 the evening before in New York; the date stays the 15th."""
+    item = _item(
+        start="2026-12-14T19:00:00-05:00",
+        end="2026-12-15T19:00:00-05:00",
+        all_day_dates={"start": "2026-12-15", "end": "2026-12-16"},
+    )
     assert [d.isoformat() for d in days_covered(item)] == ["2026-12-15"]
 
 
-def test_days_covered_microsoft_all_day_east_of_utc() -> None:
-    item = _item(start="2026-12-15T02:00:00+02:00", end="2026-12-16T02:00:00+02:00")
+def test_days_covered_event_zone_differs_from_display_zone() -> None:
+    """Leave made at midnight in UTC+02:00 shows as 22:00 the evening before in UTC."""
+    item = _item(
+        start="2026-12-14T22:00:00+00:00",
+        end="2026-12-15T22:00:00+00:00",
+        all_day_dates={"start": "2026-12-15", "end": "2026-12-16"},
+    )
     assert [d.isoformat() for d in days_covered(item)] == ["2026-12-15"]
+    payload = {**_payload(item), "start": "2026-12-15", "end": "2026-12-16"}
+    assert [d["date"] for d in leave_view(payload, judge_ownership=True)["days"]] == ["2026-12-15"]
 
 
 def test_days_covered_google_all_day_is_local_midnight() -> None:
@@ -97,7 +108,11 @@ def test_days_covered_google_all_day_is_local_midnight() -> None:
 
 
 def test_leave_view_first_day_west_of_utc_is_kept() -> None:
-    item = _item(start="2026-11-30T19:00:00-05:00", end="2026-12-01T19:00:00-05:00")
+    item = _item(
+        start="2026-11-30T19:00:00-05:00",
+        end="2026-12-01T19:00:00-05:00",
+        all_day_dates={"start": "2026-12-01", "end": "2026-12-02"},
+    )
     out = leave_view(_payload(item), judge_ownership=True)
     assert [d["date"] for d in out["days"]] == ["2026-12-01"]
 
@@ -140,3 +155,36 @@ def test_dispatch_judges_ownership_unless_calendar_is_named() -> None:
         "calendar.view", _payload(theirs), {"only": "leave", "calendar": "Holidays"}
     )
     assert len(named["items"]) == 1
+
+
+def test_format_leave_lines_strips_terminal_controls() -> None:
+    out = leave_view(_payload(_item(subject="Trip\x1b]0;pwned\x07")), judge_ownership=True)
+    text = "\n".join(format_leave_lines(out))
+    assert "\x1b" not in text
+    assert "\x07" not in text
+
+
+def test_graph_all_day_dates_read_the_raw_wall_clock() -> None:
+    from types import SimpleNamespace as NS
+
+    from blumkin.skills.calendar import _graph_all_day_dates
+
+    ev = NS(
+        is_all_day=True,
+        start=NS(date_time="2026-12-15T00:00:00.0000000"),
+        end=NS(date_time="2026-12-16T00:00:00.0000000"),
+    )
+    assert _graph_all_day_dates(ev) == {"start": "2026-12-15", "end": "2026-12-16"}
+    assert _graph_all_day_dates(NS(is_all_day=False)) is None
+
+
+def test_google_all_day_dates() -> None:
+    from zoneinfo import ZoneInfo
+
+    from blumkin.providers.google.calendar import _event_to_dict
+
+    ev = {"id": "g", "start": {"date": "2026-12-15"}, "end": {"date": "2026-12-16"}}
+    assert _event_to_dict(ev, ZoneInfo("UTC"))["all_day_dates"] == {
+        "start": "2026-12-15",
+        "end": "2026-12-16",
+    }

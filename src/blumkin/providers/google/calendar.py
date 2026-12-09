@@ -848,6 +848,11 @@ def _event_to_dict(ev: dict[str, Any], display_tz: ZoneInfo) -> dict[str, Any]:
     organizer = ev.get("organizer") or {}
     location = ev.get("location") or None
     return {
+        "all_day_dates": (
+            {"start": str(start_raw["date"]), "end": str(end_raw.get("date") or start_raw["date"])}
+            if is_all_day
+            else None
+        ),
         "end": end,
         "event_type": ev.get("eventType"),
         "id": ev.get("id"),
