@@ -28,6 +28,9 @@ from pathlib import Path
 class BrowserProfile:
     task: str
     path: Path
+    #: A private folder left behind when its task moved to a shared profile (`profile share`):
+    #: unused, but it still holds that task's old cookies until it is deleted.
+    unused: bool = False
     #: The `[browser.profiles.NAME]` identity profile whose folder this is (the task uses a
     #: shared folder, or this entry is that folder itself); None for a private per-task folder.
     shared: str | None = None
@@ -263,16 +266,16 @@ def list_profiles(config_dir: Path) -> list[BrowserProfile]:
     root = config_dir / PROFILES_DIRNAME
     if not root.is_dir():
         return []
+    from blumkin.config import shared_profile_name
+
     found: list[BrowserProfile] = []
     for child in sorted(root.iterdir()):
         if child.name.startswith("."):
             continue
         if child.is_dir() and not child.is_symlink() and _has_marker(child):
-            found.append(
-                BrowserProfile(
-                    task=child.name, path=child, shared=_shared_marker(child, child.name)
-                )
-            )
+            own = _shared_marker(child, child.name)
+            moved = own is None and shared_profile_name(config_dir, child.name) is not None
+            found.append(BrowserProfile(task=child.name, path=child, shared=own, unused=moved))
     return found
 
 

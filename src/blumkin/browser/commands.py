@@ -310,6 +310,11 @@ def _profile_entry(
         )
     if profile.shared == profile.task:
         note = "a shared profile folder, not a task: use it through the tasks that name it"
+    if profile.unused:
+        note = (
+            "an unused private folder: this task now uses a shared profile; delete the old "
+            f"folder (and its cookies) with `blumkin browser profile delete {profile.task} --yes`"
+        )
     return {
         "attached": attached_tasks(profile.path, session) if session and profile.shared else [],
         "shared_profile": profile.shared,
@@ -322,6 +327,7 @@ def _profile_entry(
         "pid": session.pid if session else None,
         "running": session is not None,
         "task": profile.task,
+        "unused": profile.unused,
     }
 
 

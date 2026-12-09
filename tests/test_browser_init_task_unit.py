@@ -58,6 +58,15 @@ def test_it_creates_the_tasks_browser_profile_either_way(config: Path) -> None:
     assert [profile.task for profile in list_profiles(config)] == ["teams-transcript"]
 
 
+def test_an_unreadable_config_is_refused_before_any_profile_is_created(config: Path) -> None:
+    (config / "config.toml").write_bytes(b"\xef\xbb\xbf" + _BASE.encode())
+
+    result = _run("--template", "teams-transcript", "--yes")
+
+    assert result.exit_code == EXIT_USAGE, result.output
+    assert list_profiles(config) == []
+
+
 def test_the_table_declares_the_teams_and_sharepoint_hosts_and_only_navigation_controls(
     config: Path,
 ) -> None:

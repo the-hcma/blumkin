@@ -287,7 +287,7 @@ def test_a_task_cannot_delete_the_shared_folder_by_its_own_name(tmp_path: Path) 
         delete_task_profile(tmp_path, "time-sheet")
 
 
-def test_the_share_command_prints_the_plan_and_needs_yes_to_delete(
+def test_the_share_command_refuses_delete_unused_without_yes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
@@ -754,3 +754,26 @@ def test_a_shared_profile_account_must_be_a_sign_in_address() -> None:
 
     with pytest.raises(ProviderConfigError, match="sign-in address"):
         _browser_config(tomllib.loads('[browser.profiles.w]\naccount = "sign-in-name"\n'))
+
+
+def test_a_folder_left_by_a_share_is_listed_as_unused(tmp_path: Path) -> None:
+    from blumkin.browser.commands import task_status
+
+    _private_tasks(tmp_path, "time-sheet", "expense-report")
+    share_profiles(
+        tmp_path,
+        ["time-sheet", "expense-report"],
+        "work-entra",
+        account="me@example.com",
+        write=True,
+    )
+
+    rows = {p.task: p for p in list_profiles(tmp_path)}
+    entries = {
+        e["task"]: e
+        for e in task_status(tmp_path, None, count_pages=lambda endpoint: 0)["profiles"]
+    }
+
+    assert rows["expense-report"].unused is True and rows["work-entra"].unused is False
+    assert "unused private folder" in entries["expense-report"]["note"]
+    assert "profile delete expense-report" in entries["expense-report"]["note"]
