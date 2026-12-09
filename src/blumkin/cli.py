@@ -76,6 +76,7 @@ from blumkin.browser.actions import (
     SignInTimeoutError,
     UploadBlockedError,
     address_task,
+    cell_row_task,
     cell_task,
     clear_cache_task,
     click_task,
@@ -5417,7 +5418,7 @@ def browser_press(
 @browser.command("cell", epilog=help_text.BROWSER_CELL_EPILOG)
 @click.argument("task")
 @click.argument("row")
-@click.argument("column")
+@click.argument("column", required=False)
 @click.argument("value", required=False)
 @click.option(
     "--grid",
@@ -5427,35 +5428,58 @@ def browser_press(
     show_default=True,
     help="Which data grid on the page, counting from 1.",
 )
+@click.option(
+    "--quiet",
+    "quiet",
+    is_flag=True,
+    help="Leave out the untrusted-page-text reminder (injection warnings are still shown).",
+)
 @click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
 @click.pass_context
 def browser_cell(
     ctx: click.Context,
     task: str,
     row: str,
-    column: str,
+    column: str | None,
     value: str | None,
     grid: int,
+    quiet: bool,
     as_json_flag: bool,
 ) -> None:
-    """Read or edit one cell of an Oracle JET data grid, reached by its row and column."""
+    """Read or edit one cell of an Oracle JET data grid; with no COLUMN, read the whole row."""
     as_json = _as_json(ctx, as_json_flag)
     try:
-        payload = cell_task(load_browser_setup(), task, row, column, value, grid=grid)
+        if column is None:
+            payload = cell_row_task(load_browser_setup(), task, row, grid=grid)
+        else:
+            payload = cell_task(load_browser_setup(), task, row, column, value, grid=grid)
     except Exception as exc:  # noqa: BLE001 - _browser_fail owns the mapping
         _browser_fail(exc, as_json=as_json, task=task)
     if as_json:
         emit_json(payload)
         return
-    cell = payload["cell"]
-    verb = "edited" if payload["edited"] else "read"
-    lines = [
-        f"{task}: {verb} row {cell['row']} ({sanitize_terminal(cell['row_label'])}), "
-        f"column {cell['column']} ({sanitize_terminal(cell['column_label'])}): "
-        f"{sanitize_terminal(cell['text'])!r}"
-    ]
+    lines: list[str]
+    if column is None:
+        lines = [
+            f"{task}: read row {payload['row']} ({sanitize_terminal(payload['row_label'])}), "
+            f"{len(payload['cells'])} column(s)"
+        ]
+        lines.extend(
+            f"  {sanitize_terminal(c['column_label']) or c['column']}: "
+            f"{sanitize_terminal(c['text'])}"
+            for c in payload["cells"]
+        )
+    else:
+        cell = payload["cell"]
+        verb = "edited" if payload["edited"] else "read"
+        lines = [
+            f"{task}: {verb} row {cell['row']} ({sanitize_terminal(cell['row_label'])}), "
+            f"column {cell['column']} ({sanitize_terminal(cell['column_label'])}): "
+            f"{sanitize_terminal(cell['text'])!r}"
+        ]
     lines.extend(format_injection_warning_banner(payload["injection_warning"]))
-    lines.append(payload["untrusted"])
+    if not quiet:
+        lines.append(payload["untrusted"])
     emit_lines(lines)
 
 

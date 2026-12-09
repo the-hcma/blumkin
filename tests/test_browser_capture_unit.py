@@ -671,6 +671,20 @@ def test_a_page_that_loaded_another_document_during_the_capture_is_not_kept(
     assert not list((tmp_path / "captures" / "time-sheet").glob("*.png"))  # and never saved
 
 
+def test_the_changed_page_refusal_says_to_wait_for_the_page_to_settle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    holder = _use(monkeypatch, _APP)
+    holder.signatures = [(("main", "doc-1"),), (("main", "doc-2"),)]
+
+    with pytest.raises(BrowserActionError) as excinfo:
+        capture.screenshot_task(_setup(tmp_path), "time-sheet")
+
+    message = str(excinfo.value)
+    assert "wait for the page to settle" in message
+    assert "run the screenshot again" in message
+
+
 def test_a_new_frame_in_the_page_during_the_capture_is_not_kept(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
