@@ -513,7 +513,7 @@ def test_page_titles_are_cleaned_like_the_window_title() -> None:
 
     assert shows_any_page("Report 1 2 - Edge", ["Report\t1\n2"])
     long_title = "x" * 300
-    assert shows_any_page(f"{'x' * 200} - Edge", [long_title])
+    assert shows_any_page(f"{long_title} - Edge", [long_title])
     assert not shows_any_page("GitHub - Edge", ["Expense Report"])
     assert not shows_any_page("Anything", [""])
 
@@ -599,28 +599,36 @@ def test_a_page_whose_title_is_its_address_leaves_the_process_id_to_decide(
     assert seen == [os.getpid()]
 
 
-@pytest.mark.parametrize("length", [190, 196, 197, 198, 199, 200])
-@pytest.mark.parametrize("separator", [" - Edge", " and 2 more pages - Edge"])
-def test_a_title_near_the_length_limit_still_matches(length: int, separator: str) -> None:
-    from blumkin.browser.window import _clean, shows_any_page
-
-    title = "x" * length
-    assert shows_any_page(_clean(title + separator), [title])
-    assert not shows_any_page(_clean("y" + title + separator), [title])
-
-
-def test_a_cut_window_title_must_still_agree_with_the_decoration() -> None:
+@pytest.mark.parametrize("length", [181, 182, 190, 199, 200, 201, 250])
+@pytest.mark.parametrize(
+    "separator", [" - Edge", " and 1 more page - Edge", " and 2 more pages - Edge"]
+)
+def test_a_long_title_with_a_decoration_matches_whole(length: int, separator: str) -> None:
     from blumkin.browser.window import shows_any_page
 
-    title = "x" * 199
-    assert shows_any_page(title + " ", [title])
-    assert not shows_any_page(title + "y", [title])
-    assert not shows_any_page("x" * 198 + "y" + "z", [title])
+    title = "x" * length
+    assert shows_any_page(title + separator, [title])
+    assert not shows_any_page("y" + title + separator, [title])
 
 
-def test_a_page_title_cut_at_a_space_still_matches() -> None:
-    from blumkin.browser.window import _clean, shows_any_page
+def test_long_titles_that_differ_late_do_not_match() -> None:
+    from blumkin.browser.window import shows_any_page
+
+    prefix = "p" * 200
+    assert not shows_any_page(prefix + " for Bob - Edge", [prefix + " for Alice"])
+    assert shows_any_page(prefix + " for Alice - Edge", [prefix + " for Alice"])
+
+
+def test_a_page_title_with_trailing_space_cut_text_still_matches() -> None:
+    from blumkin.browser.window import shows_any_page
 
     title = "x" * 199 + " yy"
-    assert shows_any_page(_clean(title + " - Edge"), [title])
-    assert not shows_any_page(_clean("z" + title + " - Edge"), [title])
+    assert shows_any_page(title + " - Edge", [title])
+    assert not shows_any_page("z" + title + " - Edge", [title])
+
+
+def test_the_full_window_title_is_not_cut() -> None:
+    run = _Runner(stdout="x" * 300 + "\n")
+
+    assert len(window_title(4242, full=True, platform="darwin", run=run) or "") == 300
+    assert len(window_title(4242, platform="darwin", run=run) or "") == 200

@@ -113,45 +113,46 @@ def shows_any_page(shown: str, page_titles: list[str]) -> bool:
     A browser shows `<page title> - <profile> - <browser>`, or `<page title> and N more pages -
     ...` when the window has several tabs. After the page title only that decoration may follow
     (`Old Expense Report - Edge`, `Expense Report android - Edge` and `Expense Report and tax
-    history - Edge` do not show a page titled `Expense Report`). The window title is cut at the
-    length limit (and a trailing space is dropped after the cut), so a decoration may be cut
-    short, but only when the window is that long.
+    history - Edge` do not show a page titled `Expense Report`). Both sides are compared whole
+    (whitespace normalized, never cut to the display length), so two long titles that differ
+    only late do not pass for each other.
     """
-    window = _clean(shown)
-    for title in (_clean(t).rstrip() for t in page_titles):
-        if title and window.startswith(title):
-            if _is_decoration(window[len(title) :], cut=len(window) >= _MAX_TITLE_CHARS - 1):
-                return True
+    window = _normalize(shown)
+    for title in (_normalize(t) for t in page_titles):
+        if title and window.startswith(title) and _is_decoration(window[len(title) :]):
+            return True
     return False
 
 
-def window_title(pid: int, *, platform: str | None = None, run: Runner | None = None) -> str | None:
-    """The title of the process's first window, or None when it cannot be read (best effort)."""
+def window_title(
+    pid: int, *, full: bool = False, platform: str | None = None, run: Runner | None = None
+) -> str | None:
+    """The title of the process's first window, or None when it cannot be read (best effort).
+
+    `full` keeps the whole title (to compare it), where the default cuts it to a display length.
+    """
     try:
         _require_supported(platform)
-        return _clean(_osascript(_TITLE_SCRIPT, pid, run))
+        text = _osascript(_TITLE_SCRIPT, pid, run)
+        return _normalize(text) if full else _clean(text)
     except Exception:  # noqa: BLE001 - best effort: a title is never worth a traceback
         return None
 
 
-def _is_decoration(tail: str, *, cut: bool) -> bool:
-    """Whether `tail`, what follows a page title in a window title, is the browser's own.
-
-    `cut` says the window title was cut at the length limit, the only case where the decoration
-    may be unfinished: it must then still be the start of ` - ` or ` and N more pages - `.
-    """
-    if not tail or tail.startswith(" - ") or _MORE_PAGES.match(tail):
-        return True
-    if not cut:
-        return False
-    generic = re.sub(r"\d+", "#", tail)
-    return any(form.startswith(generic) for form in (" - ", " and # more pages - "))
+def _is_decoration(tail: str) -> bool:
+    """Whether `tail`, what follows a page title in a window title, is the browser's own."""
+    return not tail or tail.startswith(" - ") or _MORE_PAGES.match(tail) is not None
 
 
 def _clean(text: str) -> str:
     """One short printable line: window titles are page text, so no control characters."""
+    return _normalize(text)[:_MAX_TITLE_CHARS]
+
+
+def _normalize(text: str) -> str:
+    """One printable line with whitespace collapsed, at any length."""
     kept = "".join(char if char.isprintable() else " " for char in text)
-    return " ".join(kept.split())[:_MAX_TITLE_CHARS]
+    return " ".join(kept.split())
 
 
 def _osascript(script: str, pid: int, run: Runner | None) -> str:
