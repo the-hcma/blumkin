@@ -256,9 +256,13 @@ class _Page:
 
     def evaluate(self, script: str, arg: Any = None) -> Any:
         self.calls.append(("evaluate", arg))
+        if isinstance(arg, dict) and set(arg) == {"hosts"}:
+            return self.access_blocked_result
         assert isinstance(arg, dict) and "click" in arg, "only the click pass uses evaluate"
         self.calls.append(("tile-click", tuple(arg["names"])))
         return [self.click_outcome, None, 1, []]
+
+    access_blocked_result = False
 
     def evaluate_handle(self, script: str, arg: Any = None) -> Any:
         self.calls.append(("evaluate_handle", arg))
@@ -5313,3 +5317,27 @@ def test_a_data_frame_is_still_refused_at_once_not_waited_for() -> None:
     with pytest.raises(BrowserActionError) as excinfo:
         driver._scope(_frame_target("a.example.com", frame=1))  # noqa: SLF001
     assert "SECRET" not in str(excinfo.value)
+
+
+def test_access_blocked_asks_the_page_and_returns_only_a_yes_or_no() -> None:
+    pw, driver = _driver()
+    pw.page.access_blocked_result = True
+
+    assert driver.access_blocked(["login.example.net"]) is True
+
+    assert ("evaluate", {"hosts": ["login.example.net"]}) in pw.page.calls
+    pw.page.access_blocked_result = False
+    assert driver.access_blocked(["login.example.net"]) is False
+
+
+def test_access_blocked_treats_a_page_in_transition_as_not_blocked() -> None:
+    pw, driver = _driver()
+
+    def torn_down(script: str, arg: Any = None) -> Any:
+        raise PlaywrightError(
+            "Execution context was destroyed, most likely because of a navigation"
+        )
+
+    pw.page.evaluate = torn_down
+
+    assert driver.access_blocked(["login.example.net"]) is False

@@ -66,6 +66,7 @@ from blumkin.browser.actions import (
     MAX_GRID_ROWS,
     MAX_READ_CHARS,
     MAX_READ_LIMIT,
+    AccessBlockedError,
     AddressNotAuthorizedError,
     AddressNotSetError,
     DownloadBlockedError,
@@ -1117,6 +1118,14 @@ def _browser_fail(exc: BaseException, *, as_json: bool, task: str) -> NoReturn:
         slug, code = "upload_blocked", EXIT_OTHER
     elif isinstance(exc, DownloadBlockedError):
         slug, code = "download_blocked", EXIT_OTHER
+    elif isinstance(exc, AccessBlockedError):
+        slug, code = "access_blocked", EXIT_OTHER
+        hint = (
+            "Sign the profile's browser in to the work account (profile icon, Sign in, the "
+            "account, MFA), then run the original `blumkin browser goto "
+            f"{task or 'TASK'}` command again, with its URL if it had one; blumkin never types "
+            "credentials."
+        )
     elif isinstance(exc, SignInTimeoutError):
         slug, code = "sign_in_timeout", EXIT_OTHER
         hint = (

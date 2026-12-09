@@ -179,6 +179,8 @@ class BrowserDriver(Protocol):
         self, text: str, role: str = "row", nth: int | None = None, prefix: bool = False
     ) -> None: ...
 
+    def access_blocked(self, hosts: Sequence[str]) -> bool: ...
+
     def pick_account(
         self,
         email: str,
@@ -1599,6 +1601,22 @@ class PlaywrightDriver:
             text=text,
             injection_warning=scan_for_injection(text, location="frame.text").to_payload(),
         )
+
+    def access_blocked(self, hosts: Sequence[str]) -> bool:
+        """Whether the page is an identity provider's "you cannot access this right now" block.
+
+        Decided on the page itself and only a yes or no leaves it: the page must be https on
+        one of ``hosts`` (the sign-in hosts) and show the Conditional Access block wording. No
+        page text is returned, so nothing from the identity provider's page reaches the caller.
+        """
+        self._require_open()
+        try:
+            with self._bounded(self._timeout_s, "check the sign-in page for an access block"):
+                return bool(self._page.evaluate(_ACCESS_BLOCKED_JS, {"hosts": list(hosts)}))
+        except _playwright_error():
+            # The page is often between redirects when this runs ("Execution context was
+            # destroyed"): that is not a block, and a sign-in in progress must not abort.
+            return False
 
     def pick_account(
         self,
@@ -3809,6 +3827,8 @@ class RawBrowserDriver(Protocol):
         vet: Callable[[ControlInfo], None],
     ) -> None: ...
 
+    def access_blocked(self, hosts: Sequence[str]) -> bool: ...
+
     def pick_account(
         self,
         email: str,
@@ -4219,6 +4239,19 @@ _SCROLL_TOP_JS = (
 _SELECTED_TEXT_JS = (
     "(e) => e.selectedOptions && e.selectedOptions[0] ? e.selectedOptions[0].label : ''"
 )
+
+#: The Conditional Access block page: https on a listed sign-in host, showing the "you cannot
+#: access this right now" wording. Returns a boolean; no page text leaves the page.
+_ACCESS_BLOCKED_JS = r"""(args) => {
+  const strip = (h) => h.toLowerCase().replace(/\.+$/, '');
+  const hostMatch = (host, p) => p.startsWith('*.')
+    ? (host.endsWith(p.slice(1)) && host.length > p.length - 1) : host === p;
+  const here = strip(location.hostname);
+  if (location.protocol !== 'https:' || !args.hosts.some((p) => hostMatch(here, p))) return false;
+  const text = String((document.body && document.body.innerText) || '')
+    .replace(/\s+/g, ' ').toLowerCase();
+  return text.includes('you cannot access this right now');
+}"""
 
 #: Finds the one account tile for an address on an identity provider's picker; run on the page.
 #: Returns [status, element, count] (see `AccountPick`). The page must be https on a listed
