@@ -46,6 +46,7 @@ class _Raw:
         self.calls: list[tuple[object, ...]] = []
         #: The names a picked tile shows the guard's vet callback.
         self.tile_names: list[str] = ["ada@example.com"]
+        self.blocked_page = False
         self.controls: dict[str, ControlInfo] = {}
         #: The text of the dropdown option `edit_cell` would click, shown to the name check.
         self.cell_option: str | None = None
@@ -280,6 +281,10 @@ class _Raw:
         self, task: str, hosts: Sequence[str] = (), blocked: Sequence[str] = ()
     ) -> None:
         self.marks.append((task, tuple(hosts), tuple(blocked)))
+
+    def access_blocked(self, hosts: Sequence[str]) -> bool:
+        self.calls.append(("access_blocked", tuple(hosts)))
+        return self.blocked_page
 
     def pick_account(
         self,
@@ -913,6 +918,7 @@ def test_the_public_surface_has_no_way_to_finalize_a_form() -> None:
         "click",
         "dismiss",
         "download",
+        "access_blocked",
         "close",
         "edit_cell",
         "fill",

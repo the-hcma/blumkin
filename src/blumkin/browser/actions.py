@@ -184,6 +184,14 @@ class SignInTimeoutError(HostBlockedError):
     """The page was still on the identity provider's sign-in page when the wait ended."""
 
 
+class AccessBlockedError(SignInTimeoutError):
+    """The identity provider ended on its "You cannot access this right now" page.
+
+    The sign-in itself worked, but a Conditional Access policy refuses it because the
+    profile's browser is not signed in to the account (issues #837, #910).
+    """
+
+
 class SignInNotAuthorizedError(BrowserActionError):
     """The task did not set `sign_in_account = true`, or the profile has no account address."""
 
@@ -939,6 +947,7 @@ def sign_in_task(
         ):
             picked = driver.pick_account(email.strip(), sign_in_hosts, hosts)
             if picked.status != "ok":
+                _raise_if_access_blocked(driver, sign_in_hosts, urlsplit(driver.url).hostname or "")
                 reason = _PICK_REFUSALS.get(picked.status, "the page was not recognized")
                 count = f" ({picked.tiles})" if picked.status == "ambiguous" else ""
                 raise SignInRefusedError(
@@ -2463,6 +2472,8 @@ def _wait_through_sign_in(
     while now() - started < wait_s:
         sleep(SIGN_IN_POLL_S)
         host = host_of(driver.url)
+        if host_allowed(host, sign_in_hosts):
+            _raise_if_access_blocked(driver, sign_in_hosts, host)
         if on_wait is not None and not notified and host_allowed(host, sign_in_hosts):
             # Still on the identity provider after a poll: the user is needed (a silent hop
             # that forwards at once does not pull the window to the front).
@@ -2473,10 +2484,31 @@ def _wait_through_sign_in(
             return now() - started, waiting_on
         if not host_allowed(host, sign_in_hosts):
             return now() - started, waiting_on  # left for elsewhere: the host check reports it
+    _raise_if_access_blocked(driver, sign_in_hosts, host)
     raise SignInTimeoutError(
         f"Expected the page to leave the sign-in page {host!r} for an allowed host within "
         f"{wait_s:g} seconds, got none; sign in by hand in the browser window, then run the "
         "command again"
+    )
+
+
+def _raise_if_access_blocked(
+    driver: GuardedDriver, sign_in_hosts: Sequence[str], host: str
+) -> None:
+    """Stop with the specific remedy when the sign-in page is a Conditional Access block.
+
+    Only a yes or no comes back from the page, so nothing the identity provider shows is read
+    into the result; the text of this message is blumkin's own.
+    """
+    if not driver.access_blocked(sign_in_hosts):
+        return
+    raise AccessBlockedError(
+        f"Expected the sign-in to reach an allowed host, got the identity provider's "
+        f'"You cannot access this right now" page on {host!r}: the sign-in worked, but a '
+        "Conditional Access policy refuses it because this profile's browser is not signed in "
+        "to the account. In the browser window use the profile icon, choose Sign in, pick the "
+        "account and finish the MFA prompt, then run the command again (blumkin never types "
+        "credentials)"
     )
 
 

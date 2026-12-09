@@ -1011,6 +1011,11 @@ not wait for you to click your own tile. It needs `sign_in_account = true` in th
 `[browser.tasks.TASK]` table (which must declare `allowed_hosts`) and the account address on
 the profile (`profiles set-email`).
 
+If the sign-in ends on the identity provider's "You cannot access this right now" page (a
+Conditional Access block: the browser itself is not signed in to the account), `goto` and
+`sign-in` stop with `access_blocked` and the remedy: sign the profile's browser in (profile
+icon, Sign in, the account, MFA), then run `goto` again. Only a yes or no is read from the page.
+
 It clicks one tile and only when it is sure: the page must be https on a sign-in host (the
 built-in ones and the task's `sign_in_hosts`) that is not one of the task's own sites, show no
 field to type into (a password, a code), and have exactly one tile for the address (the

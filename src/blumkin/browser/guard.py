@@ -452,6 +452,10 @@ class GuardedDriver:
         extra: dict[str, Any] = {"frame": frame} if frame is not None else {}
         self._raw.checked_pick(text, role, vet, nth=nth, prefix=prefix, **extra)
 
+    def access_blocked(self, hosts: Sequence[str]) -> bool:
+        """Whether the page is an identity provider's access-block page (a yes or no only)."""
+        return self._raw.access_blocked(hosts)
+
     def pick_account(
         self,
         email: str,

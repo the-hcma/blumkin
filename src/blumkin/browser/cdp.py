@@ -179,6 +179,8 @@ class BrowserDriver(Protocol):
         self, text: str, role: str = "row", nth: int | None = None, prefix: bool = False
     ) -> None: ...
 
+    def access_blocked(self, hosts: Sequence[str]) -> bool: ...
+
     def pick_account(
         self,
         email: str,
@@ -1599,6 +1601,20 @@ class PlaywrightDriver:
             text=text,
             injection_warning=scan_for_injection(text, location="frame.text").to_payload(),
         )
+
+    def access_blocked(self, hosts: Sequence[str]) -> bool:
+        """Whether the page is an identity provider's "you cannot access this right now" block.
+
+        Decided on the page itself and only a yes or no leaves it: the page must be https on
+        one of ``hosts`` (the sign-in hosts) and show the Conditional Access block wording. No
+        page text is returned, so nothing from the identity provider's page reaches the caller.
+        """
+        self._require_open()
+        try:
+            with self._bounded(self._timeout_s, "check the sign-in page for an access block"):
+                return bool(self._page.evaluate(_ACCESS_BLOCKED_JS, {"hosts": list(hosts)}))
+        except _playwright_error() as exc:
+            raise self._action_error("check the sign-in page for an access block", exc) from exc
 
     def pick_account(
         self,
@@ -3809,6 +3825,8 @@ class RawBrowserDriver(Protocol):
         vet: Callable[[ControlInfo], None],
     ) -> None: ...
 
+    def access_blocked(self, hosts: Sequence[str]) -> bool: ...
+
     def pick_account(
         self,
         email: str,
@@ -4227,6 +4245,17 @@ _SELECTED_TEXT_JS = (
 #: labels, titles, referenced labels) hold the address as a whole token and no other address,
 #: carry no word such as remove, sign out, send, code, confirm or allow, and link nowhere off
 #: the listed hosts. Anything with `@` in a name must be exactly the address.
+_ACCESS_BLOCKED_JS = r"""(args) => {
+  const strip = (h) => h.toLowerCase().replace(/\.+$/, '');
+  const hostMatch = (host, p) => p.startsWith('*.')
+    ? (host.endsWith(p.slice(1)) && host.length > p.length - 1) : host === p;
+  const here = strip(location.hostname);
+  if (location.protocol !== 'https:' || !args.hosts.some((p) => hostMatch(here, p))) return false;
+  const text = String((document.body && document.body.innerText) || '')
+    .replace(/\s+/g, ' ').toLowerCase();
+  return text.includes('you cannot access this right now');
+}"""
+
 _PICK_ACCOUNT_JS = r"""(args) => {
   const lower = (t) => String(t || '').replace(/[A-Z]/g, (c) => c.toLowerCase());
   const want = lower(args.email);

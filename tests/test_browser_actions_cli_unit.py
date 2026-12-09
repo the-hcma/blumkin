@@ -48,6 +48,8 @@ class _Raw:
         #: Each `pick_account` call, and what it answers (default: one tile, clicked).
         self.picks: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = []
         self.pick_result = AccountPick("ok", 1)
+        #: Whether the page shows the Conditional Access block (what `access_blocked` answers).
+        self.blocked_page = False
         #: What `upload` reports back about the page (default: the file is shown).
         self.upload_result: UploadObservation | None = None
         self.closed = 0
@@ -437,6 +439,9 @@ class _Raw:
         self, task: str, hosts: Sequence[str] = (), blocked: Sequence[str] = ()
     ) -> None:
         self.marks.append((task, tuple(hosts), tuple(blocked)))
+
+    def access_blocked(self, hosts: Sequence[str]) -> bool:
+        return self.blocked_page
 
     def pick_account(
         self,
@@ -6685,3 +6690,86 @@ def test_a_frame_on_a_sign_in_host_is_not_driven_even_with_no_hosts_declared(
     target = raw.targets[0]
     assert target.is_allowed("login.microsoftonline.com") is False
     assert target.is_allowed("erp.example.com") is True
+
+
+def test_goto_stops_at_once_with_the_remedy_when_the_sign_in_ends_on_an_access_block(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    from blumkin.browser.actions import AccessBlockedError, goto_task
+    from blumkin.config import load_browser_setup
+
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.url_script = [_IDP, _IDP, _IDP, _IDP]
+    raw.blocked_page = True
+    clock = _Clock()
+
+    with pytest.raises(AccessBlockedError) as excinfo:
+        goto_task(
+            load_browser_setup(), "expense-report", _FORM,
+            sign_in_wait_s=120.0, sleep=clock.sleep, now=clock.now,
+        )  # fmt: skip
+
+    message = str(excinfo.value)
+    assert "You cannot access this right now" in message
+    assert "profile icon" in message and "never types credentials" in message
+    assert clock.sleeps == 1  # not the whole wait: the first poll recognised the page
+
+
+def test_goto_keeps_waiting_on_a_sign_in_page_that_is_not_an_access_block(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    from blumkin.browser.actions import SignInTimeoutError, goto_task
+    from blumkin.config import load_browser_setup
+
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.url_script = [_IDP]
+    clock = _Clock()
+
+    with pytest.raises(SignInTimeoutError) as excinfo:
+        goto_task(
+            load_browser_setup(), "expense-report", _FORM,
+            sign_in_wait_s=3.0, sleep=clock.sleep, now=clock.now,
+        )  # fmt: skip
+
+    assert type(excinfo.value) is SignInTimeoutError
+
+
+def test_goto_command_reports_an_access_block_with_its_own_error_and_hint(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.lands_on = _IDP
+    raw.blocked_page = True
+
+    result = _run("browser", "goto", "expense-report", _FORM, "--sign-in-wait", "5")
+
+    assert result.exit_code != EXIT_SUCCESS
+    assert "access_blocked" in result.output
+    assert "profile icon" in result.output
+
+
+def test_sign_in_names_an_access_block_instead_of_a_generic_refusal(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    _authorize_sign_in(_config_dir)
+    raw.pick_result = AccountPick("unsupported", 0)
+    raw.blocked_page = True
+
+    result = _run("browser", "sign-in", "expense-report", "--wait", "0")
+
+    assert result.exit_code != EXIT_SUCCESS
+    assert "access_blocked" in result.output
+    assert "something to be typed" not in result.output
+    assert not any(call[0] in ("fill", "upload", "press") for call in raw.calls)
+
+
+def test_sign_in_still_refuses_a_page_that_is_not_an_access_block(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    _authorize_sign_in(_config_dir)
+    raw.pick_result = AccountPick("unsupported", 0)
+
+    result = _run("browser", "sign-in", "expense-report", "--wait", "0")
+
+    assert result.exit_code != EXIT_SUCCESS
+    assert "sign_in_refused" in result.output
