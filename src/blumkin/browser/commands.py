@@ -7,6 +7,7 @@ envelope and exit codes.
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -159,7 +160,7 @@ def _require_task_window(
     """
     for attempt in range(2):
         titles = page_titles(session.endpoint)
-        if not titles or any(title.strip() in _BLANK_TITLES for title in titles):
+        if not titles or any(_is_unusable_title(title) for title in titles):
             return
         shown = window_title(session.pid)
         if not shown or shows_any_page(shown, titles):
@@ -170,6 +171,14 @@ def _require_task_window(
         f"Expected the window of the task browser (process {session.pid}), got none: its window "
         "does not show any of the task's pages, so no window was raised; find the browser "
         "window by hand"
+    )
+
+
+def _is_unusable_title(title: str) -> bool:
+    """A blank page, or one with no title yet: DevTools then reports its address as the title."""
+    text = title.strip()
+    return (
+        text in _BLANK_TITLES or re.match(r"^[a-z][a-z0-9+.-]*://", text, re.IGNORECASE) is not None
     )
 
 

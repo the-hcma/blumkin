@@ -534,3 +534,61 @@ def test_the_window_title_is_not_read_when_no_page_has_a_usable_title(
 
     assert _run("browser", "raise", "expense-report").exit_code == EXIT_SUCCESS
     assert reads == []
+
+
+def test_a_longer_unrelated_title_does_not_show_the_page() -> None:
+    from blumkin.browser.window import shows_any_page
+
+    assert shows_any_page("Expense Report - Edge", ["Expense Report"])
+    assert shows_any_page("Expense Report and 2 more pages - Work - Edge", ["Expense Report"])
+    assert shows_any_page("Expense Report", ["Expense Report"])
+    assert not shows_any_page("Old Expense Report - Edge", ["Expense Report"])
+
+
+def test_page_titles_keep_pages_only_decode_entities_and_fill_blanks() -> None:
+    from blumkin.browser.cdp import page_titles
+
+    targets = [
+        {"type": "page", "title": "R&amp;D"},
+        {"type": "service_worker", "title": "worker"},
+        {"type": "page"},
+    ]
+    assert page_titles("http://127.0.0.1:1", fetch=lambda e, t: targets) == ["R&D", ""]
+
+
+def test_page_titles_unknown_when_the_endpoint_cannot_be_read() -> None:
+    from blumkin.browser.cdp import page_titles
+
+    def boom(endpoint: str, timeout: float) -> Any:
+        raise OSError("down")
+
+    assert page_titles("http://127.0.0.1:1", fetch=boom) is None
+    assert page_titles("http://example.com:1", fetch=boom) is None
+
+
+def test_an_unreachable_endpoint_leaves_the_process_id_to_decide(
+    _config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_session(create_profile(_config_dir, "expense-report").path, _SESSION)
+    seen = _fake_raise(monkeypatch)
+
+    def down(endpoint: str, timeout_s: float) -> Any:
+        raise OSError("down")
+
+    monkeypatch.setattr("blumkin.browser.cdp._fetch_targets", down)
+    monkeypatch.setattr("blumkin.browser.commands.window_title", lambda pid, **_kw: "Other - Edge")
+
+    assert _run("browser", "raise", "expense-report").exit_code == EXIT_SUCCESS
+    assert seen == [os.getpid()]
+
+
+def test_a_page_whose_title_is_its_address_leaves_the_process_id_to_decide(
+    _config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_session(create_profile(_config_dir, "expense-report").path, _SESSION)
+    seen = _titles(
+        monkeypatch, "https://login.microsoftonline.com/common/oauth2", window="Sign in - Edge"
+    )
+
+    assert _run("browser", "raise", "expense-report").exit_code == EXIT_SUCCESS
+    assert seen == [os.getpid()]

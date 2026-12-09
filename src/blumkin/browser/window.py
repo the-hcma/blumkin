@@ -105,8 +105,21 @@ def raise_window(
 
 
 def shows_any_page(shown: str, page_titles: list[str]) -> bool:
-    """Whether the window title `shown` contains one of the page titles, both cleaned alike."""
-    return any(clean and clean in shown for clean in (_clean(title) for title in page_titles))
+    """Whether the window title `shown` starts with one of the page titles, both cleaned alike.
+
+    A browser shows `<page title> - <profile> - <browser>` (and `<page title> and N more pages
+    - ...`), so the page title must be the whole leading part: `Old Expense Report - Edge` does
+    not show a page titled `Expense Report`. A title cut at the length limit matches by prefix.
+    """
+    window = _clean(shown)
+    for title in (_clean(t) for t in page_titles):
+        if not title:
+            continue
+        if window == title or window.startswith((f"{title} - ", f"{title} and ")):
+            return True
+        if len(title) >= _MAX_TITLE_CHARS and window.startswith(title[:_MAX_TITLE_CHARS]):
+            return True
+    return False
 
 
 def window_title(pid: int, *, platform: str | None = None, run: Runner | None = None) -> str | None:

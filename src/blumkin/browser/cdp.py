@@ -20,6 +20,7 @@ import contextlib
 import dataclasses
 import decimal
 import functools
+import html
 import io
 import json
 import math
@@ -3958,7 +3959,8 @@ def page_titles(
         targets = (fetch or _fetch_targets)(endpoint, wait)
     except BrowserAttachError, OSError, ValueError:
         return None
-    return [str(t.get("title") or "") for t in targets if t.get("type") == "page"]
+    # Chromium HTML-escapes the title in its discovery list (`R&D` arrives as `R&amp;D`).
+    return [html.unescape(str(t.get("title") or "")) for t in targets if t.get("type") == "page"]
 
 
 def clamp_wait(seconds: float) -> float:
