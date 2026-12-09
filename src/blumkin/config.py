@@ -180,7 +180,7 @@ class BrowserIdentityProfile:
     Only the folder is shared: each task keeps its own `[browser.tasks.<task>]` limits.
     """
 
-    #: The account every task using the profile belongs to (a label: the sign-in name).
+    #: The account every task using the profile belongs to: its sign-in address.
     account: str
 
 
@@ -192,8 +192,8 @@ class BrowserTaskPolicy:
     #: checkbox that is not a finalizing or destructive action or in `extra_deny_names`, without
     #: declaring it. Buttons and menu items must still be declared in `allowed_controls`.
     allow_all_controls: bool = False
-    #: The account the task works with (a label). With `profile` it must equal the shared
-    #: profile's account, so a task of another account cannot be put into the folder (#917).
+    #: The account the task works with (its sign-in address). With `profile` it must equal the
+    #: shared profile's account, so a task of another account cannot be put into the folder (#917).
     account: str = ""
     #: Exact accessible names of the controls the task may click.
     allowed_controls: tuple[str, ...] = ()
@@ -1071,7 +1071,12 @@ def _browser_identity_profiles(raw: Any) -> dict[str, BrowserIdentityProfile]:
                 f"{prefix}.account must name the account the tasks share (for example the "
                 f"sign-in name) in config.toml, got {account!r}"
             )
-        domain = account.strip().lower().rpartition("@")[2]
+        local, _, domain = account.strip().lower().rpartition("@")
+        if not local or "." not in domain:
+            raise ProviderConfigError(
+                f"{prefix}.account must be the sign-in address of the account the tasks share "
+                f"(an email address) in config.toml, got {account!r}"
+            )
         if domain in _PERSONAL_MAIL_DOMAINS:
             raise ProviderConfigError(
                 f"{prefix}.account is a personal account ({account.strip()!r}); a shared browser "

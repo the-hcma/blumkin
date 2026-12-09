@@ -502,17 +502,6 @@ _STALE_STAGING_S = 3600.0
 _TASK_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 
 
-@contextlib.contextmanager
-def _attach_lock(profile_dir: Path) -> Iterator[None]:
-    """Hold the attach-list lock briefly (blocks): the list is read and rewritten under it."""
-    fd = os.open(profile_dir / ATTACH_LOCK_FILENAME, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
-    finally:
-        os.close(fd)
-
-
 def _has_marker(path: Path) -> bool:
     marker = path / MARKER_FILENAME
     return marker.is_file() and not marker.is_symlink()

@@ -36,7 +36,7 @@ def _config(tmp_path: Path, text: str) -> None:
 
 _SHARED = """
 [browser.profiles.work-entra]
-account = "sign-in-name"
+account = "me@example.com"
 
 [browser.tasks.time-sheet]
 profile = "work-entra"
@@ -105,7 +105,7 @@ def test_a_shared_folder_is_refused_inside_a_git_working_tree(tmp_path: Path) ->
             _SHARED.replace('allowed_controls = ["Save"]', 'account = "other-account"', 1),
             "different accounts",
         ),
-        (_SHARED.replace("sign-in-name", "someone@gmail.com", 1), "personal account"),
+        (_SHARED.replace("me@example.com", "someone@gmail.com", 1), "personal account"),
         (_SHARED.replace("work-entra]", "time-sheet]", 1), "has the name of a task"),
     ],
 )
@@ -193,7 +193,7 @@ def test_share_shows_the_plan_without_yes(tmp_path: Path) -> None:
     before = (tmp_path / "config.toml").read_text()
 
     plan = share_profiles(
-        tmp_path, ["time-sheet", "expense-report"], "work-entra", account="sign-in-name"
+        tmp_path, ["time-sheet", "expense-report"], "work-entra", account="me@example.com"
     )
 
     assert plan["written"] is False and plan["kept"] == "time-sheet"
@@ -205,7 +205,11 @@ def test_share_keeps_one_signed_in_folder_and_points_the_others_at_it(tmp_path: 
     _private_tasks(tmp_path, "time-sheet", "expense-report")
 
     result = share_profiles(
-        tmp_path, ["time-sheet", "expense-report"], "work-entra", account="sign-in-name", write=True
+        tmp_path,
+        ["time-sheet", "expense-report"],
+        "work-entra",
+        account="me@example.com",
+        write=True,
     )
 
     shared = tmp_path / "browser-profiles" / "work-entra"
@@ -225,7 +229,7 @@ def test_share_deletes_the_unused_folders_only_when_asked(tmp_path: Path) -> Non
         tmp_path,
         ["time-sheet", "expense-report"],
         "work-entra",
-        account="sign-in-name",
+        account="me@example.com",
         delete_unused=True,
         write=True,
     )
@@ -236,10 +240,10 @@ def test_share_deletes_the_unused_folders_only_when_asked(tmp_path: Path) -> Non
 @pytest.mark.parametrize(
     ("tasks", "name", "account", "message"),
     [
-        (["time-sheet", "github-admin"], "work-entra", "sign-in-name", "administrator session"),
+        (["time-sheet", "github-admin"], "work-entra", "me@example.com", "administrator session"),
         (["time-sheet", "expense-report"], "work-entra", "someone@gmail.com", "personal account"),
-        (["time-sheet", "missing"], "work-entra", "sign-in-name", "browser profile"),
-        (["time-sheet"], "time-sheet", "sign-in-name", "new name"),
+        (["time-sheet", "missing"], "work-entra", "me@example.com", "browser profile"),
+        (["time-sheet"], "time-sheet", "me@example.com", "new name"),
     ],
 )
 def test_share_refuses_what_does_not_fit(
@@ -259,7 +263,7 @@ def test_share_refuses_while_a_browser_runs(tmp_path: Path) -> None:
 
     with pytest.raises(ShareProfileError, match="closed"):
         share_profiles(
-            tmp_path, ["time-sheet", "expense-report"], "work-entra", account="sign-in-name"
+            tmp_path, ["time-sheet", "expense-report"], "work-entra", account="me@example.com"
         )
 
 
@@ -289,7 +293,7 @@ def test_the_share_command_prints_the_plan_and_needs_yes_to_delete(
     monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
     (tmp_path / "config.toml").write_text('[profiles.default]\nclient_id = "abc-123"\n')
     runner = CliRunner()
-    args = ["browser", "profile", "share", "a", "b", "--as", "w", "--account", "x"]
+    args = ["browser", "profile", "share", "a", "b", "--as", "w", "--account", "x@example.com"]
 
     refused = runner.invoke(main, ["--json", *args, "--delete-unused"])
     assert refused.exit_code != 0 and "--yes" in refused.output
@@ -321,7 +325,7 @@ def test_share_cli_prints_the_plan_then_the_result(
     runner = _cli_env(tmp_path, monkeypatch)
     _private_tasks(tmp_path, "time-sheet", "expense-report")
     args = ["browser", "profile", "share", "time-sheet", "expense-report"]
-    args += ["--as", "work-entra", "--account", "sign-in-name"]
+    args += ["--as", "work-entra", "--account", "me@example.com"]
 
     plan = runner.invoke(main, args)
     done = runner.invoke(main, [*args, "--yes"])
@@ -336,7 +340,11 @@ def test_old_private_folders_can_be_deleted_after_a_share(tmp_path: Path) -> Non
 
     _private_tasks(tmp_path, "time-sheet", "expense-report")
     share_profiles(
-        tmp_path, ["time-sheet", "expense-report"], "work-entra", account="sign-in-name", write=True
+        tmp_path,
+        ["time-sheet", "expense-report"],
+        "work-entra",
+        account="me@example.com",
+        write=True,
     )
 
     delete_task_profile(tmp_path, "expense-report")
@@ -375,7 +383,7 @@ def test_a_failed_config_write_restores_the_marker(
             tmp_path,
             ["time-sheet", "expense-report"],
             "work-entra",
-            account="sign-in-name",
+            account="me@example.com",
             write=True,
         )
 
@@ -396,7 +404,7 @@ def test_a_failed_deletion_is_reported_not_claimed(
         tmp_path,
         ["time-sheet", "expense-report"],
         "work-entra",
-        account="sign-in-name",
+        account="me@example.com",
         delete_unused=True,
         write=True,
     )
@@ -411,7 +419,7 @@ def test_the_plan_refuses_a_folder_inside_a_git_working_tree(tmp_path: Path) -> 
 
     with pytest.raises(ShareProfileError, match="git working tree"):
         share_profiles(
-            tmp_path, ["time-sheet", "expense-report"], "work-entra", account="sign-in-name"
+            tmp_path, ["time-sheet", "expense-report"], "work-entra", account="me@example.com"
         )
 
 
@@ -427,7 +435,7 @@ def test_a_launch_in_progress_blocks_the_move(tmp_path: Path) -> None:
             tmp_path,
             ["time-sheet", "expense-report"],
             "work-entra",
-            account="sign-in-name",
+            account="me@example.com",
             write=True,
         )
 
@@ -609,7 +617,7 @@ def test_an_interrupt_after_the_move_puts_the_folder_back(
             tmp_path,
             ["time-sheet", "expense-report"],
             "work-entra",
-            account="sign-in-name",
+            account="me@example.com",
             write=True,
         )
 
@@ -624,19 +632,19 @@ def test_share_refuses_a_name_the_config_already_declares(tmp_path: Path) -> Non
 
     with pytest.raises(ShareProfileError, match="already declares"):
         share_profiles(
-            tmp_path, ["time-sheet", "expense-report"], "work-entra", account="sign-in-name"
+            tmp_path, ["time-sheet", "expense-report"], "work-entra", account="me@example.com"
         )
 
 
 def test_a_second_share_from_a_stale_snapshot_is_refused(tmp_path: Path) -> None:
     _private_tasks(tmp_path, "time-sheet", "expense-report", "other")
     share_profiles(
-        tmp_path, ["time-sheet", "expense-report"], "first", account="sign-in-name", write=True
+        tmp_path, ["time-sheet", "expense-report"], "first", account="me@example.com", write=True
     )
 
     with pytest.raises(ShareProfileError, match="private profile"):
         share_profiles(
-            tmp_path, ["expense-report", "other"], "second", account="sign-in-name", write=True
+            tmp_path, ["expense-report", "other"], "second", account="me@example.com", write=True
         )
 
     assert (tmp_path / "browser-profiles" / "other").is_dir()
@@ -666,7 +674,7 @@ def test_share_refuses_a_symlinked_config(tmp_path: Path) -> None:
 
     with pytest.raises(ShareProfileError, match="symlink"):
         share_profiles(
-            tmp_path, ["time-sheet", "expense-report"], "work-entra", account="sign-in-name"
+            tmp_path, ["time-sheet", "expense-report"], "work-entra", account="me@example.com"
         )
 
 
@@ -739,3 +747,10 @@ def test_status_and_completion_do_not_offer_the_shared_folder_as_a_task(
 
     assert "work-entra" not in names
     assert "not a task" in entry["note"]
+
+
+def test_a_shared_profile_account_must_be_a_sign_in_address() -> None:
+    import tomllib
+
+    with pytest.raises(ProviderConfigError, match="sign-in address"):
+        _browser_config(tomllib.loads('[browser.profiles.w]\naccount = "sign-in-name"\n'))

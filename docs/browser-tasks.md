@@ -41,10 +41,10 @@ allowed_hosts = ["erp.example.com"]                # optional: narrows `goto` an
 block_background_writes = false                    # optional strict mode, off by default; see below
 use_profile_address = false                        # optional; true lets `browser address` print the profile's address
 profile = "work-entra"                             # optional; use the shared identity profile of that name (see "One signed-in browser for several tasks")
-account = "sign-in-name"                         # optional; the account the task works with (must equal the shared profile's)
+account = "<your sign-in address>"                # optional; the account the task works with (must equal the shared profile's)
 
 [browser.profiles.work-entra]                      # optional: a browser folder shared by the tasks of one account
-account = "sign-in-name"
+account = "<your sign-in address>"                # the sign-in address (an email address) the tasks share
 ```
 
 The `[browser]` and `[browser.tasks.*]` tables go anywhere in `config.toml`, next to your `[profiles.*]` tables. If every command instead fails with `named [profiles.*] layout cannot mix top-level flat keys (browser)` although the file is valid TOML, your blumkin build predates that support (release 1.13.0 and older are such builds, and so are the `[loop]` and `[cron]` tables on them): check `blumkin --version`. `blumkin upgrade` fixes it once it can move you to release 1.14.0 or newer, which accept those tables; until it can, and to try changes that are not released yet, run the checkout with the dev launcher (`scripts/dev/blumkin`, see the `blumkin-dev` skill).
@@ -294,9 +294,9 @@ A link, a tab or a tree item whose name is a noun that only starts like a finali
 
 ## One signed-in browser for several tasks
 
-Every task has its own private browser folder, so each one signs in (SSO, MFA) on its own, even when several tasks use the same account and site (the time sheet and the expense report on one Oracle host). A task can instead use a shared identity profile: declare `[browser.profiles.NAME]` with the `account` it belongs to, and give each task `profile = "NAME"` in its `[browser.tasks.TASK]`. A task without `profile` keeps its private folder.
+Every task has its own private browser folder, so each one signs in (SSO, MFA) on its own, even when several tasks use the same account and site (the time sheet and the expense report on one Oracle host). A task can instead use a shared identity profile: declare `[browser.profiles.NAME]` with the `account` it belongs to (the sign-in address, which `browser sign-in` must pick), and give each task `profile = "NAME"` in its `[browser.tasks.TASK]`. A task without `profile` keeps its private folder.
 
-`blumkin browser profile share TASK... --as NAME --account sign-in-name` moves existing tasks onto one: it keeps one task's signed-in folder as the shared one (`--keep TASK`, default the first), so the saved sign-in is kept (a session the site or the closed browser already dropped still needs signing in again), writes the two config entries, and leaves the other tasks' old folders unused until `--delete-unused --yes` (or `profile delete TASK --yes` for each) removes them. Without `--yes` it only shows the plan. The tasks' browsers must be closed first. `blumkin browser profile create NAME --shared` creates an empty shared folder, and `profile delete NAME --yes` refuses while a task still uses it.
+`blumkin browser profile share TASK... --as NAME --account <your sign-in address>` moves existing tasks onto one: it keeps one task's signed-in folder as the shared one (`--keep TASK`, default the first), so the saved sign-in is kept (a session the site or the closed browser already dropped still needs signing in again), writes the two config entries, and leaves the other tasks' old folders unused until `--delete-unused --yes` (or `profile delete TASK --yes` for each) removes them. Without `--yes` it only shows the plan. The tasks' browsers must be closed first. `blumkin browser profile create NAME --shared` creates an empty shared folder, and `profile delete NAME --yes` refuses while a task still uses it.
 
 What is shared is only the folder (cookies and the signed-in session). Each task keeps its own `allowed_hosts`, `allowed_controls`, `dialog_confirm` and `sign_in_hosts`, enforced when blumkin attaches. Edge allows one process per folder, so the tasks of a shared profile share one browser and run one at a time: `blumkin browser launch TASK` for a second task attaches to the running browser (`attached` in its output, `status` lists who is attached), and `blumkin browser close TASK` only detaches that task until the last one leaves, then closes the browser (`--force` closes it for everyone). The attach list belongs to the browser process, so a restarted browser starts a new one.
 

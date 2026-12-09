@@ -243,6 +243,33 @@ def test_ledger_close_records_the_answer_before_closing_the_browser(
     assert _json(result)["browser_closed"] is True
 
 
+def test_ledger_close_does_not_claim_a_browser_kept_open_for_others_was_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _begin_trip()
+    monkeypatch.setattr("blumkin.browser.ledger_commands.require_profile", lambda *a, **k: None)
+
+    def detach_only(config_dir: Path, task: str, **kwargs: Any) -> dict[str, Any]:
+        return {
+            "forced": False,
+            "kept_running": True,
+            "ok": True,
+            "still_attached": ["time-sheet"],
+            "task": task,
+            "was_running": True,
+        }
+
+    monkeypatch.setattr("blumkin.browser.ledger_commands.close_task_browser", detach_only)
+
+    result = _run(
+        "browser", "ledger", "close", "expense-report", "trip",
+        "--outcome", "done", "--close-browser", "--yes",
+    )  # fmt: skip
+
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    assert _json(result)["browser_closed"] is False
+
+
 def test_a_failed_browser_close_leaves_the_recorded_answer_in_place(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
