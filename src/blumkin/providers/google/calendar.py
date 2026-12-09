@@ -872,13 +872,6 @@ def _event_to_dict(ev: dict[str, Any], display_tz: ZoneInfo) -> dict[str, Any]:
     }
 
 
-def _show_as(ev: dict[str, Any]) -> str:
-    """Microsoft's `show_as` for a Google event: `oof` (out of office), `free` or `busy`."""
-    if ev.get("eventType") == "outOfOffice":
-        return "oof"
-    return "free" if ev.get("transparency") == "transparent" else "busy"
-
-
 def _google_dt_to_iso(raw: Any, display_tz: ZoneInfo) -> str | None:
     if raw is None:
         return None
@@ -1023,6 +1016,13 @@ def _rfc3339(value: datetime) -> str:
     if value.tzinfo is None:
         raise ValueError("datetime must be timezone-aware")
     return value.astimezone(ZoneInfo("UTC")).isoformat().replace("+00:00", "Z")
+
+
+def _show_as(ev: dict[str, Any]) -> str:
+    """Microsoft's `show_as` for a Google event: `oof` (out of office), `free` or `busy`."""
+    if ev.get("eventType") == "outOfOffice":
+        return "oof"
+    return "free" if ev.get("transparency") == "transparent" else "busy"
 
 
 def _start_date(ev: Mapping[str, Any]) -> date | None:

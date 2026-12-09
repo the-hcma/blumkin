@@ -308,6 +308,8 @@ async def calendar_view(
             "seriesMasterId",
             "showAs",
             "onlineMeeting",
+            "originalStartTimeZone",
+            "originalEndTimeZone",
         ],
         top=_VIEW_PAGE_SIZE,
     )
@@ -933,19 +935,36 @@ def _freebusy_schedule_label(item: dict[str, Any]) -> str:
 
 
 def _graph_all_day_dates(ev: Any) -> dict[str, str] | None:
-    """The calendar dates (end exclusive) of an all-day event, read from Graph's own wall clock.
+    """The calendar dates (end exclusive) of an all-day event.
 
-    Graph gives an all-day event as midnight in the event's zone, so the date part of the raw
-    `dateTime` is the calendar date whatever zone the event or the display uses.
+    `calendar_view` sends no `Prefer: outlook.timezone`, so Graph gives the bounds in UTC, while
+    an all-day event is midnight in its own zone (22:00 UTC the evening before for Helsinki,
+    00:00 UTC for a UTC event). Each bound is read in the event's original zone when Graph names
+    one, and otherwise rounded to the nearest midnight, which is right for any zone within 12
+    hours of UTC.
     """
     if not getattr(ev, "is_all_day", False):
         return None
     dates: dict[str, str] = {}
-    for key in ("start", "end"):
+    for key, zone_attr in (
+        ("start", "original_start_time_zone"),
+        ("end", "original_end_time_zone"),
+    ):
         raw = str(getattr(getattr(ev, key, None), "date_time", "") or "")
         if len(raw) < 10:
             return None
-        dates[key] = raw[:10]
+        try:
+            moment = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=ZoneInfo("UTC"))
+        zone = _resolve_tz(getattr(ev, zone_attr, None))
+        if zone is not None:
+            day = moment.astimezone(zone).date()
+        else:
+            day = (moment + timedelta(hours=12)).astimezone(ZoneInfo("UTC")).date()
+        dates[key] = day.isoformat()
     return dates
 
 

@@ -164,17 +164,35 @@ def test_format_leave_lines_strips_terminal_controls() -> None:
     assert "\x07" not in text
 
 
-def test_graph_all_day_dates_read_the_raw_wall_clock() -> None:
+@pytest.mark.parametrize(
+    ("start", "end", "zone", "expected"),
+    [
+        ("2026-12-14T22:00:00.0000000", "2026-12-15T22:00:00.0000000", "Europe/Helsinki", "15"),
+        ("2026-12-15T00:00:00.0000000", "2026-12-16T00:00:00.0000000", "UTC", "15"),
+        ("2026-12-15T05:00:00.0000000", "2026-12-16T05:00:00.0000000", "America/New_York", "15"),
+        ("2026-12-14T22:00:00.0000000", "2026-12-15T22:00:00.0000000", None, "15"),
+        ("2026-12-15T05:00:00.0000000", "2026-12-16T05:00:00.0000000", None, "15"),
+        ("2026-12-15T00:00:00.0000000", "2026-12-16T00:00:00.0000000", None, "15"),
+    ],
+)
+def test_graph_all_day_dates_from_utc_bounds(
+    start: str, end: str, zone: str | None, expected: str
+) -> None:
     from types import SimpleNamespace as NS
 
     from blumkin.skills.calendar import _graph_all_day_dates
 
     ev = NS(
         is_all_day=True,
-        start=NS(date_time="2026-12-15T00:00:00.0000000"),
-        end=NS(date_time="2026-12-16T00:00:00.0000000"),
+        start=NS(date_time=start),
+        end=NS(date_time=end),
+        original_start_time_zone=zone,
+        original_end_time_zone=zone,
     )
-    assert _graph_all_day_dates(ev) == {"start": "2026-12-15", "end": "2026-12-16"}
+    dates = _graph_all_day_dates(ev)
+    assert dates is not None
+    assert dates["start"] == f"2026-12-{expected}"
+    assert dates["end"] == f"2026-12-{int(expected) + 1}"
     assert _graph_all_day_dates(NS(is_all_day=False)) is None
 
 

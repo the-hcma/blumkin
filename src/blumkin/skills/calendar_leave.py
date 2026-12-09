@@ -21,9 +21,6 @@ from blumkin.output import sanitize_terminal
 KIND_ALL_DAY = "all_day"
 KIND_OUT_OF_OFFICE = "out_of_office"
 
-#: Google all-day entry types that are not time off (where you work, someone's birthday).
-_NOT_LEAVE_EVENT_TYPES = frozenset({"birthday", "workingLocation"})
-
 
 def days_covered(item: dict[str, Any]) -> list[date]:
     """The local days an entry covers; the end is exclusive, so an all-day entry ends a day early.
@@ -112,6 +109,10 @@ def leave_view(payload: dict[str, Any], *, judge_ownership: bool) -> dict[str, A
         "items": kept,
         "only": "leave",
     }
+
+
+#: Google all-day entry types that are not time off (where you work, someone's birthday).
+_NOT_LEAVE_EVENT_TYPES = frozenset({"birthday", "workingLocation"})
 
 
 def _day_of(raw: Any) -> date | None:
