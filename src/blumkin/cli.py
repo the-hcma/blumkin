@@ -7447,9 +7447,8 @@ def doctor(ctx: click.Context, as_json_flag: bool) -> None:
         pids = ", ".join(str(proc.pid) for proc in stale_mcp_serve)
         warnings.append(
             f"{len(stale_mcp_serve)} `blumkin mcp serve` process(es) still running a "
-            f"previous build (pid {pids}; started before this build "
-            f"({build['build_version']}) was installed) - restart your MCP client(s) "
-            "to pick up the upgrade"
+            f"previous build (pid {pids}; started before the installed build landed) - "
+            "restart your MCP client(s) to pick up the upgrade"
         )
     capabilities = capability_summary(
         provider=cfg.provider, granted_scopes=status.get("granted_scopes") or []

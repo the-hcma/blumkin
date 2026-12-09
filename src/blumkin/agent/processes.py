@@ -20,12 +20,14 @@ module exists to detect, do not exist elsewhere.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
 import stat
 import subprocess
 import sys
+import urllib.parse
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib import metadata
@@ -112,27 +114,35 @@ def discover_agent_instances() -> list[AgentInstance]:
 
 
 def installed_build_time() -> datetime | None:
-    """When the installed blumkin build was written to disk, or None if unknown.
+    """When the installed blumkin build last changed on disk, or None if unknown.
 
     A running `mcp serve` has no channel to say which build it loaded, so the best
     available signal is whether it started before the installed build landed. The
     newest mtime among the dist-info files the installer writes fresh (`INSTALLER`,
     `RECORD`) is used: unlike the package sources, which a wheel install can leave
-    with the wheel's build-time mtimes, those are stamped at install time. A checkout
-    run with no installed distribution gives None.
+    with the wheel's build-time mtimes, those are stamped at install time. For an
+    editable install (`uv tool install -e .`) a `git pull` changes the code without
+    rewriting them, so the checkout's `.git/logs/HEAD` (touched by every pull and
+    checkout) counts too. No installed distribution gives None.
     """
     try:
-        files = metadata.distribution("blumkin").files or []
+        dist = metadata.distribution("blumkin")
     except metadata.PackageNotFoundError:
         return None
     stamps: list[float] = []
-    for entry in files:
+    for entry in dist.files or []:
         if entry.name not in ("INSTALLER", "RECORD") or ".dist-info" not in str(entry):
             continue
         try:
             stamps.append(Path(str(entry.locate())).stat().st_mtime)
         except OSError:
             continue
+    checkout_log = _editable_checkout_head_log(dist)
+    if checkout_log is not None:
+        try:
+            stamps.append(checkout_log.stat().st_mtime)
+        except OSError:
+            pass
     if not stamps:
         return None
     # `ps lstart` has whole-second resolution, so a process started in the same second
@@ -255,6 +265,22 @@ _PY_OPTIONS_WITH_OPERAND = frozenset({"-W", "-X"})
 #: review, fifth pass).
 _GLOBAL_OPTIONS_WITH_OPERAND = frozenset({"--profile", "--tz"})
 _GLOBAL_FLAGS = frozenset({"--json", "--version"})
+
+
+def _editable_checkout_head_log(dist: metadata.Distribution) -> Path | None:
+    """`<checkout>/.git/logs/HEAD` for an editable install, else None."""
+    raw = dist.read_text("direct_url.json")
+    if not raw:
+        return None
+    try:
+        info = json.loads(raw)
+        url = info["url"]
+        editable = bool(info.get("dir_info", {}).get("editable"))
+    except ValueError, KeyError, AttributeError, TypeError:
+        return None
+    if not editable or not isinstance(url, str) or not url.startswith("file://"):
+        return None
+    return Path(urllib.parse.unquote(urllib.parse.urlparse(url).path)) / ".git" / "logs" / "HEAD"
 
 
 def _skip_global_options(tokens: list[str]) -> list[str]:

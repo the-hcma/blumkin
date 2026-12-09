@@ -456,6 +456,9 @@ def test_installed_build_time_uses_the_newest_installer_stamp(monkeypatch, tmp_p
             return self._path
 
     class _Dist:
+        def read_text(self, name: str) -> None:
+            return None
+
         files = (
             _Entry(dist / "INSTALLER", "INSTALLER"),
             _Entry(dist / "RECORD", "RECORD"),
@@ -487,6 +490,9 @@ def test_installed_build_time_is_none_when_no_stamp_file_exists(monkeypatch) -> 
     class _Dist:
         files = None
 
+        def read_text(self, name: str) -> None:
+            return None
+
     monkeypatch.setattr(metadata, "distribution", lambda name: _Dist())
     assert agent_processes.installed_build_time() is None
 
@@ -511,3 +517,52 @@ def test_stale_mcp_serve_handles_naive_local_start_times() -> None:
         [before, same_second, after], installed_at=installed
     )
     assert [p.pid for p in stale] == [1]
+
+
+def test_stale_mcp_serve_skips_a_process_with_no_start_time() -> None:
+    from datetime import UTC, datetime
+
+    from blumkin.agent import processes as agent_processes
+
+    proc = agent_processes.McpServeProcess(pid=5, command="blumkin mcp serve", started_at=None)
+    installed = datetime(2026, 12, 8, 19, 0, tzinfo=UTC)
+    assert agent_processes.stale_mcp_serve_processes([proc], installed_at=installed) == []
+
+
+def test_installed_build_time_counts_an_editable_checkout_pull(monkeypatch, tmp_path: Path) -> None:
+    import json as json_module
+    import os
+    from datetime import UTC, datetime
+    from importlib import metadata
+
+    from blumkin.agent import processes as agent_processes
+
+    log = tmp_path / ".git" / "logs" / "HEAD"
+    log.parent.mkdir(parents=True)
+    log.write_text("x")
+    os.utime(log, (1_700_000_500, 1_700_000_500))
+
+    class _Dist:
+        files = None
+
+        def read_text(self, name: str) -> str | None:
+            assert name == "direct_url.json"
+            return json_module.dumps({"url": tmp_path.as_uri(), "dir_info": {"editable": True}})
+
+    monkeypatch.setattr(metadata, "distribution", lambda name: _Dist())
+    assert agent_processes.installed_build_time() == datetime.fromtimestamp(1_700_000_500, tz=UTC)
+
+
+def test_installed_build_time_ignores_a_non_editable_direct_url(monkeypatch) -> None:
+    from importlib import metadata
+
+    from blumkin.agent import processes as agent_processes
+
+    class _Dist:
+        files = None
+
+        def read_text(self, name: str) -> str | None:
+            return '{"url": "file:///tmp/x", "dir_info": {}}'
+
+    monkeypatch.setattr(metadata, "distribution", lambda name: _Dist())
+    assert agent_processes.installed_build_time() is None
