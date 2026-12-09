@@ -147,7 +147,7 @@ def raise_task_window(config_dir: Path, task: str) -> dict[str, Any]:
 
 
 def _require_task_window(
-    session: BrowserSession, sleep: Callable[[float], None] = time.sleep
+    session: BrowserSession, sleep: Callable[[float], None] | None = None
 ) -> None:
     """Refuse to raise a window that does not belong to the task's own browser (issue #916).
 
@@ -166,7 +166,7 @@ def _require_task_window(
         if not shown or shows_any_page(shown, titles):
             return
         if attempt == 0:
-            sleep(_TITLE_RECHECK_S)
+            (sleep or time.sleep)(_TITLE_RECHECK_S)
     raise WindowRaiseError(
         f"Expected the window of the task browser (process {session.pid}), got none: its window "
         "does not show any of the task's pages, so no window was raised; find the browser "
