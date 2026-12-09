@@ -1012,7 +1012,8 @@ not wait for you to click your own tile. It needs `sign_in_account = true` in th
 the profile (`profiles set-email`).
 
 If the sign-in ends on the identity provider's "You cannot access this right now" page (a
-Conditional Access block: the browser itself is not signed in to the account), `goto` and
+Conditional Access block, most often because the browser itself is not signed in to the
+account), `goto` and
 `sign-in` stop with `access_blocked` and the remedy: sign the profile's browser in (profile
 icon, Sign in, the account, MFA), then run `goto` again; if the page returns, the policy may
 need something else (a compliant device), which your administrator can see in the sign-in
