@@ -300,21 +300,91 @@ def test_doctor_warns_about_an_orphaned_agent(tmp_path: Path, monkeypatch) -> No
     assert payload["stale_processes"]["mcp_serve"] == []
 
 
-def test_doctor_warns_about_a_running_mcp_serve_process(tmp_path: Path, monkeypatch) -> None:
+def _doctor_with_mcp(tmp_path: Path, monkeypatch, *, procs, installed_at) -> dict:
     from blumkin.agent import processes as agent_processes
 
     (tmp_path / "config.toml").write_text(_CONFIG)
     monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
     monkeypatch.setattr(cli, "macos_keychain_missing", lambda cfg: False)
-    proc = agent_processes.McpServeProcess(pid=5, command="blumkin mcp serve", started_at=None)
-    monkeypatch.setattr(cli.agent_processes, "mcp_serve_processes", lambda: [proc])
+    monkeypatch.setattr(cli.agent_processes, "mcp_serve_processes", lambda: procs)
+    monkeypatch.setattr(cli.agent_processes, "installed_build_time", lambda: installed_at)
+    assert agent_processes.McpServeProcess is not None
     with patch("blumkin.cli._workspace", return_value=_provider()):
         result = CliRunner().invoke(main, ["doctor", "--json"])
-    payload = json.loads(result.stdout)
-    assert any("mcp serve" in warning for warning in payload["warnings"])
-    assert payload["stale_processes"]["mcp_serve"] == [
-        {"pid": 5, "command": "blumkin mcp serve", "started_at": None}
-    ]
+    return json.loads(result.stdout)
+
+
+def test_doctor_warns_only_about_mcp_serve_started_before_the_install(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from datetime import UTC, datetime
+
+    from blumkin.agent import processes as agent_processes
+
+    installed = datetime(2026, 12, 8, 19, 0, tzinfo=UTC)
+    old = agent_processes.McpServeProcess(
+        pid=5, command="blumkin mcp serve", started_at=datetime(2026, 12, 4, 16, 0, tzinfo=UTC)
+    )
+    new = agent_processes.McpServeProcess(
+        pid=6, command="blumkin mcp serve", started_at=datetime(2026, 12, 8, 20, 0, tzinfo=UTC)
+    )
+    payload = _doctor_with_mcp(tmp_path, monkeypatch, procs=[old, new], installed_at=installed)
+    (warning,) = [w for w in payload["warnings"] if "mcp serve" in w]
+    assert "1 `blumkin mcp serve`" in warning
+    assert "pid 5" in warning
+    assert "6" not in warning.split("pid")[1].split(";")[0]
+    assert [p["pid"] for p in payload["stale_processes"]["mcp_serve"]] == [5, 6]
+    assert [p["pid"] for p in payload["stale_processes"]["mcp_serve_stale"]] == [5]
+
+
+def test_doctor_is_silent_when_every_mcp_serve_is_current(tmp_path: Path, monkeypatch) -> None:
+    from datetime import UTC, datetime
+
+    from blumkin.agent import processes as agent_processes
+
+    current = agent_processes.McpServeProcess(
+        pid=6, command="blumkin mcp serve", started_at=datetime(2026, 12, 8, 20, 0, tzinfo=UTC)
+    )
+    payload = _doctor_with_mcp(
+        tmp_path,
+        monkeypatch,
+        procs=[current],
+        installed_at=datetime(2026, 12, 8, 19, 0, tzinfo=UTC),
+    )
+    assert not [w for w in payload["warnings"] if "mcp serve" in w]
+    assert payload["stale_processes"]["mcp_serve_stale"] == []
+
+
+def test_doctor_is_silent_when_the_install_time_is_unknown(tmp_path: Path, monkeypatch) -> None:
+    from blumkin.agent import processes as agent_processes
+
+    proc = agent_processes.McpServeProcess(pid=5, command="blumkin mcp serve", started_at=None)
+    payload = _doctor_with_mcp(tmp_path, monkeypatch, procs=[proc], installed_at=None)
+    assert not [w for w in payload["warnings"] if "mcp serve" in w]
+
+
+def test_doctor_omits_account_type_for_a_google_profile(tmp_path: Path, monkeypatch) -> None:
+    (tmp_path / "config.toml").write_text(
+        '[profiles.default]\nprovider = "google"\nemail = "me@example.com"\n'
+    )
+    monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(cli, "macos_keychain_missing", lambda cfg: False)
+    with patch("blumkin.cli._workspace", return_value=_provider()):
+        as_json = CliRunner().invoke(main, ["doctor", "--json"])
+        as_text = CliRunner().invoke(main, ["doctor"])
+    assert json.loads(as_json.stdout)["account_type"] is None
+    assert not [line for line in as_text.stdout.splitlines() if line.startswith("account_type:")]
+
+
+def test_doctor_still_reports_account_type_for_a_microsoft_profile(
+    tmp_path: Path, monkeypatch
+) -> None:
+    (tmp_path / "config.toml").write_text(_CONFIG)
+    monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(cli, "macos_keychain_missing", lambda cfg: False)
+    with patch("blumkin.cli._workspace", return_value=_provider()):
+        as_text = CliRunner().invoke(main, ["doctor"])
+    assert "account_type: organizational" in as_text.stdout
 
 
 def _doctor_json(tmp_path: Path, monkeypatch, *, locked) -> dict:

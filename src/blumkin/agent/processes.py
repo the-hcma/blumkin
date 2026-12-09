@@ -27,7 +27,8 @@ import stat
 import subprocess
 import sys
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
+from importlib import metadata
 from pathlib import Path
 from typing import Any
 
@@ -110,6 +111,33 @@ def discover_agent_instances() -> list[AgentInstance]:
     return instances
 
 
+def installed_build_time() -> datetime | None:
+    """When the installed blumkin build was written to disk, or None if unknown.
+
+    A running `mcp serve` has no channel to say which build it loaded, so the best
+    available signal is whether it started before the installed build landed. The
+    newest mtime among the dist-info files the installer writes fresh (`INSTALLER`,
+    `RECORD`) is used: unlike the package sources, which a wheel install can leave
+    with the wheel's build-time mtimes, those are stamped at install time. A checkout
+    run with no installed distribution gives None.
+    """
+    try:
+        files = metadata.distribution("blumkin").files or []
+    except metadata.PackageNotFoundError:
+        return None
+    stamps: list[float] = []
+    for entry in files:
+        if entry.name not in ("INSTALLER", "RECORD") or ".dist-info" not in str(entry):
+            continue
+        try:
+            stamps.append(Path(str(entry.locate())).stat().st_mtime)
+        except OSError:
+            continue
+    if not stamps:
+        return None
+    return datetime.fromtimestamp(max(stamps), tz=UTC)
+
+
 def mcp_serve_processes() -> list[McpServeProcess]:
     """Every currently running `blumkin ... mcp serve` process, excluding
     this one.
@@ -136,6 +164,29 @@ def mcp_serve_processes() -> list[McpServeProcess]:
 def orphaned_agent_instances() -> list[AgentInstance]:
     """`discover_agent_instances`, minus the one this CLI build resolves to."""
     return [instance for instance in discover_agent_instances() if not instance.is_primary]
+
+
+def stale_mcp_serve_processes(
+    processes: list[McpServeProcess], *, installed_at: datetime | None
+) -> list[McpServeProcess]:
+    """The `mcp serve` processes that started before the installed build landed.
+
+    Those are still running a previous build. A process whose start time, or an
+    unknown `installed_at`, cannot be compared is left out: staying quiet beats
+    asking someone to restart a client that is already current.
+    """
+    if installed_at is None:
+        return []
+    stale: list[McpServeProcess] = []
+    for proc in processes:
+        started = proc.started_at
+        if started is None:
+            continue
+        if started.tzinfo is None:
+            started = started.astimezone()
+        if started < installed_at:
+            stale.append(proc)
+    return stale
 
 
 #: `ps -o lstart=`'s fixed `ctime`-style format: "Www Mmm dd hh:mm:ss yyyy" -
