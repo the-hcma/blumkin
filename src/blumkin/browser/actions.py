@@ -170,6 +170,7 @@ SIGN_IN_HOSTS: tuple[str, ...] = (
 
 SIGN_IN_POLL_S = 1.0
 _PAGE_TITLE_CHARS = 80
+_MAIL_ADDRESS_IN_TEXT = re.compile(r"[^\s@<>()]+@[^\s@<>()]+")
 #: How long a sign-in whose redirect chain is still advancing is given after its last hop,
 #: even with no wait asked for (an identity provider's hand-off takes a few seconds).
 SIGN_IN_SETTLE_S = 3.0
@@ -2490,14 +2491,15 @@ def _wait_through_sign_in(
     # advancing (the identity provider handing the page on), so a short or zero wait does not
     # report a login that is progressing; a page that is not moving ends it at once.
     deadline = wait_s
-    hops = len(driver.navigations())
+    chain = driver.navigations()  # compared whole: a capped chain keeps its length as it moves
     polled = False
     while not polled or now() - started < deadline:
         polled = True
         sleep(SIGN_IN_POLL_S)
         host = host_of(driver.url)
-        if len(driver.navigations()) > hops:
-            hops = len(driver.navigations())
+        moved = driver.navigations()
+        if moved != chain:
+            chain = moved
             deadline = min(
                 max(deadline, now() - started + SIGN_IN_SETTLE_S), wait_s + SIGN_IN_SETTLE_MAX_S
             )
@@ -2538,7 +2540,10 @@ def _describe_page(driver: GuardedDriver) -> str:
         raw = driver.title()
     except BrowserActionError:
         raw = ""
-    title = " ".join("".join(c if c.isprintable() else " " for c in raw).split())
+    flat = " ".join("".join(c if c.isprintable() else " " for c in raw).split())
+    # A web address or an account address (the profile's own can head a sign-in page) is
+    # removed, as it is from every other page title blumkin shows.
+    title = _MAIL_ADDRESS_IN_TEXT.sub("[address removed]", redact_addresses(flat))
     if len(title) > _PAGE_TITLE_CHARS:
         title = title[: _PAGE_TITLE_CHARS - 3] + "..."
     shown_host = host or "no host"

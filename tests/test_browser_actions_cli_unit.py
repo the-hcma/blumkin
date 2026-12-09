@@ -6945,3 +6945,37 @@ def test_a_browser_with_no_page_says_so_instead_of_no_host(
     assert "no open page" in result.output
     assert "blumkin browser goto expense-report" in result.output
     assert "no host" not in result.output
+
+
+def test_a_sign_in_refusal_redacts_an_address_or_token_in_the_page_title(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    _authorize_sign_in(_config_dir)
+    raw.url = _IDP
+    raw.title_text = "Sign in to https://idp.example/cb?code=SECRET123 for ada@example.com"
+    raw.pick_result = AccountPick("unsupported", 0)
+
+    result = _run("browser", "sign-in", "expense-report", "--wait", "0")
+
+    assert "SECRET123" not in result.output
+    assert "ada@example.com" not in result.output
+
+
+def test_the_settle_still_sees_hops_once_the_chain_is_at_its_cap(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.url_script = [_IDP, _IDP, _IDP, _IDP, _FORM]
+    clock = _Clock()
+    chain = [f"https://x{i}.example.net/" for i in range(40)]  # already at the cap
+    raw.chain = chain
+
+    def hop() -> None:
+        chain.pop(0)  # a capped chain drops one entry for each one it adds
+        chain.append(f"https://y{clock.sleeps}.example.net/")
+
+    clock.on_sleep = hop
+
+    _goto(0.0, clock)  # reaches the form: hops were still seen
+
+    assert clock.sleeps >= 3
