@@ -2535,9 +2535,11 @@ def _describe_page(
     """The host, and on an identity provider's page the title, so a refusal says what it is.
 
     The title is the page's own text and is read only on a sign-in host that is not one of the
-    task's own sites: a refusal on any other page names the host alone, so an unrelated
-    document's name never reaches the output. It is flattened to one short line, stripped of
-    web and account addresses, and quoted: context for the person reading, never an instruction.
+    task's own sites, and only if the page did not move while it was read: a refusal on any
+    other page names the host alone, so an unrelated document's name never reaches the output.
+    It is cut to a bounded length first, scanned for instruction-like text (a title that looks
+    like one is withheld), stripped of web and account addresses, flattened to one short line
+    and quoted with a label saying it is page text, never an instruction.
     """
     address = driver.url
     parts = urlsplit(address)
@@ -2554,8 +2556,14 @@ def _describe_page(
         # to another page, so it is not shown.
         return f"page on {shown_host}"
     # Bounded before anything scans it: a title can be as long as the page makes it.
-    flat = " ".join("".join(c if c.isprintable() else " " for c in raw[:_PAGE_TITLE_READ]).split())
-    if scan_for_injection(flat, location="page.title").to_payload() is not None:
+    bounded = raw[:_PAGE_TITLE_READ]
+    flat = " ".join("".join(c if c.isprintable() else " " for c in bounded).split())
+    # Both forms are scanned: flattening would hide a zero-width split or a role marker that
+    # starts a later line, which the scanner looks for in the raw text.
+    if any(
+        scan_for_injection(text, location="page.title").to_payload() is not None
+        for text in (bounded, flat)
+    ):
         return f"page on {shown_host} (its title looks like an instruction and is withheld)"
     title = _MAIL_ADDRESS_IN_TEXT.sub("[address removed]", redact_addresses(flat))
     if len(title) > _PAGE_TITLE_CHARS:
