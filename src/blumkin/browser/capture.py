@@ -317,7 +317,8 @@ def screenshot_task(
             raise BrowserActionError(
                 "Expected the page to show the same documents while the picture was taken, got "
                 "a page that loaded or changed a frame (it may have been a sign-in page); "
-                "nothing was saved, so look at the page and try again"
+                "nothing was saved: wait for the page to settle (a few seconds, or `blumkin "
+                "browser read TASK` to look at it), then run the screenshot again"
             )
         url = page.url
     finally:

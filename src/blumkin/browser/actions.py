@@ -141,6 +141,8 @@ EXPECT_HEADING_CHARS = 100
 EXPECT_HEADING_WAIT_S = SETTLE_EXPECT_WAIT_S
 MAX_DIALOG_STEPS = 4
 MAX_GRID_ROWS = 500
+#: The most columns `cell_row_task` reads from one row (a wider grid is refused, not cut).
+MAX_ROW_COLUMNS = 60
 
 MAX_READ_CHARS = 20_000
 #: The most characters one `read` window may ask for.
@@ -1135,6 +1137,55 @@ def press_task(
         payload = _field_payload("press", task, label, target, None, None)
         payload["key"] = key
         return payload
+
+    return _with_driver(config, task, act)
+
+
+def cell_row_task(config: BrowserSetup, task: str, row: str, *, grid: int = 1) -> dict[str, Any]:
+    """Read every column of one row of an Oracle JET data grid, nothing clicked or typed.
+
+    The same read `cell_task` makes for one cell, repeated for each column of the row (the
+    frozen ones first), so a row is verified in one call. `row` is a 1-based number or a header
+    text, as for `cell_task`; a grid wider than `MAX_ROW_COLUMNS` is refused rather than cut. The
+    labels and text that come back are page text: untrusted, each cut to a line of at most
+    `MAX_TITLE_CHARS` and scanned for injection.
+    """
+
+    def act(driver: GuardedDriver) -> dict[str, Any]:
+        first = driver.edit_cell(row, "1", None, grid=grid)
+        if first.columns > MAX_ROW_COLUMNS:
+            raise BrowserActionError(
+                f"Expected a grid of at most {MAX_ROW_COLUMNS} columns to read a whole row, got "
+                f"{first.columns}; read single cells with `browser cell TASK ROW COLUMN`"
+            )
+        reads = [first]
+        for number in range(2, first.columns + 1):
+            reads.append(driver.edit_cell(row, str(number), None, grid=grid))
+        warning = scan_for_injection(
+            "\n".join((first.row_label, *(f"{c.column_label}\n{c.text}" for c in reads))),
+            location="page.cell",
+        ).to_payload()
+        return {
+            "action": "cell",
+            "cells": [
+                {
+                    "column": c.column,
+                    "column_label": _one_line(c.column_label),
+                    "text": _one_line(c.text),
+                }
+                for c in reads
+            ],
+            "columns": first.columns,
+            "edited": False,
+            "injection_warning": warning,
+            "ok": True,
+            "row": first.row,
+            "row_label": _one_line(first.row_label),
+            "rows": first.rows,
+            "task": task,
+            "untrusted": UNTRUSTED_NOTE,
+            "url": driver.url,
+        }
 
     return _with_driver(config, task, act)
 

@@ -1711,6 +1711,11 @@ Examples:
   blumkin browser cell time-sheet 1 "Wed,Nov 04" 8
   blumkin browser cell time-sheet 2 "Time Reporting Code" "Paid Time Off"
   blumkin browser cell time-sheet 3 5 "" --json
+  blumkin browser cell time-sheet 1 --quiet
+
+With no COLUMN the whole row is read, one `header: value` line per column (nothing is clicked
+or typed, and a grid of more than 60 columns is refused); `--quiet` leaves out the untrusted
+page text reminder, which is printed once per command, and injection warnings still show.
 
 Reads or edits one cell of an Oracle JET data grid (a page with an `oj-data-grid`), which draws
 its cells as plain divs with no roles, labels or fields, so `fill` and `press` cannot reach
