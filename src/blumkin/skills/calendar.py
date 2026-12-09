@@ -308,6 +308,8 @@ async def calendar_view(
             "seriesMasterId",
             "showAs",
             "onlineMeeting",
+            "originalStartTimeZone",
+            "originalEndTimeZone",
         ],
         top=_VIEW_PAGE_SIZE,
     )
@@ -935,16 +937,19 @@ def _freebusy_schedule_label(item: dict[str, Any]) -> str:
 def _graph_all_day_dates(ev: Any) -> dict[str, str] | None:
     """The calendar dates (end exclusive) of an all-day event.
 
-    `calendar_view` sends no `Prefer: outlook.timezone`, so Graph gives the bounds in UTC.
-    Graph has been seen to give an all-day event as midnight UTC (the evening before once
-    converted west of UTC), and an event made in another zone can sit a few hours off midnight.
-    Rounding each bound to the nearest midnight UTC gives the calendar date in every such case
-    (any zone within 12 hours of UTC), whatever zone the event or the display uses.
+    `calendar_view` sends no `Prefer: outlook.timezone`, so Graph gives the bounds in UTC, and
+    which instant stands for an all-day date has been seen to vary: midnight UTC, or midnight in
+    the event's own zone. A bound is read in the event's original zone when that lands exactly on
+    local midnight (this settles zones 12 or more hours from UTC); otherwise it is rounded to the
+    nearest UTC midnight, which is right for a UTC-midnight bound and for any zone within 12 hours.
     """
     if not getattr(ev, "is_all_day", False):
         return None
     dates: dict[str, str] = {}
-    for key in ("start", "end"):
+    for key, zone_attr in (
+        ("start", "original_start_time_zone"),
+        ("end", "original_end_time_zone"),
+    ):
         raw = str(getattr(getattr(ev, key, None), "date_time", "") or "")
         try:
             moment = datetime.fromisoformat(raw.replace("Z", "+00:00"))
@@ -952,7 +957,13 @@ def _graph_all_day_dates(ev: Any) -> dict[str, str] | None:
             return None
         if moment.tzinfo is None:
             moment = moment.replace(tzinfo=ZoneInfo("UTC"))
-        dates[key] = (moment + timedelta(hours=12)).astimezone(ZoneInfo("UTC")).date().isoformat()
+        day = (moment + timedelta(hours=12)).astimezone(ZoneInfo("UTC")).date()
+        zone = _resolve_tz(getattr(ev, zone_attr, None))
+        if zone is not None:
+            local = moment.astimezone(zone)
+            if local.time() == time(0):
+                day = local.date()
+        dates[key] = day.isoformat()
     return dates
 
 

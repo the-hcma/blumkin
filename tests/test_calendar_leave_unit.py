@@ -201,3 +201,33 @@ def test_google_all_day_dates() -> None:
         "start": "2026-12-15",
         "end": "2026-12-16",
     }
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "zone", "first"),
+    [
+        (
+            "2026-12-14T11:00:00.0000000",
+            "2026-12-15T11:00:00.0000000",
+            "New Zealand Standard Time",
+            "15",
+        ),
+        ("2026-12-14T11:00:00.0000000", "2026-12-15T11:00:00.0000000", "Pacific/Auckland", "15"),
+        ("2026-12-15T12:00:00.0000000", "2026-12-16T12:00:00.0000000", "Etc/GMT+12", "15"),
+    ],
+)
+def test_graph_all_day_dates_far_from_utc_use_the_event_zone(
+    start: str, end: str, zone: str, first: str
+) -> None:
+    from types import SimpleNamespace as NS
+
+    from blumkin.skills.calendar import _graph_all_day_dates
+
+    ev = NS(
+        is_all_day=True,
+        start=NS(date_time=start),
+        end=NS(date_time=end),
+        original_start_time_zone=zone,
+        original_end_time_zone=zone,
+    )
+    assert _graph_all_day_dates(ev) == {"start": f"2026-12-{first}", "end": "2026-12-16"}
