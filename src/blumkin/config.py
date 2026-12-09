@@ -845,6 +845,7 @@ _PERSONAL_MAIL_DOMAINS = frozenset(
         "icloud.com",
         "live.com",
         "me.com",
+        "msn.com",
         "outlook.com",
         "proton.me",
         "protonmail.com",
@@ -854,20 +855,17 @@ _PERSONAL_MAIL_DOMAINS = frozenset(
 
 
 def shared_profile_name(directory: Path, task: str) -> str | None:
-    """The `[browser.profiles.NAME]` the task uses, or None (a private folder, or no valid config).
+    """The `[browser.profiles.NAME]` the task uses, or None (a private folder).
 
-    Read from the config in `directory`; a config that does not load gives None, since the
-    commands that need the whole `[browser]` table report that error themselves.
+    Read from the config in `directory`; a config that does not load raises
+    `ProviderConfigError`, never a quiet fallback to a private folder.
     """
     return _shared_profile_tasks(directory).get(task)
 
 
 def shared_profile_declared(directory: Path, name: str) -> bool:
     """Whether `[browser.profiles.NAME]` is declared in the config in `directory`."""
-    try:
-        return name in _browser_config(_read_toml(directory / "config.toml")).profiles
-    except OSError, tomllib.TOMLDecodeError, ProviderConfigError:
-        return False
+    return name in _load_browser_config(directory).profiles
 
 
 def shared_profile_tasks(directory: Path, name: str) -> list[str]:
@@ -885,11 +883,22 @@ def validate_browser_task_table(task: str, table: dict[str, Any]) -> None:
     _browser_task_policies({task: table})
 
 
-def _shared_profile_tasks(directory: Path) -> dict[str, str]:
+def _load_browser_config(directory: Path) -> BrowserConfig:
+    """The `[browser]` table of the config in `directory`; a config that does not load is an error.
+
+    Never an empty answer: a task that uses a shared profile must not fall back to a private
+    folder because an unrelated setting is wrong.
+    """
     try:
-        browser = _browser_config(_read_toml(directory / "config.toml"))
-    except OSError, tomllib.TOMLDecodeError, ProviderConfigError:
-        return {}
+        return _browser_config(_read_toml(directory / "config.toml"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise ProviderConfigError(
+            f"Expected a readable config.toml in {directory}, got: {exc}"
+        ) from exc
+
+
+def _shared_profile_tasks(directory: Path) -> dict[str, str]:
+    browser = _load_browser_config(directory)
     return {task: policy.profile for task, policy in browser.tasks.items() if policy.profile}
 
 

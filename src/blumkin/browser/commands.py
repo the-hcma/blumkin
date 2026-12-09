@@ -7,6 +7,7 @@ envelope and exit codes.
 
 from __future__ import annotations
 
+import contextlib
 import re
 import time
 from collections.abc import Callable
@@ -21,6 +22,7 @@ from blumkin.browser.profiles import (
     BrowserProfile,
     BrowserProfileError,
     BrowserSession,
+    attach_lock,
     attached_tasks,
     create_profile,
     delete_profile,
@@ -33,6 +35,7 @@ from blumkin.browser.profiles import (
 )
 from blumkin.browser.window import WindowRaiseError, raise_window, shows_any_page, window_title
 from blumkin.config import BrowserSetup, shared_profile_tasks
+from blumkin.config_lock import config_file_lock
 
 _BLANK_TITLES = frozenset({"", "New Tab", "Untitled", "about:blank"})
 
@@ -62,30 +65,35 @@ def close_task_browser(
     """Close the task's browser, keeping its profile (cookies, saved sign-in) for next time.
 
     A browser that tasks of a shared profile attach to is closed only by the last one to leave;
-    until then `close` only detaches this task (and `force` closes it for everyone).
+    until then `close` only detaches this task (and `force` closes it for everyone). The
+    detach and the shutdown happen under the attach lock, so a launch cannot attach in between.
     """
     profile = require_profile(config_dir, task)
-    if profile.shared is not None and not force:
-        session = read_session(profile.path, strict=True)
-        if session is not None:
-            left = [t for t in detach_task(profile.path, session, task) if t != task]
-            if left:
-                return {
-                    "forced": False,
-                    "ok": True,
-                    "still_attached": left,
-                    "task": task,
-                    "was_running": True,
-                    "kept_running": True,
-                }
-    result = close_browser(profile, force=force, timeout_s=timeout_s)
+    with contextlib.ExitStack() as stack:
+        if profile.shared is not None:
+            stack.enter_context(attach_lock(profile.path))
+            session = None if force else read_session(profile.path, strict=True)
+            if session is not None:
+                was_attached = task in attached_tasks(profile.path, session)
+                left = [t for t in detach_task(profile.path, session, task) if t != task]
+                if left:
+                    return {
+                        "forced": False,
+                        "kept_running": True,
+                        "ok": True,
+                        "still_attached": left,
+                        "task": task,
+                        "was_attached": was_attached,
+                        "was_running": True,
+                    }
+        result = close_browser(profile, force=force, timeout_s=timeout_s)
     return {
         "forced": result.forced,
+        "kept_running": False,
         "ok": True,
         "still_attached": [],
         "task": task,
         "was_running": result.was_running,
-        "kept_running": False,
     }
 
 
@@ -112,21 +120,33 @@ def delete_task_profile(
     *,
     pid_alive: Callable[[int], bool] | None = None,
 ) -> dict[str, Any]:
-    """Delete the profile for `task`, saved sign-in included; refuses while it runs."""
-    profile = require_profile(config_dir, task)
-    users = shared_profile_tasks(config_dir, task) if profile.shared == task else []
-    if users:
-        raise BrowserProfileError(
-            f"Expected no task to use the shared profile {task!r} before deleting it, got "
-            f"{', '.join(users)}; point them at another profile or remove their `profile` key"
-        )
-    delete_profile(config_dir, task, pid_alive=pid_alive)
+    """Delete the profile for `task`, saved sign-in included; refuses while it runs.
+
+    A shared profile is deleted only while no task uses it, checked under the config lock that
+    is held until the folder is gone, so a task cannot be pointed at it in between.
+    """
+    with config_file_lock(config_dir / "config.toml"):
+        profile = require_profile(config_dir, task)
+        users = shared_profile_tasks(config_dir, task) if profile.shared == task else []
+        if users:
+            raise BrowserProfileError(
+                f"Expected no task to use the shared profile {task!r} before deleting it, got "
+                f"{', '.join(users)}; point them at another profile or remove their `profile` key"
+            )
+        delete_profile(config_dir, task, pid_alive=pid_alive)
     return {"deleted": True, "ok": True, "task": task}
 
 
 def launch_task_browser(config: BrowserSetup, task: str) -> dict[str, Any]:
     """Launch (or find) the task's browser on its profile."""
     profile = require_profile(config.config_dir, task)
+    with contextlib.ExitStack() as stack:
+        if profile.shared is not None:
+            stack.enter_context(attach_lock(profile.path))
+        return _launch_locked(config, task, profile)
+
+
+def _launch_locked(config: BrowserSetup, task: str, profile: BrowserProfile) -> dict[str, Any]:
     # A browser that is already running is reported as it is, even when no installed browser
     # can be found any more: nothing needs launching, so nothing needs resolving.
     running = read_session(profile.path, strict=True)

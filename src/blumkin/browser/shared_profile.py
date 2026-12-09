@@ -66,6 +66,8 @@ def share_profiles(
     The folder of `keep` (the first task by default) becomes the shared folder; the other tasks
     are pointed at it in `config.toml`. Their old folders are deleted only with `delete_unused`.
     Refused while any of the tasks' browsers runs, and for a name or task that does not fit.
+    Everything is read and checked again under the config lock, so two runs cannot act on the
+    same snapshot; a plan (no `write`) takes the same lock and changes nothing.
     """
     if not is_valid_task_name(name):
         raise ShareProfileError(
@@ -83,33 +85,6 @@ def share_profiles(
             f"Expected the shared browser profile outside a git working tree, got {root}: it "
             "holds session cookies"
         )
-    if (root / name).exists() or name in ordered:
-        raise ShareProfileError(
-            f"Expected a new name for the shared profile, got {name!r}, which is already a "
-            "browser profile or one of the tasks"
-        )
-    private: dict[str, Path] = {}
-    for task in ordered:
-        profile = load_profile(config_dir, task)
-        if profile is None:
-            raise ShareProfileError(
-                f"Expected a browser profile for task {task!r}, got none "
-                f"(`blumkin browser profile create {task}`)"
-            )
-        if profile.shared is not None:
-            raise ShareProfileError(
-                f"Expected task {task!r} to have a private profile, got the shared profile "
-                f"{profile.shared!r}"
-            )
-        if (
-            read_session(profile.path, pid_alive=_alive(profile.path)) is not None
-            or running_browser_pid(profile.path, is_browser=_alive_pair) is not None
-        ):
-            raise ShareProfileError(
-                f"Expected the browser of task {task!r} to be closed, got a running browser "
-                f"(`blumkin browser close {task}`)"
-            )
-        private[task] = profile.path
     plan = SharePlan(
         account=account,
         keep=keeper,
@@ -118,8 +93,10 @@ def share_profiles(
         unused=tuple(t for t in ordered if t != keeper),
     )
     path = config_dir / "config.toml"
-    with config_file_lock(path) if write else contextlib.nullcontext():
+    with config_file_lock(path), contextlib.ExitStack() as stack:
         doc = _load_document(path)
+        _refuse_declared(doc, plan)
+        private = _lock_private_folders(config_dir, plan, stack)
         _apply_to_document(doc, plan)
         try:
             validate_browser_config_data(json.loads(json.dumps(doc.unwrap(), default=str)))
@@ -178,6 +155,50 @@ def _load_document(path: Path) -> tomlkit.TOMLDocument:
         raise ShareProfileError(f"Expected a readable config.toml at {path}, got: {exc}") from exc
 
 
+def _lock_private_folders(
+    config_dir: Path, plan: SharePlan, stack: contextlib.ExitStack
+) -> dict[str, Path]:
+    """Lock every task's private folder (so no launch starts) and check that its browser is down.
+
+    The tasks are read from the config as it is now (the config lock is held), so a task that
+    another run already moved is refused, never moved from a stale snapshot.
+    """
+    root = config_dir / PROFILES_DIRNAME
+    if (root / plan.name).exists():
+        raise ShareProfileError(
+            f"Expected a new name for the shared profile, got {plan.name!r}, which is already a "
+            "browser profile"
+        )
+    private: dict[str, Path] = {}
+    for task in plan.tasks:
+        profile = load_profile(config_dir, task)
+        if profile is None:
+            raise ShareProfileError(
+                f"Expected a browser profile for task {task!r}, got none "
+                f"(`blumkin browser profile create {task}`)"
+            )
+        if profile.shared is not None:
+            raise ShareProfileError(
+                f"Expected task {task!r} to have a private profile, got the shared profile "
+                f"{profile.shared!r}"
+            )
+        try:
+            stack.enter_context(profile_lock(profile))
+        except ProfileBusyError as exc:
+            raise ShareProfileError(
+                f"Expected no launch of task {task!r} in progress, got one running"
+            ) from exc
+        if read_session(profile.path, pid_alive=_alive(profile.path)) is not None or (
+            running_browser_pid(profile.path, is_browser=_alive_pair) is not None
+        ):
+            raise ShareProfileError(
+                f"Expected the browser of task {task!r} to be closed, got a running browser "
+                f"(`blumkin browser close {task}`)"
+            )
+        private[task] = profile.path
+    return private
+
+
 def _perform(
     config_dir: Path,
     config_path: Path,
@@ -188,49 +209,41 @@ def _perform(
 ) -> list[str]:
     """Move the kept folder, write the config and delete the unused folders; return failures.
 
-    Every task's launch lock is held from the closed-browser check to the end, so no `browser
-    launch` can start a browser on a folder that is being moved or deleted.
+    The caller holds the config lock and every folder's launch lock. An interruption of any
+    kind (a Ctrl-C included) between the move and the config commit puts the folder and its
+    marker back.
     """
-    root = config_dir / PROFILES_DIRNAME
-    target = root / plan.name
+    target = config_dir / PROFILES_DIRNAME / plan.name
     source = private[plan.keep]
-    with contextlib.ExitStack() as stack:
-        for task in plan.tasks:
-            profile = load_profile(config_dir, task)
-            if profile is None:
-                raise ShareProfileError(f"Expected a browser profile for task {task!r}, got none")
-            try:
-                stack.enter_context(profile_lock(profile))
-            except ProfileBusyError as exc:
-                raise ShareProfileError(
-                    f"Expected no launch of task {task!r} in progress, got one running"
-                ) from exc
-            if read_session(profile.path, pid_alive=_alive(profile.path)) is not None or (
-                running_browser_pid(profile.path, is_browser=_alive_pair) is not None
-            ):
-                raise ShareProfileError(
-                    f"Expected the browser of task {task!r} to be closed, got a running browser "
-                    f"(`blumkin browser close {task}`)"
-                )
-        marker_path = source / MARKER_FILENAME
-        original_marker = marker_path.read_text(encoding="utf-8")
-        os.rename(source, target)
-        try:
-            _mark_shared(target, plan.name)
-            write_private(config_path, tomlkit.dumps(doc))
-        except Exception:
-            with contextlib.suppress(OSError):
-                write_private(target / MARKER_FILENAME, original_marker)
-            with contextlib.suppress(OSError):
-                os.rename(target, source)
-            raise
-        failed: list[str] = []
-        if delete_unused:
-            for task in plan.unused:
-                shutil.rmtree(private[task], ignore_errors=True)
-                if private[task].exists():
-                    failed.append(str(private[task]))
-        return failed
+    marker_path = source / MARKER_FILENAME
+    original_marker = marker_path.read_text(encoding="utf-8")
+    os.rename(source, target)
+    try:
+        _mark_shared(target, plan.name)
+        write_private(config_path, tomlkit.dumps(doc))
+    except BaseException:
+        with contextlib.suppress(OSError):
+            write_private(target / MARKER_FILENAME, original_marker)
+        with contextlib.suppress(OSError):
+            os.rename(target, source)
+        raise
+    failed: list[str] = []
+    if delete_unused:
+        for task in plan.unused:
+            shutil.rmtree(private[task], ignore_errors=True)
+            if private[task].exists():
+                failed.append(str(private[task]))
+    return failed
+
+
+def _refuse_declared(doc: tomlkit.TOMLDocument, plan: SharePlan) -> None:
+    """Refuse a name that `config.toml` already declares as a shared profile or a task."""
+    browser = doc.get("browser") or {}
+    if plan.name in (browser.get("profiles") or {}) or plan.name in (browser.get("tasks") or {}):
+        raise ShareProfileError(
+            f"Expected a new name for the shared profile, got {plan.name!r}, which config.toml "
+            "already declares as a shared profile or a task"
+        )
 
 
 def _inside_git(path: Path) -> bool:

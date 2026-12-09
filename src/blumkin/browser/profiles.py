@@ -86,6 +86,21 @@ class ProfileBrowserRunningError(ProfileInUseError):
 SESSION_FILENAME = ".blumkin-session.json"
 
 
+@contextlib.contextmanager
+def attach_lock(profile_dir: Path) -> Iterator[None]:
+    """Hold the attach lifecycle lock (blocks): attaching, detaching and the last close use it.
+
+    A launch that attaches and a close that decides the browser is no longer wanted cannot
+    interleave, so a task is never attached to a browser that is being shut down.
+    """
+    fd = os.open(profile_dir / ATTACH_LOCK_FILENAME, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def attached_tasks(profile_dir: Path, session: BrowserSession) -> list[str]:
     """The tasks attached to the running browser `session` of a shared profile, sorted.
 
@@ -94,9 +109,12 @@ def attached_tasks(profile_dir: Path, session: BrowserSession) -> list[str]:
     """
     try:
         raw = json.loads((profile_dir / ATTACH_FILENAME).read_text(encoding="utf-8"))
-        if int(raw["pid"]) != session.pid:
+        names = raw["tasks"]
+        if int(raw["pid"]) != session.pid or not isinstance(names, list):
             return []
-        return sorted({str(name) for name in raw["tasks"] if is_valid_task_name(str(name))})
+        return sorted(
+            {name for name in names if isinstance(name, str) and is_valid_task_name(name)}
+        )
     except OSError, ValueError, KeyError, TypeError:
         return []
 
@@ -120,19 +138,28 @@ def create_profile(config_dir: Path, task: str, *, shared: bool = False) -> Brow
     path = root / name
     if path.is_symlink():
         raise BrowserProfileError(f"Expected a real directory at {path}, got a symlink")
-    if path.exists():
-        found = require_blumkin_profile(path)
-        if not is_shared and _shared_marker(path, name) is not None:
-            raise BrowserProfileError(
-                f"Expected a private profile for task {task!r}, got a shared browser profile of "
-                f"that name; use `--shared` for it, or pick another task name"
-            )
-        return BrowserProfile(task=task, path=found.path, shared=name if is_shared else None)
     if is_shared and _inside_git_repository(root):
         raise BrowserProfileError(
             f"Expected the shared browser profile {name!r} outside a git working tree, got "
             f"{root}: it holds session cookies; point BLUMKIN_CONFIG_DIR somewhere else"
         )
+    if shared:
+        _require_declared(config_dir, name)
+    if path.exists():
+        found = require_blumkin_profile(path)
+        marked = _shared_marker(path, name) is not None
+        if is_shared and not marked:
+            raise BrowserProfileError(
+                f"Expected the folder of the shared browser profile {name!r} to be marked "
+                f"shared, got a private folder at {path}; it may hold another account's "
+                "sign-in, so move or delete it"
+            )
+        if not is_shared and marked:
+            raise BrowserProfileError(
+                f"Expected a private profile for task {task!r}, got a shared browser profile of "
+                "that name; use `--shared` for it, or pick another task name"
+            )
+        return BrowserProfile(task=task, path=found.path, shared=name if is_shared else None)
     _remove_stale_staging(root, name)
     staging = Path(tempfile.mkdtemp(prefix=f".{name}.creating-", dir=root))
     try:
@@ -179,9 +206,9 @@ def delete_profile(
         else:
             raise BrowserProfileError(
                 f"Expected a private profile to delete, got task {task!r}, which uses the shared "
-                f"profile {profile.shared!r} and has no private folder of its own; delete the "
-                f"shared one by its own name (`blumkin browser profile delete {profile.shared} "
-                "--yes`)"
+                f"profile {profile.shared!r} and has no private folder of its own; the shared "
+                f"folder can be deleted (`blumkin browser profile delete {profile.shared} "
+                "--yes`) once no task uses it"
             )
     try:
         with profile_lock(profile):
@@ -202,10 +229,12 @@ def delete_profile(
 
 
 def detach_task(profile_dir: Path, session: BrowserSession, task: str) -> list[str]:
-    """Remove `task` from the attach list of the running browser; return the tasks left."""
-    with _attach_lock(profile_dir):
-        left = [name for name in attached_tasks(profile_dir, session) if name != task]
-        _write_attached(profile_dir, session, left)
+    """Remove `task` from the attach list of the running browser; return the tasks left.
+
+    The caller holds `attach_lock`.
+    """
+    left = [name for name in attached_tasks(profile_dir, session) if name != task]
+    _write_attached(profile_dir, session, left)
     return left
 
 
@@ -244,26 +273,35 @@ def list_profiles(config_dir: Path) -> list[BrowserProfile]:
 def load_profile(config_dir: Path, task: str) -> BrowserProfile | None:
     """Return the profile for `task`, or None when there is none.
 
-    A task that uses a `[browser.profiles.NAME]` gets the folder of that shared profile.
+    A task that uses a `[browser.profiles.NAME]` gets the folder of that shared profile, which
+    must be marked as a shared folder and lie outside a git working tree. A config that does not
+    load raises `ProviderConfigError` rather than quietly giving the task a private folder.
     """
+    from blumkin.config import shared_profile_name
+
     try:
         validate_task_name(task)
     except BrowserProfileError:
         return None
-    from blumkin.config import shared_profile_declared, shared_profile_name
-
     shared = shared_profile_name(config_dir, task)
-    path = config_dir / PROFILES_DIRNAME / (shared or task)
-    if path.is_dir() and not path.is_symlink() and _has_marker(path):
-        folder_shared = shared or _shared_marker(path, task)
-        if (
-            folder_shared is not None
-            and shared is None
-            and not shared_profile_declared(config_dir, task)
-        ):
-            return None  # a shared folder that no `[browser.profiles.NAME]` declares is nobody's
-        return BrowserProfile(task=task, path=path, shared=folder_shared)
-    return None
+    root = config_dir / PROFILES_DIRNAME
+    path = root / (shared or task)
+    if not (path.is_dir() and not path.is_symlink() and _has_marker(path)):
+        return None
+    if shared is not None:
+        if _shared_marker(path, shared) is None:
+            raise BrowserProfileError(
+                f"Expected the folder of the shared browser profile {shared!r} to be marked "
+                f"shared, got a private folder at {path}; it may hold another account's "
+                "sign-in, so move or delete it"
+            )
+        if _inside_git_repository(root):
+            raise BrowserProfileError(
+                f"Expected the shared browser profile {shared!r} outside a git working tree, "
+                f"got {root}: it holds session cookies"
+            )
+        return BrowserProfile(task=task, path=path, shared=shared)
+    return BrowserProfile(task=task, path=path, shared=_shared_marker(path, task))
 
 
 def process_is_browser_for(
@@ -347,10 +385,19 @@ def read_session(
 
 
 def record_attached(profile_dir: Path, session: BrowserSession, task: str) -> list[str]:
-    """Add `task` to the attach list of the running browser of a shared profile; return it."""
-    with _attach_lock(profile_dir):
-        tasks = sorted({*attached_tasks(profile_dir, session), task})
-        _write_attached(profile_dir, session, tasks)
+    """Add `task` to the attach list of the running browser of a shared profile; return it.
+
+    The caller holds `attach_lock`. The session is checked to still be the running one: a
+    browser that was closed or restarted in the meantime is refused, never written over.
+    """
+    current = read_session(profile_dir, strict=True)
+    if current is None or current.pid != session.pid:
+        raise ProfileBusyError(
+            f"Expected the shared browser to stay up while task {task!r} attached, got it "
+            "closed or restarted; launch it again"
+        )
+    tasks = sorted({*attached_tasks(profile_dir, session), task})
+    _write_attached(profile_dir, session, tasks)
     return tasks
 
 
@@ -471,6 +518,16 @@ def _pid_alive(pid: int) -> bool:
     except PermissionError:
         return True
     return True
+
+
+def _require_declared(config_dir: Path, name: str) -> None:
+    from blumkin.config import shared_profile_declared
+
+    if not shared_profile_declared(config_dir, name):
+        raise BrowserProfileError(
+            f"Expected [browser.profiles.{name}] to be declared in config.toml before its "
+            "folder is created, got no such table"
+        )
 
 
 def _shared_marker(path: Path, task: str) -> str | None:

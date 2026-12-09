@@ -933,6 +933,14 @@ def sign_in_task(
             f"Expected [browser.tasks.{task}] to set sign_in_account = true in config.toml "
             "before picking an account, got no such permission"
         )
+    shared = config.browser.profiles.get(declared.profile) if declared.profile else None
+    if shared is not None and shared.account.strip().casefold() != email.strip().casefold():
+        raise SignInNotAuthorizedError(
+            f"Expected the account of the shared browser profile {declared.profile!r} to be the "
+            "address the picker is told to pick, got a different one; the shared browser is "
+            "signed in as another account, so nothing was clicked (sign in by hand, or select "
+            "the matching profile with --profile)"
+        )
     if not declared.allowed_hosts:
         raise SignInNotAuthorizedError(
             f"Expected [browser.tasks.{task}] to declare allowed_hosts in config.toml before "

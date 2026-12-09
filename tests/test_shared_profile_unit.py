@@ -116,19 +116,16 @@ def test_a_task_that_does_not_fit_a_shared_profile_is_refused(text: str, message
         _browser_config(tomllib.loads(text))
 
 
-def test_the_attach_list_belongs_to_one_browser_process() -> None:
-    from tempfile import TemporaryDirectory
-
-    with TemporaryDirectory() as raw:
-        folder = Path(raw)
-        assert record_attached(folder, _SESSION, "time-sheet") == ["time-sheet"]
-        assert record_attached(folder, _SESSION, "expense-report") == [
-            "expense-report",
-            "time-sheet",
-        ]
-        restarted = BrowserSession(browser="edge", pid=_SESSION.pid + 1, port=1, started_at="x")
-        assert attached_tasks(folder, restarted) == []
-        assert detach_task(folder, _SESSION, "time-sheet") == ["expense-report"]
+def test_the_attach_list_belongs_to_one_browser_process(tmp_path: Path) -> None:
+    write_session(tmp_path, _SESSION)
+    assert record_attached(tmp_path, _SESSION, "time-sheet") == ["time-sheet"]
+    assert record_attached(tmp_path, _SESSION, "expense-report") == [
+        "expense-report",
+        "time-sheet",
+    ]
+    restarted = BrowserSession(browser="edge", pid=_SESSION.pid + 1, port=1, started_at="x")
+    assert attached_tasks(tmp_path, restarted) == []
+    assert detach_task(tmp_path, _SESSION, "time-sheet") == ["expense-report"]
 
 
 def _closer(monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -350,14 +347,14 @@ def test_old_private_folders_can_be_deleted_after_a_share(tmp_path: Path) -> Non
         delete_task_profile(tmp_path, "expense-report")
 
 
-def test_a_private_folder_named_like_an_undeclared_shared_one_is_not_shared(
-    tmp_path: Path,
-) -> None:
-    create_task_profile(tmp_path, "orphan", shared=True)  # no [browser.profiles.orphan]
+def test_a_shared_folder_without_a_declaration_is_nobodys(tmp_path: Path) -> None:
+    _config(tmp_path, _SHARED)
+    create_task_profile(tmp_path, "work-entra", shared=True)
+    _config(tmp_path, "")  # the declaration was removed
 
-    assert load_profile(tmp_path, "orphan") is None
+    assert load_profile(tmp_path, "work-entra") is not None  # still its own marked folder
     with pytest.raises(BrowserProfileError, match="--shared"):
-        create_profile(tmp_path, "orphan")
+        create_profile(tmp_path, "work-entra")
 
 
 def test_a_failed_config_write_restores_the_marker(
@@ -452,9 +449,198 @@ def test_create_shared_and_close_and_status_text(
     record_attached(profile.path, _SESSION, "expense-report")
     closed = _closer(monkeypatch)
 
+    monkeypatch.setattr("blumkin.browser.commands._count_pages_quickly", lambda endpoint: 1)
     status = runner.invoke(main, ["browser", "status", "time-sheet"])
     detached = runner.invoke(main, ["browser", "close", "time-sheet"])
 
     assert "shared profile work-entra" in status.output and "attached:" in status.output
     assert detached.exit_code == 0 and "stays open for expense-report" in detached.output
     assert closed == []
+
+
+def test_sign_in_refuses_an_address_that_is_not_the_shared_profiles_account(
+    tmp_path: Path,
+) -> None:
+    import tomllib
+
+    from blumkin.browser.actions import SignInNotAuthorizedError, sign_in_task
+    from blumkin.config import BrowserSetup
+
+    text = _SHARED.replace(
+        'allowed_controls = ["Save"]',
+        'allowed_controls = ["Save"]\nsign_in_account = true\nallowed_hosts = ["erp.example.com"]',
+        1,
+    )
+    setup = BrowserSetup(browser=_browser_config(tomllib.loads(text)), config_dir=tmp_path)
+
+    with pytest.raises(SignInNotAuthorizedError, match="shared browser profile"):
+        sign_in_task(setup, "time-sheet", email="other@example.com")
+
+
+def test_a_broken_config_is_an_error_never_a_private_folder(tmp_path: Path) -> None:
+    _config(tmp_path, _SHARED)
+    create_profile(tmp_path, "time-sheet")
+    private = tmp_path / "browser-profiles" / "time-sheet"
+    private.mkdir()  # an old private folder of the task
+    (private / ".blumkin-profile.json").write_text("{}")
+    _config(tmp_path, "[browser\nbroken")
+
+    with pytest.raises(ProviderConfigError, match="config.toml"):
+        load_profile(tmp_path, "time-sheet")
+
+
+def test_a_private_folder_is_not_taken_for_the_shared_one(tmp_path: Path) -> None:
+    _config(tmp_path, _SHARED)
+    create_profile(tmp_path, "work-entra")  # a private folder of that name, not marked shared
+
+    with pytest.raises(BrowserProfileError, match="marked shared"):
+        load_profile(tmp_path, "time-sheet")
+    with pytest.raises(BrowserProfileError, match="marked shared"):
+        create_profile(tmp_path, "time-sheet")
+
+
+def test_a_named_shared_folder_needs_a_declaration(tmp_path: Path) -> None:
+    with pytest.raises(BrowserProfileError, match="to be declared"):
+        create_task_profile(tmp_path, "work-entra", shared=True)
+
+    assert not (tmp_path / "browser-profiles" / "work-entra").exists()
+
+
+def test_an_existing_shared_folder_is_refused_once_it_sits_in_a_git_tree(tmp_path: Path) -> None:
+    _config(tmp_path, _SHARED)
+    create_profile(tmp_path, "time-sheet")
+    (tmp_path / ".git").mkdir()
+
+    with pytest.raises(BrowserProfileError, match="git working tree"):
+        load_profile(tmp_path, "time-sheet")
+    with pytest.raises(BrowserProfileError, match="git working tree"):
+        create_profile(tmp_path, "time-sheet")
+
+
+def test_a_malformed_attach_record_is_empty(tmp_path: Path) -> None:
+    (tmp_path / ".blumkin-attached.json").write_text(
+        json.dumps({"pid": _SESSION.pid, "tasks": "sheet"})
+    )
+
+    assert attached_tasks(tmp_path, _SESSION) == []
+
+
+def test_an_attach_for_a_replaced_browser_is_refused(tmp_path: Path) -> None:
+    from blumkin.browser.profiles import ProfileBusyError, attach_lock
+
+    write_session(tmp_path, _SESSION)
+    stale = BrowserSession(browser="edge", pid=_SESSION.pid + 5, port=1, started_at="x")
+
+    with attach_lock(tmp_path), pytest.raises(ProfileBusyError, match="closed or restarted"):
+        record_attached(tmp_path, stale, "time-sheet")
+
+    assert attached_tasks(tmp_path, _SESSION) == []
+
+
+def test_the_second_launch_attaches_to_the_running_browser(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.browser.commands import launch_task_browser
+    from blumkin.config import BrowserSetup
+
+    _config(tmp_path, _SHARED)
+    profile = create_profile(tmp_path, "time-sheet")
+    write_session(profile.path, _SESSION)
+    import tomllib
+
+    setup = BrowserSetup(browser=_browser_config(tomllib.loads(_SHARED)), config_dir=tmp_path)
+
+    first = launch_task_browser(setup, "time-sheet")
+    second = launch_task_browser(setup, "expense-report")
+
+    assert first["already_running"] and second["already_running"]
+    assert second["attached"] == ["expense-report", "time-sheet"]
+    assert second["shared_profile"] == "work-entra"
+
+
+def test_the_last_detach_closes_the_browser_while_holding_the_attach_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import fcntl
+
+    _config(tmp_path, _SHARED)
+    profile = create_profile(tmp_path, "time-sheet")
+    write_session(profile.path, _SESSION)
+    record_attached(profile.path, _SESSION, "time-sheet")
+    held: list[bool] = []
+
+    def fake_close(found: Any, **_kw: Any) -> Any:
+        from blumkin.browser.launcher import CloseResult
+
+        fd = os.open(found.path / ".blumkin-attach.lock", os.O_RDWR | os.O_CREAT)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            held.append(False)
+        except BlockingIOError:
+            held.append(True)  # the closer still holds the lock: a launch would have to wait
+        finally:
+            os.close(fd)
+        return CloseResult(forced=False, was_running=True)
+
+    monkeypatch.setattr("blumkin.browser.commands.close_browser", fake_close)
+
+    close_task_browser(tmp_path, "time-sheet")
+
+    assert held == [True]
+
+
+def test_an_interrupt_after_the_move_puts_the_folder_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _private_tasks(tmp_path, "time-sheet", "expense-report")
+
+    def interrupted(path: Path, text: str) -> None:
+        if path.name == "config.toml":
+            raise KeyboardInterrupt
+        path.write_text(text)
+
+    monkeypatch.setattr("blumkin.browser.shared_profile.write_private", interrupted)
+
+    with pytest.raises(KeyboardInterrupt):
+        share_profiles(
+            tmp_path,
+            ["time-sheet", "expense-report"],
+            "work-entra",
+            account="sign-in-name",
+            write=True,
+        )
+
+    assert (tmp_path / "browser-profiles" / "time-sheet" / "Cookies").is_file()
+    assert not (tmp_path / "browser-profiles" / "work-entra").exists()
+
+
+def test_share_refuses_a_name_the_config_already_declares(tmp_path: Path) -> None:
+    _private_tasks(tmp_path, "time-sheet", "expense-report")
+    with (tmp_path / "config.toml").open("a") as handle:
+        handle.write('\n[browser.profiles.work-entra]\naccount = "another"\n')
+
+    with pytest.raises(ShareProfileError, match="already declares"):
+        share_profiles(
+            tmp_path, ["time-sheet", "expense-report"], "work-entra", account="sign-in-name"
+        )
+
+
+def test_a_second_share_from_a_stale_snapshot_is_refused(tmp_path: Path) -> None:
+    _private_tasks(tmp_path, "time-sheet", "expense-report", "other")
+    share_profiles(
+        tmp_path, ["time-sheet", "expense-report"], "first", account="sign-in-name", write=True
+    )
+
+    with pytest.raises(ShareProfileError, match="private profile"):
+        share_profiles(
+            tmp_path, ["expense-report", "other"], "second", account="sign-in-name", write=True
+        )
+
+    assert (tmp_path / "browser-profiles" / "other").is_dir()
+
+
+def test_msn_is_a_personal_domain() -> None:
+    import tomllib
+
+    with pytest.raises(ProviderConfigError, match="personal account"):
+        _browser_config(tomllib.loads('[browser.profiles.w]\naccount = "someone@msn.com"\n'))

@@ -1550,7 +1550,8 @@ Examples:
 
 Puts tasks that use ONE account on one shared browser profile, so the browser is signed in (SSO
 and MFA) once. Without --yes it only shows the plan. The folder of --keep (default: the first
-task) becomes the shared folder, so nobody signs in again; `[browser.profiles.NAME]` and each
+task) becomes the shared folder, so its saved sign-in is kept (a session that closing the
+browser dropped still needs signing in again); `[browser.profiles.NAME]` and each
 task's `profile = "NAME"` are written to config.toml. The other tasks' old folders are left
 unused until --delete-unused (with --yes) removes them. Each task keeps its own
 `[browser.tasks.NAME]` limits; only the folder is shared. The tasks' browsers must be closed.
