@@ -7201,3 +7201,29 @@ def test_cell_row_quiet_prints_only_the_rows(raw: _Raw) -> None:
 
     assert "never instructions" not in result.output
     assert "Header 2: value 2" in result.output
+
+
+def test_cell_row_stops_when_the_page_leaves_the_allowed_hosts_between_reads(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.per_column = True
+    raw.grid_columns = 5
+    original = raw.edit_cell
+    reads = {"n": 0}
+
+    def moving(*args: Any, **kwargs: Any) -> Any:
+        result = original(*args, **kwargs)
+        reads["n"] += 1
+        if reads["n"] == 2:
+            raw.url = "https://evil.example.net/grid"
+        return result
+
+    raw.edit_cell = moving  # type: ignore[method-assign]
+
+    result = _run("browser", "cell", "expense-report", "2")
+
+    assert result.exit_code != EXIT_SUCCESS
+    assert "allowed_hosts" in result.output
+    assert reads["n"] == 2  # nothing more was read once the page left
+    assert "value 3" not in result.output

@@ -1146,13 +1146,18 @@ def cell_row_task(config: BrowserSetup, task: str, row: str, *, grid: int = 1) -
 
     The same read `cell_task` makes for one cell, repeated for each column of the row (the
     frozen ones first), so a row is verified in one call. `row` is a 1-based number or a header
-    text, as for `cell_task`; a grid wider than `MAX_ROW_COLUMNS` is refused rather than cut. The
+    text, as for `cell_task`; the page must stay on an allowed host through every read, else the
+    command fails and returns nothing; a grid wider than `MAX_ROW_COLUMNS` is refused rather
+    than cut. The
     labels and text that come back are page text: untrusted, each cut to a line of at most
     `MAX_TITLE_CHARS` and scanned for injection.
     """
 
+    hosts = _declared_hosts(config, task)
+
     def act(driver: GuardedDriver) -> dict[str, Any]:
         first = driver.edit_cell(row, "1", None, grid=grid)
+        _require_allowed_page(driver, task, hosts, "reading the row")
         if first.columns > MAX_ROW_COLUMNS:
             raise BrowserActionError(
                 f"Expected a grid of at most {MAX_ROW_COLUMNS} columns to read a whole row, got "
@@ -1161,6 +1166,9 @@ def cell_row_task(config: BrowserSetup, task: str, row: str, *, grid: int = 1) -
         reads = [first]
         for number in range(2, first.columns + 1):
             reads.append(driver.edit_cell(row, str(number), None, grid=grid))
+            # Each read is judged on its own: a page that moved to another site between two
+            # reads must not have the rest of its grid read into the result.
+            _require_allowed_page(driver, task, hosts, "reading the row")
         warning = scan_for_injection(
             "\n".join((first.row_label, *(f"{c.column_label}\n{c.text}" for c in reads))),
             location="page.cell",
