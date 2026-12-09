@@ -7050,3 +7050,21 @@ def test_a_title_read_while_the_page_moves_is_not_shown(raw: _Raw, _config_dir: 
 
     assert "layoffs" not in result.output
     assert "login.microsoftonline.com" in result.output
+
+
+def test_a_title_read_while_the_page_moves_within_the_host_is_not_shown(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    _authorize_sign_in(_config_dir)
+    raw.url = _IDP
+    raw.pick_result = AccountPick("unsupported", 0)
+
+    def title_after_navigating() -> str:
+        raw.url = _IDP + "/error"
+        return "Something went wrong for ada"
+
+    raw.title = title_after_navigating  # type: ignore[method-assign]
+
+    result = _run("browser", "sign-in", "expense-report", "--wait", "0")
+
+    assert "Something went wrong" not in result.output

@@ -2538,7 +2538,8 @@ def _describe_page(
     document's name never reaches the output. It is flattened to one short line, stripped of
     web and account addresses, and quoted: context for the person reading, never an instruction.
     """
-    parts = urlsplit(driver.url)
+    address = driver.url
+    parts = urlsplit(address)
     host = parts.hostname or "" if parts.scheme in ("http", "https") else ""
     shown_host = host or "no host"
     if not host_allowed(host, sign_in_hosts) or host_allowed(host, task_hosts):
@@ -2547,10 +2548,9 @@ def _describe_page(
         raw = driver.title()
     except BrowserActionError:
         raw = ""
-    after = urlsplit(driver.url)
-    if (after.hostname or "") != host:
-        # The page moved while its title was read: that title may belong to another page, so
-        # it is not shown.
+    if driver.url != address:
+        # The page moved (even within the host) while its title was read: that title may belong
+        # to another page, so it is not shown.
         return f"page on {shown_host}"
     flat = " ".join("".join(c if c.isprintable() else " " for c in raw).split())
     title = _MAIL_ADDRESS_IN_TEXT.sub("[address removed]", redact_addresses(flat))
