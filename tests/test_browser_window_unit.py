@@ -543,6 +543,9 @@ def test_a_longer_unrelated_title_does_not_show_the_page() -> None:
     assert shows_any_page("Expense Report and 2 more pages - Work - Edge", ["Expense Report"])
     assert shows_any_page("Expense Report", ["Expense Report"])
     assert not shows_any_page("Old Expense Report - Edge", ["Expense Report"])
+    assert not shows_any_page("Expense Report and tax history - Edge", ["Expense Report"])
+    assert not shows_any_page("Expense Report and 2 more pagesx - Edge", ["Expense Report"])
+    assert shows_any_page("Expense Report and 1 more page - Edge", ["Expense Report"])
     assert not shows_any_page("Expense Report android - Edge", ["Expense Report"])
     assert not shows_any_page("Expense Report -draft - Edge", ["Expense Report"])
 
@@ -604,3 +607,12 @@ def test_a_title_near_the_length_limit_still_matches(length: int, separator: str
     title = "x" * length
     assert shows_any_page(_clean(title + separator), [title])
     assert not shows_any_page(_clean("y" + title + separator), [title])
+
+
+def test_a_cut_window_title_must_still_agree_with_the_decoration() -> None:
+    from blumkin.browser.window import shows_any_page
+
+    title = "x" * 199
+    assert shows_any_page(title + " ", [title])
+    assert not shows_any_page(title + "y", [title])
+    assert not shows_any_page("x" * 198 + "y" + "z", [title])

@@ -9,6 +9,7 @@ so instead of guessing.
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import time
@@ -19,6 +20,8 @@ from dataclasses import dataclass
 RAISE_TIMEOUT_S = 10.0
 #: How long to wait before trying again when the process is not listed yet.
 RETRY_AFTER_S = 1.0
+#: `and N more pages - ...` (or `and 1 more page`), which a window with several tabs adds.
+_MORE_PAGES = re.compile(r"^ and \d+ more pages?( - |$)")
 #: The longest window title kept.
 _MAX_TITLE_CHARS = 200
 
@@ -105,24 +108,19 @@ def raise_window(
 
 
 def shows_any_page(shown: str, page_titles: list[str]) -> bool:
-    """Whether the window title `shown` starts with one of the page titles, both cleaned alike.
+    """Whether the window title `shown` is one of the page titles plus the browser's decoration.
 
-    A browser shows `<page title> - <profile> - <browser>` (and `<page title> and N more pages
-    - ...`), so the page title must be the whole leading part: `Old Expense Report - Edge` does
-    not show a page titled `Expense Report`. A title cut at the length limit matches by prefix.
+    A browser shows `<page title> - <profile> - <browser>`, or `<page title> and N more pages -
+    ...` when the window has several tabs. After the page title only that decoration may follow
+    (`Old Expense Report - Edge`, `Expense Report android - Edge` and `Expense Report and tax
+    history - Edge` do not show a page titled `Expense Report`). The window title is cut at the
+    length limit (and a trailing space is dropped after the cut), so a decoration may be cut
+    short, but only when the window is that long.
     """
     window = _clean(shown)
     for title in (_clean(t) for t in page_titles):
-        if not title:
-            continue
-        if window == title:
-            return True
-        # The window title is cut at the length limit too, possibly inside the separator.
-        for separator in (" - ", " and "):
-            full = title + separator
-            # Only a cut form loses its trailing space (the title is cleaned after the cut).
-            expected = full if len(full) < _MAX_TITLE_CHARS else full[:_MAX_TITLE_CHARS].rstrip()
-            if window.startswith(expected):
+        if title and window.startswith(title):
+            if _is_decoration(window[len(title) :], cut=len(window) >= _MAX_TITLE_CHARS - 1):
                 return True
     return False
 
@@ -134,6 +132,20 @@ def window_title(pid: int, *, platform: str | None = None, run: Runner | None = 
         return _clean(_osascript(_TITLE_SCRIPT, pid, run))
     except Exception:  # noqa: BLE001 - best effort: a title is never worth a traceback
         return None
+
+
+def _is_decoration(tail: str, *, cut: bool) -> bool:
+    """Whether `tail`, what follows a page title in a window title, is the browser's own.
+
+    `cut` says the window title was cut at the length limit, the only case where the decoration
+    may be unfinished: it must then still be the start of ` - ` or ` and N more pages - `.
+    """
+    if not tail or tail.startswith(" - ") or _MORE_PAGES.match(tail):
+        return True
+    if not cut:
+        return False
+    generic = re.sub(r"\d+", "#", tail)
+    return any(form.startswith(generic) for form in (" - ", " and # more pages - "))
 
 
 def _clean(text: str) -> str:
