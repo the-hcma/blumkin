@@ -117,3 +117,9 @@ def test_google_show_as(event: dict[str, Any], expected: str) -> None:
 
     ev = {"id": "g", "start": {"dateTime": "2026-12-02T09:00:00-05:00"}, "end": {}, **event}
     assert _event_to_dict(ev, ZoneInfo("UTC"))["show_as"] == expected
+
+
+@pytest.mark.parametrize("event_type", ["workingLocation", "birthday"])
+def test_google_non_leave_all_day_types_are_skipped(event_type: str) -> None:
+    out = leave_view(_payload(_item(event_type=event_type)), judge_ownership=True)
+    assert out["items"] == []

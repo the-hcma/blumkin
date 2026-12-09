@@ -19,6 +19,9 @@ from typing import Any
 KIND_ALL_DAY = "all_day"
 KIND_OUT_OF_OFFICE = "out_of_office"
 
+#: Google all-day entry types that are not time off (where you work, someone's birthday).
+_NOT_LEAVE_EVENT_TYPES = frozenset({"birthday", "workingLocation"})
+
 
 def days_covered(item: dict[str, Any]) -> list[date]:
     """The local days an entry covers; the end is exclusive, so an all-day entry ends a day early.
@@ -46,6 +49,8 @@ def days_covered(item: dict[str, Any]) -> list[date]:
 
 def entry_kind(item: dict[str, Any]) -> str | None:
     """`out_of_office`, `all_day`, or None for an entry that is neither."""
+    if item.get("event_type") in _NOT_LEAVE_EVENT_TYPES:
+        return None
     if item.get("show_as") == "oof":
         return KIND_OUT_OF_OFFICE
     if item.get("is_all_day"):
