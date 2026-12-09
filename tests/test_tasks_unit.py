@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+import blumkin.tasks as tasks_module
 from blumkin.cli import main
 from blumkin.config import load_config
 from blumkin.exit_codes import EXIT_NOT_FOUND, EXIT_USAGE
@@ -879,28 +880,44 @@ def test_replace_text_can_delete_a_passage(tmp_path, monkeypatch) -> None:
     assert payload["task"]["prompt"] == "Summarise the input.\nKeep each bullet short."
 
 
-@pytest.mark.parametrize(("old", "found"), [("bullet", 1), ("the", 2), ("nowhere", 0)])
+@pytest.mark.parametrize(("old", "found"), [("the", 2), ("nowhere", 0), ("aba", 2)])
 def test_replace_text_fails_unless_it_matches_exactly_once(
     tmp_path, monkeypatch, old: str, found: int
 ) -> None:
     cfg = _cfg(tmp_path, monkeypatch)
     asyncio.run(
         tasks_create(
-            config=cfg, name="weekly-report", prompt="Use the data.\nCheck the totals.\nbullet"
+            config=cfg,
+            name="weekly-report",
+            prompt="Use the data.\nCheck the totals.\nababa",  # `aba` starts twice, overlapping
         )
     )
     before = (tmp_path / "tasks" / "weekly-report.md").read_text()
 
-    if found == 1:
-        asyncio.run(
-            tasks_update(config=cfg, name="weekly-report", replace_old=old, replace_new="x")
-        )
-        return
     with pytest.raises(TaskValidationError, match=f"got {found} match"):
         asyncio.run(
             tasks_update(config=cfg, name="weekly-report", replace_old=old, replace_new="x")
         )
+
     assert (tmp_path / "tasks" / "weekly-report.md").read_text() == before  # nothing changed
+
+
+def test_replace_text_with_a_single_match_changes_the_file(tmp_path, monkeypatch) -> None:
+    cfg = _cfg(tmp_path, monkeypatch)
+    asyncio.run(
+        tasks_create(config=cfg, name="weekly-report", prompt="Use the data.\nCheck totals.")
+    )
+    path = tmp_path / "tasks" / "weekly-report.md"
+    before = path.read_text()
+
+    asyncio.run(
+        tasks_update(
+            config=cfg, name="weekly-report", replace_old="Check totals.", replace_new="Verify."
+        )
+    )
+
+    assert path.read_text() != before
+    assert "Verify." in path.read_text() and "Check totals." not in path.read_text()
 
 
 def test_replace_old_and_new_must_come_together(tmp_path, monkeypatch) -> None:
@@ -960,7 +977,11 @@ def test_update_says_when_the_file_sits_inside_a_git_repository(tmp_path, monkey
     cfg = _cfg(tmp_path, monkeypatch)
     _report(cfg)
 
-    plain = asyncio.run(tasks_update(config=cfg, name="weekly-report", title="A"))
+    # Whether the sandbox's own ancestors hold a repository is not under the test's control
+    # (a base temp directory inside a checkout does); the file's own directory tree is.
+    with monkeypatch.context() as scoped:
+        scoped.setattr(tasks_module, "_inside_git_repository", lambda path: False)
+        plain = asyncio.run(tasks_update(config=cfg, name="weekly-report", title="A"))
     (tmp_path / ".git").mkdir()
     tracked = asyncio.run(tasks_update(config=cfg, name="weekly-report", title="B"))
 

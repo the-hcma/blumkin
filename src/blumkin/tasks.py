@@ -350,7 +350,7 @@ async def tasks_update(
     elif replace_old is not None and replace_new is not None:
         if not replace_old:
             raise TaskValidationError("--replace-old must be non-empty")
-        found = task.prompt.count(replace_old)
+        found = _count_overlapping(task.prompt, replace_old)
         if found != 1:
             raise TaskValidationError(
                 f"Expected --replace-old to match the prompt of {task.name!r} exactly once, "
@@ -479,6 +479,20 @@ def _merge(merged: dict[str, Task], parsed: Task) -> None:
         title=parsed.title,
         trigger=parsed.trigger,
     )
+
+
+def _count_overlapping(text: str, passage: str) -> int:
+    """How many times `passage` starts in `text`, overlapping starts included.
+
+    `str.count` skips overlapping matches (`"aba"` in `"ababa"` counts once), which would let an
+    ambiguous passage through as if it were unique.
+    """
+    count = 0
+    start = text.find(passage)
+    while start != -1:
+        count += 1
+        start = text.find(passage, start + 1)
+    return count
 
 
 def _inside_git_repository(path: Path) -> bool:
