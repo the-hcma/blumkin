@@ -152,7 +152,11 @@ def browser_task_names(
     try:
         setup = load_browser_setup()
         policies = set(setup.browser.tasks)
-        profiles = {profile.task for profile in list_browser_profiles(setup.config_dir)}
+        profiles = {
+            profile.task
+            for profile in list_browser_profiles(setup.config_dir)
+            if profile.shared != profile.task  # a shared folder is not a task
+        }
     except Exception:  # noqa: BLE001 - completion must never break the shell
         return []
     items = []

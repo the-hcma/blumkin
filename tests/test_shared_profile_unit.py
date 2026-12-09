@@ -352,7 +352,8 @@ def test_a_shared_folder_without_a_declaration_is_nobodys(tmp_path: Path) -> Non
     create_task_profile(tmp_path, "work-entra", shared=True)
     _config(tmp_path, "")  # the declaration was removed
 
-    assert load_profile(tmp_path, "work-entra") is not None  # still its own marked folder
+    assert load_profile(tmp_path, "work-entra") is None  # never a task
+    assert load_profile(tmp_path, "work-entra", folder=True) is not None  # but deletable
     with pytest.raises(BrowserProfileError, match="--shared"):
         create_profile(tmp_path, "work-entra")
 
@@ -694,3 +695,47 @@ def test_share_completes_task_names_and_keep() -> None:
     }
     assert wired[("argument", "tasks")] is browser_task_names
     assert wired[("option", "--keep")] is browser_task_names
+
+
+def test_a_shared_profiles_own_name_is_not_a_task(tmp_path: Path) -> None:
+    from blumkin.browser.commands import TaskNotFoundError, require_profile
+
+    _config(tmp_path, _SHARED)
+    create_task_profile(tmp_path, "work-entra", shared=True)
+
+    assert load_profile(tmp_path, "work-entra") is None
+    with pytest.raises(TaskNotFoundError):
+        require_profile(tmp_path, "work-entra")
+    folder = load_profile(tmp_path, "work-entra", folder=True)
+    assert folder is not None and folder.shared == "work-entra"
+
+
+def test_launch_refuses_the_shared_profiles_own_name(tmp_path: Path) -> None:
+    import tomllib
+
+    from blumkin.browser.commands import TaskNotFoundError, launch_task_browser
+    from blumkin.config import BrowserSetup
+
+    _config(tmp_path, _SHARED)
+    create_task_profile(tmp_path, "work-entra", shared=True)
+    setup = BrowserSetup(browser=_browser_config(tomllib.loads(_SHARED)), config_dir=tmp_path)
+
+    with pytest.raises(TaskNotFoundError):
+        launch_task_browser(setup, "work-entra")
+
+
+def test_status_and_completion_do_not_offer_the_shared_folder_as_a_task(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.browser.commands import task_status
+    from blumkin.completion_values import browser_task_names
+
+    _config(tmp_path, _SHARED)
+    create_task_profile(tmp_path, "work-entra", shared=True)
+    monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
+    names = {item.value for item in browser_task_names(None, None, "")}  # type: ignore[arg-type]
+
+    (entry,) = task_status(tmp_path, None, count_pages=lambda endpoint: 0)["profiles"]
+
+    assert "work-entra" not in names
+    assert "not a task" in entry["note"]

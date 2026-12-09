@@ -193,7 +193,7 @@ def delete_profile(
 ) -> None:
     """Delete the profile for `task` (cookies included); refuse while its browser runs."""
     validate_task_name(task)
-    profile = load_profile(config_dir, task)
+    profile = load_profile(config_dir, task, folder=True)
     if profile is None:
         raise BrowserProfileError(
             f"Expected an existing browser profile for task {task!r}, got none"
@@ -276,8 +276,12 @@ def list_profiles(config_dir: Path) -> list[BrowserProfile]:
     return found
 
 
-def load_profile(config_dir: Path, task: str) -> BrowserProfile | None:
+def load_profile(config_dir: Path, task: str, *, folder: bool = False) -> BrowserProfile | None:
     """Return the profile for `task`, or None when there is none.
+
+    The name of a shared profile is not a task, so it gives None (a browser command must never
+    drive the shared folder with no task's limits); `folder=True` asks for that folder itself,
+    which only creating and deleting it do.
 
     A task that uses a `[browser.profiles.NAME]` gets the folder of that shared profile, which
     must be marked as a shared folder and lie outside a git working tree. A config that does not
@@ -307,7 +311,10 @@ def load_profile(config_dir: Path, task: str) -> BrowserProfile | None:
                 f"got {root}: it holds session cookies"
             )
         return BrowserProfile(task=task, path=path, shared=shared)
-    return BrowserProfile(task=task, path=path, shared=_shared_marker(path, task))
+    own = _shared_marker(path, task)
+    if own is not None and not folder:
+        return None
+    return BrowserProfile(task=task, path=path, shared=own)
 
 
 def process_is_browser_for(

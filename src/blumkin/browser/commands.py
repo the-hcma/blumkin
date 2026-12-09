@@ -103,7 +103,7 @@ def create_task_profile(config_dir: Path, task: str, *, shared: bool = False) ->
     A task that names a `[browser.profiles.NAME]` gets that shared folder; `shared` makes `task`
     itself the name of a shared folder (declared as `[browser.profiles.NAME]`).
     """
-    existed = load_profile(config_dir, task) is not None
+    existed = load_profile(config_dir, task, folder=True) is not None
     profile = create_profile(config_dir, task, shared=shared)
     return {
         "created": not existed,
@@ -126,7 +126,7 @@ def delete_task_profile(
     is held until the folder is gone, so a task cannot be pointed at it in between.
     """
     with config_file_lock(config_dir / "config.toml"):
-        profile = require_profile(config_dir, task)
+        profile = require_profile(config_dir, task, folder=True)
         users = shared_profile_tasks(config_dir, task) if profile.shared == task else []
         if users:
             raise BrowserProfileError(
@@ -203,10 +203,13 @@ def raise_task_window(config_dir: Path, task: str) -> dict[str, Any]:
     }
 
 
-def require_profile(config_dir: Path, task: str) -> BrowserProfile:
-    """The profile for `task`; a malformed name is a usage error, a missing one is not found."""
+def require_profile(config_dir: Path, task: str, *, folder: bool = False) -> BrowserProfile:
+    """The profile for `task`; a malformed name is a usage error, a missing one is not found.
+
+    The name of a shared profile is not a task (`folder=True` asks for the folder itself).
+    """
     validate_task_name(task)
-    profile = load_profile(config_dir, task)
+    profile = load_profile(config_dir, task, folder=folder)
     if profile is None:
         raise TaskNotFoundError(f"Expected an existing browser profile for task {task!r}, got none")
     return profile
@@ -305,6 +308,8 @@ def _profile_entry(
             "the browser is running but has no open page: open one in its window, or run "
             f"`blumkin browser goto {profile.task} URL` (a blank page is opened for you)"
         )
+    if profile.shared == profile.task:
+        note = "a shared profile folder, not a task: use it through the tasks that name it"
     return {
         "attached": attached_tasks(profile.path, session) if session and profile.shared else [],
         "shared_profile": profile.shared,

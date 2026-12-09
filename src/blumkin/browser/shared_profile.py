@@ -2,8 +2,9 @@
 
 The tasks keep their own `[browser.tasks.<task>]` limits; only the browser folder (cookies, the
 signed-in session) becomes shared. One existing, already signed-in task folder is kept and
-renamed to the shared profile, so nobody signs in again; the other tasks' folders are reported
-as unused and deleted only when asked.
+renamed to the shared profile, so its saved sign-in is kept (a session that closing the
+browser dropped still needs signing in again); the other tasks' folders are reported as
+unused and deleted only when asked.
 """
 
 from __future__ import annotations
