@@ -592,3 +592,13 @@ def test_a_page_whose_title_is_its_address_leaves_the_process_id_to_decide(
 
     assert _run("browser", "raise", "expense-report").exit_code == EXIT_SUCCESS
     assert seen == [os.getpid()]
+
+
+@pytest.mark.parametrize("length", [190, 196, 197, 198, 199, 200])
+@pytest.mark.parametrize("separator", [" - Edge", " and 2 more pages - Edge"])
+def test_a_title_near_the_length_limit_still_matches(length: int, separator: str) -> None:
+    from blumkin.browser.window import _clean, shows_any_page
+
+    title = "x" * length
+    assert shows_any_page(_clean(title + separator), [title])
+    assert not shows_any_page(_clean("y" + title + separator), [title])

@@ -115,10 +115,12 @@ def shows_any_page(shown: str, page_titles: list[str]) -> bool:
     for title in (_clean(t) for t in page_titles):
         if not title:
             continue
-        if window == title or window.startswith((f"{title} - ", f"{title} and ")):
+        if window == title:
             return True
-        if len(title) >= _MAX_TITLE_CHARS and window.startswith(title[:_MAX_TITLE_CHARS]):
-            return True
+        # The window title is cut at the length limit too, possibly inside the separator.
+        for separator in (" - ", " and "):
+            if window.startswith((title + separator)[:_MAX_TITLE_CHARS].rstrip()):
+                return True
     return False
 
 
