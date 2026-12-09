@@ -426,3 +426,88 @@ def test_doctor_reports_unknown_not_unlocked_when_unprobeable(tmp_path: Path, mo
     payload = _doctor_json(tmp_path, monkeypatch, locked=None)
     assert payload["keychain"]["locked"] is None
     assert payload["warnings"] == []
+
+
+def test_installed_build_time_uses_the_newest_installer_stamp(monkeypatch, tmp_path: Path) -> None:
+    import os
+    from datetime import UTC, datetime
+    from importlib import metadata
+
+    from blumkin.agent import processes as agent_processes
+
+    dist = tmp_path / "blumkin-1.dist-info"
+    dist.mkdir()
+    for name, stamp in (("INSTALLER", 1_700_000_000.5), ("RECORD", 1_700_000_100.7)):
+        (dist / name).write_text("x")
+        os.utime(dist / name, (stamp, stamp))
+    other = tmp_path / "blumkin" / "RECORD"
+    other.parent.mkdir()
+    other.write_text("x")
+    os.utime(other, (1_800_000_000, 1_800_000_000))
+
+    class _Entry:
+        def __init__(self, path: Path, name: str) -> None:
+            self._path, self.name = path, name
+
+        def __str__(self) -> str:
+            return str(self._path.relative_to(tmp_path))
+
+        def locate(self) -> Path:
+            return self._path
+
+    class _Dist:
+        files = (
+            _Entry(dist / "INSTALLER", "INSTALLER"),
+            _Entry(dist / "RECORD", "RECORD"),
+            _Entry(other, "RECORD"),
+            _Entry(tmp_path / "gone" / "blumkin-9.dist-info" / "RECORD", "RECORD"),
+        )
+
+    monkeypatch.setattr(metadata, "distribution", lambda name: _Dist())
+    assert agent_processes.installed_build_time() == datetime.fromtimestamp(1_700_000_100, tz=UTC)
+
+
+def test_installed_build_time_is_none_without_a_distribution(monkeypatch) -> None:
+    from importlib import metadata
+
+    from blumkin.agent import processes as agent_processes
+
+    def _missing(name: str):
+        raise metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(metadata, "distribution", _missing)
+    assert agent_processes.installed_build_time() is None
+
+
+def test_installed_build_time_is_none_when_no_stamp_file_exists(monkeypatch) -> None:
+    from importlib import metadata
+
+    from blumkin.agent import processes as agent_processes
+
+    class _Dist:
+        files = None
+
+    monkeypatch.setattr(metadata, "distribution", lambda name: _Dist())
+    assert agent_processes.installed_build_time() is None
+
+
+def test_stale_mcp_serve_handles_naive_local_start_times() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from blumkin.agent import processes as agent_processes
+
+    installed = datetime(2026, 12, 8, 19, 0, 0, tzinfo=UTC)
+    local_install = installed.astimezone().replace(tzinfo=None)
+
+    def proc(pid: int, naive_start: datetime) -> agent_processes.McpServeProcess:
+        return agent_processes.McpServeProcess(
+            pid=pid, command="blumkin mcp serve", started_at=naive_start
+        )
+
+    before = proc(1, local_install - timedelta(minutes=5))
+    same_second = proc(2, local_install)
+    after = proc(3, local_install + timedelta(minutes=5))
+    stale = agent_processes.stale_mcp_serve_processes(
+        [before, same_second, after], installed_at=installed
+    )
+    assert [p.pid for p in stale] == [1]

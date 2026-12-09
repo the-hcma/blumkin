@@ -135,7 +135,9 @@ def installed_build_time() -> datetime | None:
             continue
     if not stamps:
         return None
-    return datetime.fromtimestamp(max(stamps), tz=UTC)
+    # `ps lstart` has whole-second resolution, so a process started in the same second
+    # as the install would read as earlier; truncating keeps that one from looking stale.
+    return datetime.fromtimestamp(max(stamps), tz=UTC).replace(microsecond=0)
 
 
 def mcp_serve_processes() -> list[McpServeProcess]:
