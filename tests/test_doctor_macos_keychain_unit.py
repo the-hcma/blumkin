@@ -14,6 +14,7 @@ from blumkin.cli import main
 from blumkin.config import BlumkinConfig, MailSignatureConfig, PreferencesConfig, ProviderKind
 from blumkin.secret_store import macos_keychain_missing
 
+_OWN_COMMAND = f"{sys.prefix}/bin/blumkin mcp serve"
 _CONFIG = '[profiles.default]\nclient_id = "abc"\ntenant_id = "example.com"\ndefault_tz = "UTC"\n'
 
 
@@ -323,10 +324,10 @@ def test_doctor_warns_only_about_mcp_serve_started_before_the_install(
 
     installed = datetime(2026, 12, 8, 19, 0, tzinfo=UTC)
     old = agent_processes.McpServeProcess(
-        pid=5, command="blumkin mcp serve", started_at=datetime(2026, 12, 4, 16, 0, tzinfo=UTC)
+        pid=5, command=_OWN_COMMAND, started_at=datetime(2026, 12, 4, 16, 0, tzinfo=UTC)
     )
     new = agent_processes.McpServeProcess(
-        pid=6, command="blumkin mcp serve", started_at=datetime(2026, 12, 8, 20, 0, tzinfo=UTC)
+        pid=6, command=_OWN_COMMAND, started_at=datetime(2026, 12, 8, 20, 0, tzinfo=UTC)
     )
     payload = _doctor_with_mcp(tmp_path, monkeypatch, procs=[old, new], installed_at=installed)
     (warning,) = [w for w in payload["warnings"] if "mcp serve" in w]
@@ -343,7 +344,7 @@ def test_doctor_is_silent_when_every_mcp_serve_is_current(tmp_path: Path, monkey
     from blumkin.agent import processes as agent_processes
 
     current = agent_processes.McpServeProcess(
-        pid=6, command="blumkin mcp serve", started_at=datetime(2026, 12, 8, 20, 0, tzinfo=UTC)
+        pid=6, command=_OWN_COMMAND, started_at=datetime(2026, 12, 8, 20, 0, tzinfo=UTC)
     )
     payload = _doctor_with_mcp(
         tmp_path,
@@ -358,7 +359,7 @@ def test_doctor_is_silent_when_every_mcp_serve_is_current(tmp_path: Path, monkey
 def test_doctor_is_silent_when_the_install_time_is_unknown(tmp_path: Path, monkeypatch) -> None:
     from blumkin.agent import processes as agent_processes
 
-    proc = agent_processes.McpServeProcess(pid=5, command="blumkin mcp serve", started_at=None)
+    proc = agent_processes.McpServeProcess(pid=5, command=_OWN_COMMAND, started_at=None)
     payload = _doctor_with_mcp(tmp_path, monkeypatch, procs=[proc], installed_at=None)
     assert not [w for w in payload["warnings"] if "mcp serve" in w]
 
@@ -507,7 +508,7 @@ def test_stale_mcp_serve_handles_naive_local_start_times() -> None:
 
     def proc(pid: int, naive_start: datetime) -> agent_processes.McpServeProcess:
         return agent_processes.McpServeProcess(
-            pid=pid, command="blumkin mcp serve", started_at=naive_start
+            pid=pid, command=_OWN_COMMAND, started_at=naive_start
         )
 
     before = proc(1, local_install - timedelta(minutes=5))
@@ -524,7 +525,7 @@ def test_stale_mcp_serve_skips_a_process_with_no_start_time() -> None:
 
     from blumkin.agent import processes as agent_processes
 
-    proc = agent_processes.McpServeProcess(pid=5, command="blumkin mcp serve", started_at=None)
+    proc = agent_processes.McpServeProcess(pid=5, command=_OWN_COMMAND, started_at=None)
     installed = datetime(2026, 12, 8, 19, 0, tzinfo=UTC)
     assert agent_processes.stale_mcp_serve_processes([proc], installed_at=installed) == []
 
@@ -594,3 +595,22 @@ def test_installed_build_time_follows_a_linked_worktree_git_pointer(
 
     monkeypatch.setattr(metadata, "distribution", lambda name: _Dist())
     assert agent_processes.installed_build_time() == datetime.fromtimestamp(1_700_000_900, tz=UTC)
+
+
+def test_stale_mcp_serve_leaves_other_installations_unclassified() -> None:
+    from datetime import UTC, datetime
+
+    from blumkin.agent import processes as agent_processes
+
+    started = datetime(2026, 12, 4, tzinfo=UTC)
+    installed = datetime(2026, 12, 8, tzinfo=UTC)
+    others = [
+        agent_processes.McpServeProcess(pid=1, command=command, started_at=started)
+        for command in (
+            "/elsewhere/.venv/bin/python /elsewhere/.venv/bin/blumkin mcp serve",
+            "blumkin mcp serve",
+            "uv run --frozen --project /elsewhere blumkin mcp serve",
+            "broken 'quote",
+        )
+    ]
+    assert agent_processes.stale_mcp_serve_processes(others, installed_at=installed) == []

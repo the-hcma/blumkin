@@ -183,16 +183,18 @@ def stale_mcp_serve_processes(
 ) -> list[McpServeProcess]:
     """The `mcp serve` processes that started before the installed build landed.
 
-    Those are still running a previous build. A process whose start time, or an
-    unknown `installed_at`, cannot be compared is left out: staying quiet beats
-    asking someone to restart a client that is already current.
+    Those are still running a previous build. Only processes that run from this
+    installation are compared, because `installed_at` describes this installation
+    alone (a pipx copy and a checkout venv each have their own); one of unknown
+    provenance, one with no start time, or an unknown `installed_at` is left out:
+    staying quiet beats asking someone to restart a client that is already current.
     """
     if installed_at is None:
         return []
     stale: list[McpServeProcess] = []
     for proc in processes:
         started = proc.started_at
-        if started is None:
+        if started is None or not _runs_from_this_install(proc.command):
             continue
         if started.tzinfo is None:
             started = started.astimezone()
@@ -294,6 +296,28 @@ def _editable_checkout_head_log(dist: metadata.Distribution) -> Path | None:
         target = Path(pointer.removeprefix("gitdir:").strip())
         git_dir = target if target.is_absolute() else checkout / target
     return git_dir / "logs" / "HEAD"
+
+
+def _runs_from_this_install(command: str) -> bool:
+    """Whether `command` launches a path inside this interpreter's environment."""
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return False
+    prefix = Path(sys.prefix)
+    resolved_prefix = prefix.resolve()
+    for token in tokens:
+        if not os.path.isabs(token):
+            continue
+        path = Path(token)
+        if path.is_relative_to(prefix):
+            return True
+        try:
+            if path.resolve().is_relative_to(resolved_prefix):
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def _skip_global_options(tokens: list[str]) -> list[str]:
