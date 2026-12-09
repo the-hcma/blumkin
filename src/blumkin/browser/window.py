@@ -118,7 +118,7 @@ def shows_any_page(shown: str, page_titles: list[str]) -> bool:
     short, but only when the window is that long.
     """
     window = _clean(shown)
-    for title in (_clean(t) for t in page_titles):
+    for title in (_clean(t).rstrip() for t in page_titles):
         if title and window.startswith(title):
             if _is_decoration(window[len(title) :], cut=len(window) >= _MAX_TITLE_CHARS - 1):
                 return True

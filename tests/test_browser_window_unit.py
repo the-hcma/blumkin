@@ -616,3 +616,11 @@ def test_a_cut_window_title_must_still_agree_with_the_decoration() -> None:
     assert shows_any_page(title + " ", [title])
     assert not shows_any_page(title + "y", [title])
     assert not shows_any_page("x" * 198 + "y" + "z", [title])
+
+
+def test_a_page_title_cut_at_a_space_still_matches() -> None:
+    from blumkin.browser.window import _clean, shows_any_page
+
+    title = "x" * 199 + " yy"
+    assert shows_any_page(_clean(title + " - Edge"), [title])
+    assert not shows_any_page(_clean("z" + title + " - Edge"), [title])
