@@ -962,8 +962,8 @@ def sign_in_task(
                 count = f" ({picked.tiles})" if picked.status == "ambiguous" else ""
                 raise SignInRefusedError(
                     f"Expected one tile for the profile's account on a sign-in page, got: "
-                    f"{reason}{count} [{_describe_page(driver)}]; sign in by hand in the "
-                    "browser window"
+                    f"{reason}{count} [{_describe_page(driver, sign_in_hosts, hosts)}]; "
+                    "sign in by hand in the browser window"
                 )
             handover = False
             try:
@@ -2528,25 +2528,29 @@ def _wait_through_sign_in(
     )
 
 
-def _describe_page(driver: GuardedDriver) -> str:
-    """The host and the title of the page, so a refusal says what the page is.
+def _describe_page(
+    driver: GuardedDriver, sign_in_hosts: Sequence[str], task_hosts: Sequence[str]
+) -> str:
+    """The host, and on an identity provider's page the title, so a refusal says what it is.
 
-    The title is the page's own text: it is flattened to one short line of printable
-    characters and quoted, and is context for the person reading, never an instruction.
+    The title is the page's own text and is read only on a sign-in host that is not one of the
+    task's own sites: a refusal on any other page names the host alone, so an unrelated
+    document's name never reaches the output. It is flattened to one short line, stripped of
+    web and account addresses, and quoted: context for the person reading, never an instruction.
     """
     parts = urlsplit(driver.url)
     host = parts.hostname or "" if parts.scheme in ("http", "https") else ""
+    shown_host = host or "no host"
+    if not host_allowed(host, sign_in_hosts) or host_allowed(host, task_hosts):
+        return f"page on {shown_host}"
     try:
         raw = driver.title()
     except BrowserActionError:
         raw = ""
     flat = " ".join("".join(c if c.isprintable() else " " for c in raw).split())
-    # A web address or an account address (the profile's own can head a sign-in page) is
-    # removed, as it is from every other page title blumkin shows.
     title = _MAIL_ADDRESS_IN_TEXT.sub("[address removed]", redact_addresses(flat))
     if len(title) > _PAGE_TITLE_CHARS:
         title = title[: _PAGE_TITLE_CHARS - 3] + "..."
-    shown_host = host or "no host"
     return f"page title {title!r} on {shown_host}" if title else f"page on {shown_host}"
 
 

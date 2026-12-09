@@ -6979,3 +6979,54 @@ def test_the_settle_still_sees_hops_once_the_chain_is_at_its_cap(
     _goto(0.0, clock)  # reaches the form: hops were still seen
 
     assert clock.sleeps >= 3
+
+
+def test_a_sign_in_refusal_on_an_unrelated_page_names_only_the_host(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    _authorize_sign_in(_config_dir)
+    raw.url = "https://docs.example.org/private"
+    raw.title_text = "Quarterly layoffs plan"
+    raw.pick_result = AccountPick("wrong_origin", 0)
+
+    result = _run("browser", "sign-in", "expense-report", "--wait", "0")
+
+    assert "docs.example.org" in result.output
+    assert "layoffs" not in result.output
+
+
+def test_a_zero_wait_settle_never_raises_the_window(raw: _Raw, _config_dir: Path) -> None:
+    from blumkin.browser.actions import HostBlockedError, goto_task
+    from blumkin.config import load_browser_setup
+
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.url_script = [_IDP]
+    clock = _Clock()
+    asked: list[int] = []
+
+    with pytest.raises(HostBlockedError):
+        goto_task(
+            load_browser_setup(), "expense-report", _FORM, sign_in_wait_s=0.0,
+            sleep=clock.sleep, now=clock.now, on_sign_in=lambda: asked.append(1),
+        )  # fmt: skip
+
+    assert asked == []  # nobody is being waited for, so the window stays where it is
+
+
+def test_the_timeout_message_reports_the_time_actually_waited(raw: _Raw, _config_dir: Path) -> None:
+    from blumkin.browser.actions import HostBlockedError
+
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.url_script = [_IDP]
+    clock = _Clock()
+    chain: list[str] = []
+    raw.chain = chain
+    clock.on_sleep = lambda: (
+        chain.append(f"https://x{len(chain)}.example.net/") if (clock.sleeps < 3) else None
+    )
+
+    with pytest.raises(HostBlockedError) as excinfo:
+        _goto(0.0, clock)
+
+    # Hops at 1 and 2 seconds, then 3 more seconds of settle: it waited 5, not 0.
+    assert "within 5 seconds" in str(excinfo.value)
