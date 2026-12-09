@@ -3932,7 +3932,7 @@ def browser_frames(ctx: click.Context, task: str, as_json_flag: bool, wait_s: fl
     default=DEFAULT_SIGN_IN_WAIT_S,
     show_default=True,
     help="Seconds to wait for you to sign in when the site redirects to an identity provider "
-    "(0 to not wait).",
+    "(0 looks once; a redirect chain that is still moving is followed for up to 20 seconds more).",
 )
 @_raise_option
 @click.pass_context

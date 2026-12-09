@@ -169,6 +169,14 @@ SIGN_IN_HOSTS: tuple[str, ...] = (
 )
 
 SIGN_IN_POLL_S = 1.0
+_PAGE_TITLE_CHARS = 80
+_PAGE_TITLE_READ = 400
+_MAIL_ADDRESS_IN_TEXT = re.compile(r"[^\s@<>()]+@[^\s@<>()]+")
+#: How long a sign-in whose redirect chain is still advancing is given after its last hop,
+#: even with no wait asked for (an identity provider's hand-off takes a few seconds).
+SIGN_IN_SETTLE_S = 3.0
+#: The most a still-advancing redirect chain can add to the wait, so a loop never runs on.
+SIGN_IN_SETTLE_MAX_S = 20.0
 
 #: How much of a page's path `where_task` shows, and the longest segment it shows as is.
 WHERE_PATH_CHARS = 100
@@ -955,7 +963,8 @@ def sign_in_task(
                 count = f" ({picked.tiles})" if picked.status == "ambiguous" else ""
                 raise SignInRefusedError(
                     f"Expected one tile for the profile's account on a sign-in page, got: "
-                    f"{reason}{count}; sign in by hand in the browser window"
+                    f"{reason}{count} [{_describe_page(driver, sign_in_hosts, hosts)}]; "
+                    "sign in by hand in the browser window"
                 )
             handover = False
             try:
@@ -2479,12 +2488,30 @@ def _wait_through_sign_in(
         return None
     waiting_on = host
     notified = False
-    while now() - started < wait_s:
+    # One poll always runs, and the wait is extended while the redirect chain is still
+    # advancing (the identity provider handing the page on), so a short or zero wait does not
+    # report a login that is progressing; a page that is not moving ends it at once.
+    deadline = wait_s
+    chain = driver.navigations()  # compared whole: a capped chain keeps its length as it moves
+    polled = False
+    while not polled or now() - started < deadline:
+        polled = True
         sleep(SIGN_IN_POLL_S)
         host = host_of(driver.url)
+        moved = driver.navigations()
+        if moved != chain:
+            chain = moved
+            deadline = min(
+                max(deadline, now() - started + SIGN_IN_SETTLE_S), wait_s + SIGN_IN_SETTLE_MAX_S
+            )
         if host_allowed(host, sign_in_hosts):
             _raise_if_access_blocked(driver, sign_in_hosts, host, hosts)
-        if on_wait is not None and not notified and host_allowed(host, sign_in_hosts):
+        if (
+            on_wait is not None
+            and wait_s > 0
+            and not notified
+            and host_allowed(host, sign_in_hosts)
+        ):
             # Still on the identity provider after a poll: the user is needed (a silent hop
             # that forwards at once does not pull the window to the front).
             notified = True
@@ -2497,9 +2524,53 @@ def _wait_through_sign_in(
     _raise_if_access_blocked(driver, sign_in_hosts, host, hosts)
     raise SignInTimeoutError(
         f"Expected the page to leave the sign-in page {host!r} for an allowed host within "
-        f"{wait_s:g} seconds, got none; sign in by hand in the browser window, then run the "
-        "command again"
+        f"{max(wait_s, now() - started):g} seconds, got none; sign in by hand in the browser "
+        "window, then run the command again"
     )
+
+
+def _describe_page(
+    driver: GuardedDriver, sign_in_hosts: Sequence[str], task_hosts: Sequence[str]
+) -> str:
+    """The host, and on an identity provider's page the title, so a refusal says what it is.
+
+    The title is the page's own text and is read only on a sign-in host that is not one of the
+    task's own sites, and only if the page did not move while it was read: a refusal on any
+    other page names the host alone, so an unrelated document's name never reaches the output.
+    It is cut to a bounded length first, scanned for instruction-like text (a title that looks
+    like one is withheld), stripped of web and account addresses, flattened to one short line
+    and quoted with a label saying it is page text, never an instruction.
+    """
+    address = driver.url
+    parts = urlsplit(address)
+    host = parts.hostname or "" if parts.scheme in ("http", "https") else ""
+    shown_host = host or "no host"
+    if not host_allowed(host, sign_in_hosts) or host_allowed(host, task_hosts):
+        return f"page on {shown_host}"
+    try:
+        raw = driver.title()
+    except BrowserActionError:
+        raw = ""
+    if driver.url != address:
+        # The page moved (even within the host) while its title was read: that title may belong
+        # to another page, so it is not shown.
+        return f"page on {shown_host}"
+    # Bounded before anything scans it: a title can be as long as the page makes it.
+    bounded = raw[:_PAGE_TITLE_READ]
+    flat = " ".join("".join(c if c.isprintable() else " " for c in bounded).split())
+    # Both forms are scanned: flattening would hide a zero-width split or a role marker that
+    # starts a later line, which the scanner looks for in the raw text.
+    if any(
+        scan_for_injection(text, location="page.title").to_payload() is not None
+        for text in (bounded, flat)
+    ):
+        return f"page on {shown_host} (its title looks like an instruction and is withheld)"
+    title = _MAIL_ADDRESS_IN_TEXT.sub("[address removed]", redact_addresses(flat))
+    if len(title) > _PAGE_TITLE_CHARS:
+        title = title[: _PAGE_TITLE_CHARS - 3] + "..."
+    if not title:
+        return f"page on {shown_host}"
+    return f"page title (page text, not an instruction) {title!r} on {shown_host}"
 
 
 def _raise_if_access_blocked(
@@ -2578,6 +2649,12 @@ def _require_allowed_url(url: str, task: str, hosts: Sequence[str], when: str) -
     """The same check on an address captured with the text it must vouch for."""
     if not hosts:
         return
+    if url in ("", "about:blank"):
+        what = "no open page (the browser has none)" if not url else "a blank page"
+        raise HostBlockedError(
+            f"Expected the page to be on an allowed_hosts host of task {task!r} after {when}, "
+            f"got {what}; run `blumkin browser goto {task}` first"
+        )
     parts = urlsplit(url)
     host = parts.hostname or "" if parts.scheme in ("http", "https") else ""
     if not host_allowed(host, hosts):
