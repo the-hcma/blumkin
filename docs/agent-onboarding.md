@@ -45,7 +45,7 @@ scripts/dev/blumkin profiles list --json </dev/null
 | `count` is 1 or more, `auth_present` has a `true` for the profile you need, and `auth status --json` (see section 5) reports `ok: true`, `token_cache: true` and an empty `missing_scopes` | D. Ready | section 6 |
 | `auth_present` has a `true`, but `auth status --json` reports `ok: false`, a missing token cache or auth record, or a non-empty `missing_scopes` (an incomplete login, for example a partial Google consent) | C. Sign in again | section 5 |
 
-The launcher's refusal in state A is deliberate: it never creates or overwrites anything unless the user says yes. `scripts/dev/blumkin doctor` shows the source tree, the config directory and what selected it (`BLUMKIN_CONFIG_DIR`, `XDG_CONFIG_HOME` or the default `~/.config/blumkin`), and warns about running `mcp serve` processes (that warning is machine-wide and unrelated to `BLUMKIN_CONFIG_DIR`; leave those processes alone). `doctor` itself needs at least one profile, so use it from state C onward, and pass `--profile <name>` so it checks the account you mean (with several profiles and no default it exits 2, and with a default it may report a different account).
+The launcher's refusal in state A is deliberate: it never creates or overwrites anything unless the user says yes. `scripts/dev/blumkin doctor` shows the source tree, the config directory and what selected it (`BLUMKIN_CONFIG_DIR`, `XDG_CONFIG_HOME` or the default `~/.config/blumkin`), and warns about `mcp serve` processes of this same installation that started before it last changed (that warning is unrelated to `BLUMKIN_CONFIG_DIR`, and processes of other installations, such as the pipx copy or another worktree's venv, are never reported; leave those processes alone). `doctor` itself needs at least one profile, so use it from state C onward, and pass `--profile <name>` so it checks the account you mean (with several profiles and no default it exits 2, and with a default it may report a different account).
 
 ### Throwaway state instead of the real one
 
@@ -167,7 +167,7 @@ To register by hand, set the client's `command` to the absolute path of `scripts
 Confirm the client really runs the checkout:
 
 - The server's version string carries the same `+dev.<sha>.<date>` marker as `--version`.
-- `scripts/dev/blumkin doctor` warns when `blumkin mcp serve` processes from an older build are still running; it does not compare builds, and the `-dirty` marker does not change when an already-dirty checkout is edited further. Restart the client after any change to the checkout rather than relying on detection.
+- `scripts/dev/blumkin doctor` warns when `blumkin mcp serve` processes of this same installation started before it last changed (it compares start times, not builds, and ignores other installations' processes), and the `-dirty` marker does not change when an already-dirty checkout is edited further. Restart the client after any change to the checkout rather than relying on detection.
 - A client registered as a bare `blumkin` runs whichever `blumkin` comes first on `PATH`, which may be another checkout (`which -a blumkin`).
 
 Per client:

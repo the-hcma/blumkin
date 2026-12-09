@@ -2791,8 +2791,11 @@ files, no scope); `meeting` is Microsoft-only. Same helper as
 `blumkin capabilities --json`.
 
 `warnings` / `stale_processes` (JSON) flags an orphaned `blumkin-agent` on a
-legacy socket path, or a `blumkin mcp serve` process still running - restart
-guidance for both (issue #408, a #401 follow-up).
+legacy socket path, or a `blumkin mcp serve` process of this same installation
+that started before the installed build landed (`stale_processes.mcp_serve_stale`;
+current ones stay silent, and so do processes of other installations or whose
+command has no absolute path) - restart guidance for both (issues #408, #908). `account_type` is
+Microsoft-only: it is omitted (null in JSON) for a Google profile (#907).
 """
 
 DRIVE_EPILOG = """

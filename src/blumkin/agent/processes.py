@@ -20,14 +20,17 @@ module exists to detect, do not exist elsewhere.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
 import stat
 import subprocess
 import sys
+import urllib.parse
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
+from importlib import metadata
 from pathlib import Path
 from typing import Any
 
@@ -110,6 +113,41 @@ def discover_agent_instances() -> list[AgentInstance]:
     return instances
 
 
+def installed_build_time() -> datetime | None:
+    """When the installed blumkin build last changed on disk, or None if unknown.
+
+    A running `mcp serve` has no channel to say which build it loaded, so the best
+    available signal is whether it started before the installed build landed. The
+    newest mtime among the dist-info files the installer writes fresh (`INSTALLER`,
+    `RECORD`) is used: unlike the package sources, which a wheel install can leave
+    with the wheel's build-time mtimes, those are stamped at install time. For an
+    editable install (`uv tool install -e .`) a `git pull` changes the code without
+    rewriting them, so the newest real HEAD move in the checkout's reflog (an entry whose
+    old and new commit differ, so a no-op `git checkout` does not count) counts too.
+    No installed distribution gives None.
+    """
+    try:
+        dist = metadata.distribution("blumkin")
+    except metadata.PackageNotFoundError:
+        return None
+    stamps: list[float] = []
+    for entry in dist.files or []:
+        if entry.name not in ("INSTALLER", "RECORD") or ".dist-info" not in str(entry):
+            continue
+        try:
+            stamps.append(Path(str(entry.locate())).stat().st_mtime)
+        except OSError:
+            continue
+    checkout_log = _editable_checkout_head_log(dist)
+    if checkout_log is not None:
+        stamps.extend(_head_transition_times(checkout_log))
+    if not stamps:
+        return None
+    # `ps lstart` has whole-second resolution, so a process started in the same second
+    # as the install would read as earlier; truncating keeps that one from looking stale.
+    return datetime.fromtimestamp(max(stamps), tz=UTC).replace(microsecond=0)
+
+
 def mcp_serve_processes() -> list[McpServeProcess]:
     """Every currently running `blumkin ... mcp serve` process, excluding
     this one.
@@ -136,6 +174,31 @@ def mcp_serve_processes() -> list[McpServeProcess]:
 def orphaned_agent_instances() -> list[AgentInstance]:
     """`discover_agent_instances`, minus the one this CLI build resolves to."""
     return [instance for instance in discover_agent_instances() if not instance.is_primary]
+
+
+def stale_mcp_serve_processes(
+    processes: list[McpServeProcess], *, installed_at: datetime | None
+) -> list[McpServeProcess]:
+    """The `mcp serve` processes that started before the installed build landed.
+
+    Those are still running a previous build. Only processes that run from this
+    installation are compared, because `installed_at` describes this installation
+    alone (a pipx copy and a checkout venv each have their own); one of unknown
+    provenance, one with no start time, or an unknown `installed_at` is left out:
+    staying quiet beats asking someone to restart a client that is already current.
+    """
+    if installed_at is None:
+        return []
+    stale: list[McpServeProcess] = []
+    for proc in processes:
+        started = proc.started_at
+        if started is None or not _runs_from_this_install(proc.command, started=started):
+            continue
+        if started.tzinfo is None:
+            started = started.astimezone()
+        if started < installed_at:
+            stale.append(proc)
+    return stale
 
 
 #: `ps -o lstart=`'s fixed `ctime`-style format: "Www Mmm dd hh:mm:ss yyyy" -
@@ -202,6 +265,117 @@ _PY_OPTIONS_WITH_OPERAND = frozenset({"-W", "-X"})
 #: review, fifth pass).
 _GLOBAL_OPTIONS_WITH_OPERAND = frozenset({"--profile", "--tz"})
 _GLOBAL_FLAGS = frozenset({"--json", "--version"})
+
+
+def _editable_checkout_head_log(dist: metadata.Distribution) -> Path | None:
+    """The checkout's git `logs/HEAD` for an editable install (resolving a linked
+    worktree's `.git` pointer file), else None."""
+    raw = dist.read_text("direct_url.json")
+    if not raw:
+        return None
+    try:
+        info = json.loads(raw)
+        url = info["url"]
+        editable = bool(info.get("dir_info", {}).get("editable"))
+    except ValueError, KeyError, AttributeError, TypeError:
+        return None
+    if not editable or not isinstance(url, str) or not url.startswith("file://"):
+        return None
+    checkout = Path(urllib.parse.unquote(urllib.parse.urlparse(url).path))
+    git_dir = checkout / ".git"
+    if git_dir.is_file():
+        # A linked worktree or submodule: `.git` is a file reading `gitdir: <path>`.
+        try:
+            pointer = git_dir.read_text().strip()
+        except OSError:
+            return None
+        if not pointer.startswith("gitdir:"):
+            return None
+        target = Path(pointer.removeprefix("gitdir:").strip())
+        git_dir = target if target.is_absolute() else checkout / target
+    return git_dir / "logs" / "HEAD"
+
+
+def _head_transition_times(log: Path) -> list[float]:
+    """Epoch times of the reflog entries in `log` that moved HEAD to a new commit."""
+    try:
+        lines = log.read_text(errors="replace").splitlines()
+    except OSError:
+        return []
+    times: list[float] = []
+    for line in lines:
+        head, _, _message = line.partition("\t")
+        fields = head.split()
+        if len(fields) < 5 or fields[0] == fields[1]:
+            continue
+        try:
+            times.append(float(fields[-2]))
+        except ValueError:
+            continue
+    return times
+
+
+def _environment_root(path: Path) -> Path | None:
+    """The nearest enclosing environment: a venv (`pyvenv.cfg`) or a conda one (`conda-meta`)."""
+    for parent in path.parents:
+        if (parent / "pyvenv.cfg").is_file() or (parent / "conda-meta").is_dir():
+            return parent
+    return None
+
+
+def _inside_this_environment(path: Path, prefix: Path) -> bool:
+    """Whether `path` belongs to the environment rooted at `prefix`.
+
+    A path inside a nested virtual environment belongs to that one, not to a base
+    prefix that happens to contain it.
+    """
+    if not path.is_relative_to(prefix):
+        return False
+    root = _environment_root(path)
+    return root is None or root == prefix
+
+
+def _modified_after(path: Path, moment: datetime) -> bool:
+    """Whether `path` itself (not its target) changed after `moment`."""
+    changed = datetime.fromtimestamp(path.lstat().st_mtime, tz=UTC)
+    if moment.tzinfo is None:
+        moment = moment.astimezone()
+    # `moment` comes from `ps` at whole-second resolution.
+    return changed.replace(microsecond=0) > moment
+
+
+def _runs_from_this_install(command: str, *, started: datetime) -> bool:
+    """Whether `command` launches a path inside this interpreter's environment.
+
+    A launcher symlink (`~/.local/bin/blumkin`) is followed only if it has not been
+    repointed since the process started: a newer link may now lead to a different
+    installation than the one the process was launched from, so it is left unclassified.
+    """
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return False
+    prefix = Path(sys.prefix)
+    resolved_prefix = prefix.resolve()
+    for token in tokens:
+        if not os.path.isabs(token):
+            continue
+        path = Path(token)
+        if _inside_this_environment(path, prefix):
+            return True
+        if path.name.startswith("python"):
+            # Another environment's interpreter symlink can resolve into this prefix
+            # (a base install), yet load that environment's own blumkin: trust only
+            # the path as written. Console-script launchers are resolved below.
+            continue
+        try:
+            if path.is_symlink() and _modified_after(path, started):
+                continue
+            if _inside_this_environment(path.resolve(), resolved_prefix):
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def _skip_global_options(tokens: list[str]) -> list[str]:

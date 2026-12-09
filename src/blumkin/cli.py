@@ -7439,11 +7439,16 @@ def doctor(ctx: click.Context, as_json_flag: bool) -> None:
             "blumkin agent stop --all"
         )
     mcp_serve_processes = agent_processes.mcp_serve_processes()
-    if mcp_serve_processes:
+    installed_at = agent_processes.installed_build_time()
+    stale_mcp_serve = agent_processes.stale_mcp_serve_processes(
+        mcp_serve_processes, installed_at=installed_at
+    )
+    if stale_mcp_serve:
+        pids = ", ".join(str(proc.pid) for proc in stale_mcp_serve)
         warnings.append(
-            f"{len(mcp_serve_processes)} `blumkin mcp serve` process(es) running - "
-            "restart your MCP client(s) if you've upgraded blumkin recently, to make "
-            "sure they picked it up"
+            f"{len(stale_mcp_serve)} `blumkin mcp serve` process(es) still running a "
+            f"previous build (pid {pids}; started before the installed build landed) - "
+            "restart your MCP client(s) to pick up the upgrade"
         )
     capabilities = capability_summary(
         provider=cfg.provider, granted_scopes=status.get("granted_scopes") or []
@@ -7495,7 +7500,7 @@ def doctor(ctx: click.Context, as_json_flag: bool) -> None:
         },
         "capabilities": capabilities,
         "channel_scopes": channel_scope_report(cfg, status.get("granted_scopes") or []),
-        "account_type": cfg.account_type,
+        "account_type": cfg.account_type if cfg.provider is ProviderKind.MICROSOFT else None,
         "wo1162425_scopes": cfg.wo1162425_scopes,
         "problems": problems,
         "warnings": warnings,
@@ -7519,6 +7524,7 @@ def doctor(ctx: click.Context, as_json_flag: bool) -> None:
         "stale_processes": {
             "orphaned_agents": [instance.as_dict() for instance in orphaned_agents],
             "mcp_serve": [proc.as_dict() for proc in mcp_serve_processes],
+            "mcp_serve_stale": [proc.as_dict() for proc in stale_mcp_serve],
         },
         "status": status,
         "skills": [s["id"] for s in skills_catalog()["skills"]],
@@ -7542,7 +7548,8 @@ def doctor(ctx: click.Context, as_json_flag: bool) -> None:
                 f"({models_dir['source']})"
             ]
         )
-        emit_lines([f"account_type: {cfg.account_type}"])
+        if cfg.provider is ProviderKind.MICROSOFT:
+            emit_lines([f"account_type: {cfg.account_type}"])
         emit_lines([f"wo1162425_scopes: {cfg.wo1162425_scopes}"])
         emit_lines([f"requested_scopes: {', '.join(status.get('requested_scopes') or [])}"])
         emit_lines(_channel_scope_lines(payload["channel_scopes"]))
