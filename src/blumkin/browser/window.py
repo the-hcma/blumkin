@@ -119,7 +119,10 @@ def shows_any_page(shown: str, page_titles: list[str]) -> bool:
             return True
         # The window title is cut at the length limit too, possibly inside the separator.
         for separator in (" - ", " and "):
-            if window.startswith((title + separator)[:_MAX_TITLE_CHARS].rstrip()):
+            full = title + separator
+            # Only a cut form loses its trailing space (the title is cleaned after the cut).
+            expected = full if len(full) < _MAX_TITLE_CHARS else full[:_MAX_TITLE_CHARS].rstrip()
+            if window.startswith(expected):
                 return True
     return False
 

@@ -543,6 +543,8 @@ def test_a_longer_unrelated_title_does_not_show_the_page() -> None:
     assert shows_any_page("Expense Report and 2 more pages - Work - Edge", ["Expense Report"])
     assert shows_any_page("Expense Report", ["Expense Report"])
     assert not shows_any_page("Old Expense Report - Edge", ["Expense Report"])
+    assert not shows_any_page("Expense Report android - Edge", ["Expense Report"])
+    assert not shows_any_page("Expense Report -draft - Edge", ["Expense Report"])
 
 
 def test_page_titles_keep_pages_only_decode_entities_and_fill_blanks() -> None:
