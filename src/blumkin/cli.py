@@ -6128,7 +6128,7 @@ def browser_profile_create(ctx: click.Context, task: str, shared: bool, as_json_
 @click.option(
     "--account",
     required=True,
-    help="The account every task uses (the sign-in name); written to config.toml.",
+    help="The sign-in address (an email address) every task uses; written to config.toml.",
 )
 @click.option(
     "--keep", default=None, help="The task whose signed-in folder is kept (default: first)."

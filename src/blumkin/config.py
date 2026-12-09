@@ -1068,8 +1068,8 @@ def _browser_identity_profiles(raw: Any) -> dict[str, BrowserIdentityProfile]:
         account = table.get("account")
         if not isinstance(account, str) or not account.strip():
             raise ProviderConfigError(
-                f"{prefix}.account must name the account the tasks share (for example the "
-                f"sign-in name) in config.toml, got {account!r}"
+                f"{prefix}.account must be the sign-in address (an email address) of the "
+                f"account the tasks share in config.toml, got {account!r}"
             )
         local, _, domain = account.strip().lower().rpartition("@")
         if not local or "." not in domain:

@@ -777,3 +777,35 @@ def test_a_folder_left_by_a_share_is_listed_as_unused(tmp_path: Path) -> None:
     assert rows["expense-report"].unused is True and rows["work-entra"].unused is False
     assert "unused private folder" in entries["expense-report"]["note"]
     assert "profile delete expense-report" in entries["expense-report"]["note"]
+
+
+def test_keep_chooses_whose_folder_becomes_the_shared_one(tmp_path: Path) -> None:
+    _private_tasks(tmp_path, "time-sheet", "expense-report")
+
+    result = share_profiles(
+        tmp_path,
+        ["time-sheet", "expense-report"],
+        "work-entra",
+        account="me@example.com",
+        keep="expense-report",
+        write=True,
+    )
+
+    shared = tmp_path / "browser-profiles" / "work-entra"
+    assert (shared / "Cookies").read_text() == "cookies of expense-report"
+    assert result["kept"] == "expense-report"
+    assert result["unused"] == [str(tmp_path / "browser-profiles" / "time-sheet")]
+    assert (tmp_path / "browser-profiles" / "time-sheet").is_dir()
+
+
+def test_keep_must_be_one_of_the_tasks(tmp_path: Path) -> None:
+    _private_tasks(tmp_path, "time-sheet", "expense-report")
+
+    with pytest.raises(ShareProfileError, match="--keep"):
+        share_profiles(
+            tmp_path,
+            ["time-sheet", "expense-report"],
+            "work-entra",
+            account="me@example.com",
+            keep="other",
+        )
