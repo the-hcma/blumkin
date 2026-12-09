@@ -81,7 +81,7 @@ def leave_view(payload: dict[str, Any], *, judge_ownership: bool) -> dict[str, A
     kept: list[dict[str, Any]] = []
     for item in payload.get("items") or []:
         kind = entry_kind(item)
-        if kind is None:
+        if kind is None or item.get("is_cancelled") is True:
             continue
         if judge_ownership and item.get("is_organizer") is not True:
             continue

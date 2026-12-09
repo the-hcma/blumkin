@@ -231,3 +231,44 @@ def test_graph_all_day_dates_far_from_utc_use_the_event_zone(
         original_end_time_zone=zone,
     )
     assert _graph_all_day_dates(ev) == {"start": f"2026-12-{first}", "end": "2026-12-16"}
+
+
+@pytest.mark.parametrize("judge_ownership", [True, False])
+def test_cancelled_entries_are_not_leave(judge_ownership: bool) -> None:
+    out = leave_view(_payload(_item(is_cancelled=True)), judge_ownership=judge_ownership)
+    assert out["items"] == []
+    assert out["days"] == []
+
+
+def test_event_to_dict_carries_cancellation() -> None:
+    from types import SimpleNamespace as NS
+    from zoneinfo import ZoneInfo
+
+    from blumkin.providers.google.calendar import _event_to_dict as google_dict
+    from blumkin.skills.calendar import _event_to_dict as graph_dict
+
+    assert google_dict({"id": "g", "status": "cancelled"}, ZoneInfo("UTC"))["is_cancelled"] is True
+    ev = NS(
+        id="m",
+        start=None,
+        end=None,
+        organizer=None,
+        location=None,
+        response_status=None,
+        online_meeting=None,
+        is_all_day=False,
+        is_cancelled=True,
+        is_organizer=True,
+        subject="s",
+    )
+    assert graph_dict(ev, ZoneInfo("UTC"))["is_cancelled"] is True
+
+
+def test_calendar_get_selects_the_original_time_zones() -> None:
+    import inspect
+
+    from blumkin.skills import calendar as cal
+
+    source = inspect.getsource(cal.calendar_get)
+    assert "originalStartTimeZone" in source
+    assert "originalEndTimeZone" in source

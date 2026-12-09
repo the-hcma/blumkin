@@ -857,6 +857,7 @@ def _event_to_dict(ev: dict[str, Any], display_tz: ZoneInfo) -> dict[str, Any]:
         "event_type": ev.get("eventType"),
         "id": ev.get("id"),
         "is_all_day": is_all_day,
+        "is_cancelled": ev.get("status") == "cancelled",
         "is_organizer": bool(organizer.get("self")),
         "location": location,
         "online_join_url": _meet_link(ev),
