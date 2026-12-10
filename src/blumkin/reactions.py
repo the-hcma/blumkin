@@ -25,13 +25,6 @@ REACTION_EMOJI: dict[str, str] = {
     "thanks": "🙏",
 }
 
-#: Other emoji people type for a reaction. They are accepted as input only: what is sent is
-#: always the emoji in ``REACTION_EMOJI``.
-_ALIASES: dict[str, str] = {"☑": "done", "✔": "done", "🙁": "sad"}
-
-#: Other words people type for a reaction, accepted as input only.
-_WORD_ALIASES: dict[str, str] = {"check": "done", "pray": "thanks", "tada": "party"}
-
 REACTION_TYPES: tuple[str, ...] = tuple(sorted(REACTION_EMOJI))
 
 
@@ -61,3 +54,11 @@ def normalize_reaction(value: str | None) -> str:
         f"--reaction must be one of {', '.join(REACTION_TYPES)} (or its emoji; the list is fixed), "
         f"got {text!r}"
     )
+
+
+#: Other emoji people type for a reaction. They are accepted as input only: what is sent is
+#: always the emoji in ``REACTION_EMOJI``.
+_ALIASES: dict[str, str] = {"☑": "done", "✔": "done", "🙁": "sad"}
+
+#: Other words people type for a reaction, accepted as input only.
+_WORD_ALIASES: dict[str, str] = {"check": "done", "pray": "thanks", "tada": "party"}
