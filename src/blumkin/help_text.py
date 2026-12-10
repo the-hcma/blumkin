@@ -2296,8 +2296,8 @@ Examples:
 
 Reacts with one of angry, done, eyes, heart, laugh, like, party, sad, surprised or thanks (or the
 emoji itself; the list is fixed). The other people in the chat see it and the author may be
-notified, hence `--yes`. `--expected-text` must equal the message's current body (read it with `chat last` first) or the call is refused, as for
-`chat delete`. A wrong id or a deleted message is refused before anything is sent. Needs
+notified, hence `--yes`. `--expected-text` must equal the message's current body (read it with
+`chat last` first) or the call is refused, as for `chat delete`. A wrong id or a deleted message is refused before anything is sent. Needs
 `wo1162425_scopes = true` (Chat.ReadWrite). `--remove` takes your reaction back.
 """
 
@@ -2432,8 +2432,8 @@ Examples:
 
 Reacts with one of angry, done, eyes, heart, laugh, like, party, sad, surprised or thanks (or the
 emoji itself; the list is fixed). Everyone in the channel sees it and the author may be
-notified, hence `--yes`. `--expected-text` must equal the post's current body (read it with `channel last` or `channel thread` first) or the call is
-refused, as for `channel delete`. A wrong id or a deleted post is refused before anything is
+notified, hence `--yes`. `--expected-text` must equal the post's current body (read it with
+`channel last` or `channel thread` first) or the call is refused, as for `channel delete`. A wrong id or a deleted post is refused before anything is
 sent. For a reply also pass `--reply-to`. Needs `channel_write_scopes = true`, which includes
 the read scopes it uses to read the post first (ChannelMessage.Read.All needs tenant admin
 consent). `--remove` takes your reaction back.
