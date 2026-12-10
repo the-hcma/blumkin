@@ -976,3 +976,31 @@ def test_an_unused_private_folder_is_deleted_before_the_shared_one_exists(
     delete_task_profile(tmp_path, "expense-report")
 
     assert not folder.exists()
+
+
+def test_an_interrupt_as_the_rename_completes_puts_the_folder_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _private_tasks(tmp_path, "time-sheet", "expense-report")
+    real_rename = os.rename
+
+    def interrupted(src: Any, dst: Any) -> None:
+        real_rename(src, dst)
+        if Path(dst).name == "work-entra":
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr("blumkin.browser.shared_profile.os.rename", interrupted)
+
+    with pytest.raises(KeyboardInterrupt):
+        share_profiles(
+            tmp_path,
+            ["time-sheet", "expense-report"],
+            "work-entra",
+            account="me@example.com",
+            write=True,
+        )
+
+    folder = tmp_path / "browser-profiles" / "time-sheet"
+    assert (folder / "Cookies").is_file()
+    assert not (folder / ".blumkin-profile.json.orig").exists()
+    assert not (tmp_path / "browser-profiles" / "work-entra").exists()

@@ -260,8 +260,8 @@ def _perform(
     # putting it back later is a rename that needs no free disk space.
     backup = marker_path.with_name(marker_path.name + ".orig")
     write_private(backup, original_marker)
-    os.rename(source, target)
     try:
+        os.rename(source, target)
         _mark_shared(target, plan.name)
         write_private(config_path, new_config)
     except BaseException:
@@ -275,10 +275,13 @@ def _perform(
                 else:
                     write_private(config_path, original_config)
         if original_config is None or _config_text(config_path) == original_config:
+            moved = target.exists() and not source.exists()
+            folder = target if moved else source
             with contextlib.suppress(OSError):
-                os.replace(target / (MARKER_FILENAME + ".orig"), target / MARKER_FILENAME)
-            with contextlib.suppress(OSError):
-                os.rename(target, source)
+                os.replace(folder / (MARKER_FILENAME + ".orig"), folder / MARKER_FILENAME)
+            if moved:
+                with contextlib.suppress(OSError):
+                    os.rename(target, source)
         raise
     with contextlib.suppress(OSError):
         (target / (MARKER_FILENAME + ".orig")).unlink()
