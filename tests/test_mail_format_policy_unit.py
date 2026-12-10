@@ -11,6 +11,13 @@ from blumkin.skills.mail import append_mail_signature, resolve_mail_body
 
 
 def _config(tmp_path: Path, monkeypatch, *, extra: str = "") -> BlumkinConfig:
+    # The tests here are about the consistency rule, so the configured-font rule (tested in
+    # tests/test_mail_font_rule_unit.py) is off.
+    header = "[profiles.default.message_policy]\n"
+    off = "require_configured_mail_font = false\n"
+    extra = (
+        extra.replace(header, header + off, 1) if header in extra else extra + f"\n{header}{off}"
+    )
     monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
     (tmp_path / "config.toml").write_text(
         "\n".join(
@@ -568,3 +575,12 @@ def test_source_newlines_inside_a_paragraph_are_not_signature_lines(
     cfg = _config(tmp_path, monkeypatch)
     html = "<p>Please ask\nAda Example\nabout the patch.</p>"
     assert "Engineer" in append_mail_signature(html, body_type="html", config=cfg)
+
+
+def test_a_relative_size_under_a_reset_is_still_the_client_default(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cfg = _config(tmp_path, monkeypatch, extra="")
+    body = '<p style="font-size:initial"><span style="font-size:100%">a</span> b</p>'
+    content, label, _ = resolve_mail_body(body=body, body_type="html", config=cfg)
+    assert "b" in append_mail_signature(content, body_type=label, config=cfg)

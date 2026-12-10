@@ -6,7 +6,7 @@ import html
 import re
 from html.parser import HTMLParser
 
-from blumkin.config import BlumkinConfig
+from blumkin.config import BlumkinConfig, PreferencesConfig
 
 
 def should_suppress_signature(*, config: BlumkinConfig, detected_outlook_signature: bool) -> bool:
@@ -63,9 +63,14 @@ def validate_mail_html_format(content: str, *, config: BlumkinConfig, field_name
     inherited down the element tree, so unstyled text takes the preference wrapper's font.
     A font list counts by its first family.
     """
-    if not config.message_policy.require_consistent_mail_format:
+    policy = config.message_policy
+    if not (policy.require_consistent_mail_format or policy.require_configured_mail_font):
         return
     scan = _scan_html(content)
+    if policy.require_configured_mail_font:
+        _require_configured_font(scan, config=config, field_name=field_name)
+    if not policy.require_consistent_mail_format:
+        return
     if len(scan.families) > 1:
         raise ValueError(
             f"{field_name} mixes font families ({_labels(scan.families)}); "
@@ -85,6 +90,55 @@ def validate_mail_html_format(content: str, *, config: BlumkinConfig, field_name
         )
 
 
+def _require_configured_font(
+    scan: _HtmlFormatScan, *, config: BlumkinConfig, field_name: str
+) -> None:
+    """Refuse text that declares a font other than the one every message is built in.
+
+    Text that declares nothing is not refused: the composer wraps the body in the effective
+    font (``preferences.font_name`` / ``font_size``, else the built-in default), so it renders
+    in it. A body that sets its own family or size is the case this refuses.
+    """
+    prefs = getattr(config, "preferences", None) or PreferencesConfig()
+    name, size = prefs.effective_font_name, prefs.effective_font_size
+    tail = " (rule require_configured_mail_font); see docs/outbound-message-policy.md"
+    if scan.unreadable_font:
+        raise ValueError(
+            f"{field_name} sets a font with a `font` shorthand that cannot be read (a keyword "
+            f"size such as large, or a system font), but every message is built in {name} at "
+            f"{size}pt: remove it from the body{tail}"
+        )
+    if scan.reset_family or scan.reset_size:
+        raise ValueError(
+            f"{field_name} resets the font to the client default (initial or revert), but every "
+            f"message is built in {name} at {size}pt: remove the reset from the body{tail}"
+        )
+    if _STYLE_FONT_RE.search(_CSS_COMMENT.sub(" ", scan.style_text)):
+        raise ValueError(
+            f"{field_name} sets a font in a <style> block, but every message is built in "
+            f"{name} at {size}pt: remove the font from the CSS, which would restyle the whole "
+            f"body{tail}"
+        )
+    for key, declared in scan.families.items():
+        if key and key != _family_key(name):
+            raise ValueError(
+                f"{field_name} sets the font family {_plain_family(declared)}, but every "
+                f"message is built in {name}: remove the font from the body, which is wrapped "
+                f"in it, or change preferences.font_name{tail}"
+            )
+    for key, declared in scan.sizes.items():
+        if key and key != _normalize_font_size(f"{size}pt"):
+            raise ValueError(
+                f"{field_name} sets the font size {declared}, but every message is built in "
+                f"{size}pt: remove the size from the body, which is wrapped in it, or change "
+                f"preferences.font_size{tail}"
+            )
+
+
+def _plain_family(value: str | None) -> str:
+    return (value or "").split(",")[0].strip(" '\"")
+
+
 def _labels(values: dict[str, str | None]) -> str:
     return ", ".join(sorted(key or "client default" for key in values))
 
@@ -99,7 +153,7 @@ def body_font_declarations(content: str) -> str:
         return ""
     family = next(iter(scan.families.values()))
     size = next(iter(scan.sizes.values()))
-    if family is None or size is None:
+    if not family or not size:
         return ""
     return f"font-family:{html.escape(family, quote=True)};font-size:{html.escape(size)}"
 
@@ -139,8 +193,8 @@ def _resolve_font_size(value: str, parent: str | None) -> str | None:
     if match is None:
         return value
     factor = float(match.group(1)) / (100.0 if match.group(2) == "%" else 1.0)
-    if parent is None:
-        return None if factor == 1.0 else f"{factor:g}em"
+    if not parent:  # the client default: None (never set) or "" (reset by initial / revert)
+        return parent if factor == 1.0 else f"{factor:g}em"
     parent_points = _points(parent)
     if parent_points is not None:
         return f"{parent_points * factor:.1f}pt"
@@ -165,7 +219,9 @@ def _legacy_font_size(value: str, current: str | None) -> str | None:
 
 
 def _family_key(value: str) -> str:
-    return re.sub(r"[\s'\"]+", "", value.split(",")[0]).casefold()
+    """The first family of a list, unquoted, with runs of spaces folded: words stay apart."""
+    first = value.split(",")[0].strip().strip("'\"").strip()
+    return re.sub(r"\s+", " ", first).casefold()
 
 
 _VOID_TAGS = frozenset({"area", "base", "br", "col", "hr", "img", "input", "link", "meta", "wbr"})
@@ -188,6 +244,9 @@ _IMPLIED_END = {
     "th": frozenset({"p", "td", "th"}),
     "tr": frozenset({"p", "td", "th", "tr"}),
 }
+# An unclosed comment runs to the end (as in CSS); consuming it at once keeps this linear.
+_CSS_COMMENT = re.compile(r"/\*.*?(?:\*/|\Z)", re.DOTALL)
+_STYLE_FONT_RE = re.compile(r"(?<![\w-])(?:font(?:-family|-size)?|all)\s*:", re.IGNORECASE)
 _CSS_INHERIT = frozenset({"inherit", "unset"})
 _CSS_RESET = frozenset({"initial", "revert"})
 _FONT_SHORTHAND_RE = re.compile(
@@ -207,7 +266,12 @@ class _HtmlFormatScan(HTMLParser):
         self.families: dict[str, str | None] = {}
         self.sizes: dict[str, str | None] = {}
         self.consecutive_br = False
+        self.reset_family = False  # some text was reset to the client default (initial, revert)
+        self.reset_size = False
+        self.unreadable_font = False  # a `font` shorthand this scan cannot read
+        self.style_text = ""  # the CSS of any <style> element: it can restyle every text run
         self._after_br = False
+        self._in_style = 0
         self._stack: list[tuple[str, str | None, str | None]] = []
         self._hidden = 0  # depth inside head, script, style, title: never rendered as body text
 
@@ -227,6 +291,8 @@ class _HtmlFormatScan(HTMLParser):
         self._close_implied(closes)
         if tag in _NON_RENDERED_TAGS:
             self._hidden += 1
+        if tag == "style":
+            self._in_style += 1
         _, family, size = self._stack[-1] if self._stack else ("", None, None)
         if tag == "font":
             for name, value in attrs:
@@ -264,36 +330,64 @@ class _HtmlFormatScan(HTMLParser):
         self._after_br = False
         if tag in _NON_RENDERED_TAGS and self._hidden:
             self._hidden -= 1
+        if tag == "style" and self._in_style:
+            self._in_style -= 1
         for index in range(len(self._stack) - 1, -1, -1):
             if self._stack[index][0] == tag:
                 del self._stack[index:]
                 return
 
     def handle_data(self, data: str) -> None:
+        if self._in_style:
+            self.style_text += data
         if not data.strip() or self._hidden:
             return
         self._after_br = False
         _, family, size = self._stack[-1] if self._stack else ("", None, None)
         self.families.setdefault(_family_key(family) if family else "", family)
         self.sizes.setdefault(_normalize_font_size(size) if size else "", size)
+        self.reset_family = self.reset_family or family == ""
+        self.reset_size = self.reset_size or size == ""
 
-    @staticmethod
     def _read_style(
-        style: str, family: str | None, size: str | None
+        self, style: str, family: str | None, size: str | None
     ) -> tuple[str | None, str | None]:
-        parent_size = size
+        """The font after one ``style`` attribute; ``!important`` beats a later plain one."""
+        parent_family, parent_size = family, size
+        style = _CSS_COMMENT.sub(" ", style)
+        important: set[str] = set()  # "family" / "size" already set with !important here
         for declaration in style.split(";"):
             prop, _, value = declaration.partition(":")
             prop = prop.strip().casefold()
-            value = re.sub(r"\s*!important\s*$", "", value.strip(), flags=re.IGNORECASE)
+            value = value.strip()
+            flagged = re.search(r"\s*!\s*important\s*$", value, flags=re.IGNORECASE) is not None
+            value = re.sub(r"\s*!\s*important\s*$", "", value, flags=re.IGNORECASE)
             keyword = value.casefold()
-            if not value or keyword in _CSS_INHERIT:
+            targets = {
+                "all": {"family", "size"},
+                "font": {"family", "size"},
+                "font-family": {"family"},
+                "font-size": {"size"},
+            }
+            wanted = targets.get(prop, set())
+            if not flagged:
+                wanted = wanted - important
+            if not value or not wanted:
+                continue
+            if flagged:
+                important |= wanted
+            if keyword in _CSS_INHERIT:  # the parent's font, whatever an earlier line said
+                if "family" in wanted:
+                    family = parent_family
+                if "size" in wanted:
+                    size = parent_size
                 continue
             if keyword in _CSS_RESET:  # back to the client default, not the parent's font
-                if prop in ("font-family", "font"):
-                    family = None
-                if prop in ("font-size", "font"):
-                    size = None
+                # "" (not None): an explicit reset, which `require_configured_mail_font` refuses.
+                if "family" in wanted:
+                    family = ""
+                if "size" in wanted:
+                    size = ""
                 continue
             if prop == "font-family":
                 family = value
@@ -302,8 +396,12 @@ class _HtmlFormatScan(HTMLParser):
             elif prop == "font":
                 match = _FONT_SHORTHAND_RE.search(value)
                 if match is not None:
-                    size = _resolve_font_size(match.group(1), parent_size)
-                    family = match.group("family")
+                    if "size" in wanted:
+                        size = _resolve_font_size(match.group(1), parent_size)
+                    if "family" in wanted:
+                        family = match.group("family")
+                else:
+                    self.unreadable_font = True  # a keyword size or a system font
         return family, size
 
 

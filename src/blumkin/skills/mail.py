@@ -2006,6 +2006,11 @@ def resolve_mail_body(
     return content, compose, graph_type
 
 
+def wrap_in_effective_font(html_body: str, config: BlumkinConfig | None) -> str:
+    """``html_body`` wrapped in the effective font (the preference, else the default)."""
+    return _apply_font_preference(html_body, config)
+
+
 def render_markdown_email(markdown: str) -> str:
     """Render an authored Markdown body to the HTML fragment that goes on the wire.
 
@@ -2017,7 +2022,7 @@ def render_markdown_email(markdown: str) -> str:
     return _render_email_html(_parse_doc_body(markdown, body_format="markdown", hard_breaks=True))
 
 
-def render_plain_text_email(text: str) -> str:
+def render_plain_text_email(text: str, config: BlumkinConfig | None = None) -> str:
     """Render an authored ``--body-type text`` body to a ``multipart/alternative``
     HTML companion, so an HTML-capable client does not display it hard-wrapped.
 
@@ -2026,9 +2031,12 @@ def render_plain_text_email(text: str) -> str:
     is untouched, this is only the fallback for clients that prefer HTML. No
     Markdown interpretation: unlike :func:`render_markdown_email`, ``**text**``
     stays literal, matching ``--body-type text``'s "send exactly what I typed"
-    contract.
+    contract. With ``config`` the result is wrapped in the effective font, like every other
+    composed HTML body.
     """
-    return _render_email_html(_parse_doc_body(text, body_format="text"))
+    return _apply_font_preference(
+        _render_email_html(_parse_doc_body(text, body_format="text")), config
+    )
 
 
 def _compose_item_body(graph_body_type: BodyType, content: str) -> ItemBody:
@@ -2760,10 +2768,10 @@ def _plain_subject(subject: str) -> str:
 
 
 def _apply_font_preference(html_body: str, config: BlumkinConfig | None) -> str:
-    """Wrap a composed HTML body in ``preferences.font_name`` / ``font_size``, if set."""
+    """Wrap a composed HTML body in the effective font: the preference, else the default."""
     prefs = getattr(config, "preferences", None)
-    if prefs is None:
-        return html_body
+    if prefs is None or not html_body.strip():
+        return html_body  # an empty body stays empty, so it is still caught as empty
     opening = _font_wrapper_open(config)
     if not opening:
         return html_body
@@ -2771,16 +2779,12 @@ def _apply_font_preference(html_body: str, config: BlumkinConfig | None) -> str:
 
 
 def _font_wrapper_open(config: BlumkinConfig | None) -> str:
-    """The opening tag ``_apply_font_preference`` wraps a body in, or ``""`` with no preference."""
+    """The opening tag ``_apply_font_preference`` wraps a body in, or ``""`` with no config."""
     prefs = getattr(config, "preferences", None)
     if prefs is None:
         return ""
-    declarations: list[str] = []
-    if prefs.font_name:
-        declarations.append(f"font-family:{html_lib.escape(prefs.font_name, quote=True)}")
-    if prefs.font_size is not None:
-        declarations.append(f"font-size:{prefs.font_size}pt")
-    return f'<div style="{";".join(declarations)}">' if declarations else ""
+    family = html_lib.escape(prefs.effective_font_name, quote=True)
+    return f'<div style="font-family:{family};font-size:{prefs.effective_font_size}pt">'
 
 
 def _compose_wire_label(raw: str | None, config: BlumkinConfig | None = None) -> MailBodyType:

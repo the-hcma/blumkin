@@ -26,6 +26,9 @@ from blumkin.providers.google_provider import GoogleWorkspaceProvider
 from blumkin.providers.kind import ProviderKind
 from blumkin.skills.mail import MailDraftNotFoundError, MailMessageNotFoundError
 
+_W = '<div style="font-family:Calibri;font-size:11pt">'
+
+
 _MAIL_WRITES = "blumkin.providers.google.mail_writes"
 
 
@@ -105,7 +108,7 @@ def test_mail_draft_html_adds_alternative(tmp_path: Path) -> None:
         )
     assert payload["draft"]["body_type"] == "html"
     sent = _sent_message(service, "create")
-    assert _content(sent, "html").strip() == "<p>Hello there</p>"
+    assert _content(sent, "html").strip() == (_W + "<p>Hello there</p></div>")
     assert "Hello there" in _content(sent, "plain")
 
 
@@ -131,7 +134,7 @@ def test_mail_draft_text_adds_reflowed_html_alternative(tmp_path: Path) -> None:
     # The html alternative reflows the wrapped paragraph into flowing prose.
     assert (
         _content(sent, "html").strip()
-        == "<p>Wanted to flag what is still open.</p><p>Second para.</p>"
+        == _W + "<p>Wanted to flag what is still open.</p><p>Second para.</p></div>"
     )
 
 
@@ -209,7 +212,7 @@ def test_mail_reply_text_html_alternative_blockquotes_the_original(tmp_path: Pat
     # matching the shape _quote_for_reply already produces for --body-type html -
     # not a paragraph-joined run-on of the comment and every quoted line.
     html = _content(sent, "html")
-    assert "<p>my reply still one para</p>" in html
+    assert _W + "<p>my reply still one para</p></div>" in html  # the effective font
     assert "<blockquote>" in html
     assert "line a<br>line b" in html
 
@@ -230,7 +233,7 @@ def test_mail_forward_text_html_alternative_blockquotes_the_original(tmp_path: P
     sent = _sent_message(service, "create")
     assert "fyi\nsee below" in _content(sent, "plain").replace("\r\n", "\n")
     html = _content(sent, "html")
-    assert "<p>fyi see below</p>" in html
+    assert _W + "<p>fyi see below</p></div>" in html  # the effective font
     assert "<blockquote>" in html
     assert "orig one<br>orig two" in html
 
@@ -289,7 +292,9 @@ def test_mail_update_draft_text_body_replace_adds_html_alternative(tmp_path: Pat
     sent = _sent_message(service, "update")
     plain = _content(sent, "plain").strip().replace("\r\n", "\n")
     assert plain == "new one\nstill one para\n\nnew two"
-    assert _content(sent, "html").strip() == "<p>new one still one para</p><p>new two</p>"
+    assert (
+        _content(sent, "html").strip() == _W + "<p>new one still one para</p><p>new two</p></div>"
+    )
 
 
 def test_mail_update_draft_keep_quoted_forces_html_and_drops_text_alternative_tag(
@@ -318,7 +323,7 @@ def test_mail_update_draft_keep_quoted_forces_html_and_drops_text_alternative_ta
     sent = _sent_message(service, "update")
     html_part = sent.get_body(preferencelist=("html",))
     assert html_part is not None
-    assert "fresh text" in html_part.get_content()
+    assert _W + "fresh text</div>" in html_part.get_content()  # the effective font
     assert "quoted original" in html_part.get_content()
     assert html_part.get("X-Blumkin-Text-Alternative") is None
 
@@ -337,7 +342,7 @@ def test_mail_draft_defaults_to_markdown_rendered_as_html(tmp_path: Path) -> Non
     assert payload["draft"]["body_type"] == "html"
     sent = _sent_message(service, "create")
     assert _content(sent, "html").strip() == (
-        "<p>Two things:</p><ol><li>cliff</li><li>window</li></ol>"
+        _W + "<p>Two things:</p><ol><li>cliff</li><li>window</li></ol></div>"
     )
     plain = _content(sent, "plain").replace("\r\n", "\n")
     assert "cliff\nwindow" in plain
@@ -1640,3 +1645,27 @@ def test_google_update_draft_treats_reply_headers_as_a_thread(tmp_path: Path) ->
             )
         )
     service.users.return_value.drafts.return_value.update.assert_not_called()
+
+
+def test_mail_update_draft_keep_quoted_keeps_the_line_breaks_in_the_plain_part(
+    tmp_path: Path,
+) -> None:
+    service = _service(
+        get_result=_raw_draft(
+            subject="S",
+            to="a@example.com",
+            body="old lead<blockquote>quoted original</blockquote>",
+            body_type="html",
+        ),
+        update_result={"id": "d"},
+    )
+    with _patched(service):
+        asyncio.run(
+            GoogleWorkspaceProvider(_cfg(tmp_path)).mail_update_draft(
+                draft_id="d", body="a\nb", body_type="text", keep_quoted=True
+            )
+        )
+    sent = _sent_message(service, "update")
+    plain = _content(sent, "plain").replace("\r\n", "\n")
+    assert "a\nb" in plain
+    assert "<blockquote>" not in plain
