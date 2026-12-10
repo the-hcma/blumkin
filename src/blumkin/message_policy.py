@@ -106,7 +106,7 @@ def _require_configured_font(
         raise ValueError(
             f"{field_name} sets a font in a <style> block, but every message is built in "
             f"{name} at {size}pt: remove the font from the CSS, which would restyle the whole "
-            f"body, or change preferences.font_name / font_size{tail}"
+            f"body{tail}"
         )
     for key, declared in scan.families.items():
         if key and key != _family_key(name):

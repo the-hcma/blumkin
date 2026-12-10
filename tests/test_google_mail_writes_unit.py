@@ -134,7 +134,7 @@ def test_mail_draft_text_adds_reflowed_html_alternative(tmp_path: Path) -> None:
     # The html alternative reflows the wrapped paragraph into flowing prose.
     assert (
         _content(sent, "html").strip()
-        == "<p>Wanted to flag what is still open.</p><p>Second para.</p>"
+        == _W + "<p>Wanted to flag what is still open.</p><p>Second para.</p></div>"
     )
 
 
@@ -292,7 +292,9 @@ def test_mail_update_draft_text_body_replace_adds_html_alternative(tmp_path: Pat
     sent = _sent_message(service, "update")
     plain = _content(sent, "plain").strip().replace("\r\n", "\n")
     assert plain == "new one\nstill one para\n\nnew two"
-    assert _content(sent, "html").strip() == "<p>new one still one para</p><p>new two</p>"
+    assert (
+        _content(sent, "html").strip() == _W + "<p>new one still one para</p><p>new two</p></div>"
+    )
 
 
 def test_mail_update_draft_keep_quoted_forces_html_and_drops_text_alternative_tag(

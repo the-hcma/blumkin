@@ -417,7 +417,7 @@ async def mail_draft(
     )
     html_alternative = (
         append_mail_signature(
-            render_plain_text_email(content),
+            render_plain_text_email(content, cfg),
             body_type="html",
             config=cfg,
             no_signature=no_signature,
@@ -748,7 +748,7 @@ async def mail_update_draft(
             raise ValueError("--body/--body-file must be non-empty when provided")
         if (new_body_type or "text") == "text":
             new_html_alternative = append_mail_signature(
-                render_plain_text_email(new_content),
+                render_plain_text_email(new_content, cfg),
                 body_type="html",
                 config=cfg,
                 no_signature=no_signature,
@@ -993,7 +993,10 @@ def _comment_text_html_alternative(
         body=body, body_file=body_file, body_type=body_type, config=config
     )
     return append_mail_signature(
-        render_plain_text_email(content), body_type="html", config=config, no_signature=no_signature
+        render_plain_text_email(content, config),
+        body_type="html",
+        config=config,
+        no_signature=no_signature,
     )
 
 
