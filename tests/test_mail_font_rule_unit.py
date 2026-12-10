@@ -263,3 +263,16 @@ def test_the_html_companion_of_a_text_body_is_built_in_the_effective_font(
     cfg = _config(tmp_path, monkeypatch)
     assert render_plain_text_email("Hello", cfg).startswith(f"{_DEFAULT_WRAP}<p>Hello</p>")
     assert render_plain_text_email("Hello") == "<p>Hello</p>"
+
+
+@pytest.mark.parametrize(
+    "style", ["font-family:initial", "font-size:revert", "font:initial"], ids=lambda s: s
+)
+def test_a_reset_to_the_client_default_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, style: str
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    body = f'<p style="{style}">Hi</p>'
+    content, label, _ = resolve_mail_body(body=body, body_type="html", config=cfg)
+    with pytest.raises(ValueError, match=r"resets the font.*require_configured_mail_font"):
+        append_mail_signature(content, body_type=label, config=cfg)

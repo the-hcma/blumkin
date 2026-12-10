@@ -102,6 +102,11 @@ def _require_configured_font(
     prefs = getattr(config, "preferences", None) or PreferencesConfig()
     name, size = prefs.effective_font_name, prefs.effective_font_size
     tail = " (rule require_configured_mail_font); see docs/outbound-message-policy.md"
+    if scan.reset_family or scan.reset_size:
+        raise ValueError(
+            f"{field_name} resets the font to the client default (initial or revert), but every "
+            f"message is built in {name} at {size}pt: remove the reset from the body{tail}"
+        )
     if _STYLE_FONT_RE.search(scan.style_text):
         raise ValueError(
             f"{field_name} sets a font in a <style> block, but every message is built in "
@@ -142,7 +147,7 @@ def body_font_declarations(content: str) -> str:
         return ""
     family = next(iter(scan.families.values()))
     size = next(iter(scan.sizes.values()))
-    if family is None or size is None:
+    if not family or not size:
         return ""
     return f"font-family:{html.escape(family, quote=True)};font-size:{html.escape(size)}"
 
@@ -251,6 +256,8 @@ class _HtmlFormatScan(HTMLParser):
         self.families: dict[str, str | None] = {}
         self.sizes: dict[str, str | None] = {}
         self.consecutive_br = False
+        self.reset_family = False  # some text was reset to the client default (initial, revert)
+        self.reset_size = False
         self.style_text = ""  # the CSS of any <style> element: it can restyle every text run
         self._after_br = False
         self._in_style = 0
@@ -328,6 +335,8 @@ class _HtmlFormatScan(HTMLParser):
         _, family, size = self._stack[-1] if self._stack else ("", None, None)
         self.families.setdefault(_family_key(family) if family else "", family)
         self.sizes.setdefault(_normalize_font_size(size) if size else "", size)
+        self.reset_family = self.reset_family or family == ""
+        self.reset_size = self.reset_size or size == ""
 
     @staticmethod
     def _read_style(
@@ -342,10 +351,11 @@ class _HtmlFormatScan(HTMLParser):
             if not value or keyword in _CSS_INHERIT:
                 continue
             if keyword in _CSS_RESET:  # back to the client default, not the parent's font
+                # "" (not None): an explicit reset, which `require_configured_mail_font` refuses.
                 if prop in ("font-family", "font"):
-                    family = None
+                    family = ""
                 if prop in ("font-size", "font"):
-                    size = None
+                    size = ""
                 continue
             if prop == "font-family":
                 family = value
