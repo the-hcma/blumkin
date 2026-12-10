@@ -29,6 +29,12 @@ from blumkin.browser.aria_view import (
     scope,
     window,
 )
+from blumkin.browser.card import (
+    NotATimeCardError,
+    normalize_day_label,
+    parse_card_header,
+    period_day_labels,
+)
 from blumkin.browser.cdp import (
     DEFAULT_ACTION_TIMEOUT_S,
     DEFAULT_CLICK_WAIT_S,
@@ -1143,6 +1149,143 @@ def press_task(
         payload = _field_payload("press", task, label, target, None, None)
         payload["key"] = key
         return payload
+
+    return _with_driver(config, task, act)
+
+
+def card_task(config: BrowserSetup, task: str) -> dict[str, Any]:
+    """Report an Oracle time card: status, period, total hours and its rows; read-only (#913).
+
+    The status, period and daily hours come from the page text around the grid, the rows (project,
+    task, time reporting code and the hours of each day) from `cell` reads of the data grid, with
+    nothing clicked or typed. Rows with no project are left out. Everything that comes back is
+    page text: untrusted, cut to a line and scanned for injection. A page that is not a time card
+    fails with what was expected.
+    """
+    hosts = _declared_hosts(config, task)
+
+    def act(driver: GuardedDriver) -> dict[str, Any]:
+        _require_allowed_page(driver, task, hosts, "reading the card")
+        page = driver.read_text()
+        try:
+            header = parse_card_header(page.text)
+        except NotATimeCardError as exc:
+            raise BrowserActionError(str(exc)) from exc
+        # The header and the grid both show only what the page has drawn, so a card that drew
+        # one week of two passes any comparison between them: the period's dates are the
+        # independent count of the days the card has.
+        try:
+            expected = period_day_labels(header)
+        except NotATimeCardError as exc:
+            raise BrowserActionError(str(exc)) from exc
+        if [normalize_day_label(day) for day, _ in header.days] != expected:
+            raise BrowserActionError(
+                f"Expected the card to show every day of its period ({len(expected)} days), got "
+                f"{len(header.days)} day header(s); wait for the card to finish loading and "
+                "read it again"
+            )
+
+        def read(row: int, column: int) -> Any:
+            # Each read is judged on its own, before its text is used: a page that moved to
+            # another site between two reads must not have the rest of its grid read.
+            cell = driver.edit_cell(str(row), str(column), None, grid=1)
+            _require_allowed_page(driver, task, hosts, "reading the card")
+            return cell
+
+        first = read(1, 1)
+        if first.columns > MAX_ROW_COLUMNS:
+            raise BrowserActionError(
+                f"Expected a time card grid of at most {MAX_ROW_COLUMNS} columns, got "
+                f"{first.columns}"
+            )
+        labels = [first.column_label]
+        for number in range(2, first.columns + 1):
+            labels.append(read(1, number).column_label)
+        frozen = [i for i, label in enumerate(labels) if not _CARD_DAY.fullmatch(label.strip())]
+        # A grid that has drawn only part of the period (a week of two) would report a card
+        # that looks complete: the day columns must be the days the header shows.
+        grid_days = [_one_line(labels[i]) for i in range(len(labels)) if i not in frozen]
+        if grid_days != [day for day, _ in header.days]:
+            raise BrowserActionError(
+                "Expected the grid to show every day of the period "
+                f"({len(header.days)} days), got {len(grid_days)} day column(s); wait for the "
+                "card to finish loading and read it again"
+            )
+        rows: list[dict[str, Any]] = []
+        for row in range(1, first.rows + 1):
+            fixed = {_one_line(labels[i]): _one_line(read(row, i + 1).text) for i in frozen}
+            if not fixed.get("Project"):
+                continue
+            hours: dict[str, float] = {}
+            for i, label in enumerate(labels):
+                if i in frozen:
+                    continue
+                shown = _one_line(read(row, i + 1).text)
+                value = _card_hours(shown)
+                if shown and value is None:
+                    raise BrowserActionError(
+                        f"Expected hours in row {row}, column {_one_line(label)!r}, got {shown!r}"
+                    )
+                if value:
+                    hours[_one_line(label)] = value
+            rows.append(
+                {
+                    "code": fixed.get("Time Reporting Code", ""),
+                    "hours": hours,
+                    "project": fixed["Project"],
+                    "row": row,
+                    "task": fixed.get("Task", ""),
+                    "total_hours": round(sum(hours.values()), 3),
+                }
+            )
+        # The rows belong to the card the header was read from: a card that changed meanwhile
+        # (another period opened in the browser) would pair one period's totals with another's rows.
+        last = driver.read_text()
+        _require_allowed_page(driver, task, hosts, "reading the card")
+        try:
+            again = parse_card_header(last.text)
+        except NotATimeCardError:
+            again = None
+        if again is None or (
+            again.period_start,
+            again.period_end,
+            again.days,
+            again.status,
+        ) != (header.period_start, header.period_end, header.days, header.status):
+            raise BrowserActionError(
+                "Expected the same time card from the first read to the last, got a different "
+                "card or period; read it again"
+            )
+        # Both page reads and every grid text that is returned are scanned, so a warning on any
+        # part of the card reaches the caller.
+        warning = scan_for_injection(
+            "\n".join(
+                [
+                    page.text,
+                    last.text,
+                    *(f"{r['project']}\n{r['task']}\n{r['code']}" for r in rows),
+                ]
+            ),
+            location="page.card",
+        ).to_payload()
+        rows_total = round(sum(r["total_hours"] for r in rows), 3)
+        return {
+            "action": "card",
+            "days": [{"date": day, "hours": hours} for day, hours in header.days],
+            "injection_warning": warning,
+            "ok": True,
+            "period": {"end": header.period_end, "start": header.period_start},
+            "person_number": header.person_number,
+            "rows": rows,
+            "rows_drawn": first.rows,
+            "rows_total_hours": rows_total,
+            "status": header.status,
+            "task": task,
+            "total_hours": header.total_hours,
+            "totals_agree": abs(rows_total - header.total_hours) < 0.0005,
+            "untrusted": UNTRUSTED_NOTE,
+            "url": driver.url,
+        }
 
     return _with_driver(config, task, act)
 
@@ -2955,3 +3098,13 @@ def _write_private(path: Path, text: str) -> None:
     fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         handle.write(text)
+
+
+_CARD_DAY = re.compile(r"[A-Z][a-z]{2},[A-Z][a-z]{2} \d{1,2}")
+
+
+def _card_hours(text: str) -> float | None:
+    """The hours a card cell shows (`8.000`), 0.0 for an empty cell, None for anything else."""
+    if not text:
+        return 0.0
+    return float(text) if re.fullmatch(r"\d{1,3}(?:\.\d{1,3})?", text) else None

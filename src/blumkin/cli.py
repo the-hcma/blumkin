@@ -76,6 +76,7 @@ from blumkin.browser.actions import (
     SignInTimeoutError,
     UploadBlockedError,
     address_task,
+    card_task,
     cell_row_task,
     cell_task,
     clear_cache_task,
@@ -5428,6 +5429,54 @@ def browser_press(
         ),
         "pressed",
     )
+
+
+@browser.command("card", epilog=help_text.BROWSER_CARD_EPILOG)
+@click.argument("task")
+@click.option(
+    "--quiet",
+    "quiet",
+    is_flag=True,
+    help="Leave out the untrusted-page-text reminder (injection warnings are still shown).",
+)
+@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
+@click.pass_context
+def browser_card(ctx: click.Context, task: str, quiet: bool, as_json_flag: bool) -> None:
+    """Report an Oracle time card: status, period, total hours and its rows (read-only)."""
+    as_json = _as_json(ctx, as_json_flag)
+    try:
+        payload = card_task(load_browser_setup(), task)
+    except Exception as exc:  # noqa: BLE001 - _browser_fail owns the mapping
+        _browser_fail(exc, as_json=as_json, task=task)
+    if as_json:
+        emit_json(payload)
+        return
+    status = sanitize_terminal(payload["status"] or "no status shown")
+    period = payload["period"]
+    lines = [
+        f"{task}: time card {status}, {period['start']} to {period['end']}, "
+        f"{payload['total_hours']:.3f} hours"
+    ]
+    if payload["person_number"]:
+        lines.append(f"  person number: {sanitize_terminal(payload['person_number'])}")
+    for row in payload["rows"]:
+        lines.append(
+            f"  row {row['row']}: {sanitize_terminal(row['project'])} / "
+            f"{sanitize_terminal(row['task'])} / {sanitize_terminal(row['code'])} "
+            f"({row['total_hours']:.3f} hours)"
+        )
+        lines.extend(
+            f"    {sanitize_terminal(day)}: {hours:.3f}" for day, hours in row["hours"].items()
+        )
+    if not payload["totals_agree"]:
+        lines.append(
+            f"  the rows add up to {payload['rows_total_hours']:.3f} hours, not the "
+            f"{payload['total_hours']:.3f} the day totals show: read the card again"
+        )
+    lines.extend(format_injection_warning_banner(payload["injection_warning"]))
+    if not quiet:
+        lines.append(payload["untrusted"])
+    emit_lines(lines)
 
 
 @browser.command("cell", epilog=help_text.BROWSER_CELL_EPILOG)
