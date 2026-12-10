@@ -187,8 +187,8 @@ def _resolve_font_size(value: str, parent: str | None) -> str | None:
     if match is None:
         return value
     factor = float(match.group(1)) / (100.0 if match.group(2) == "%" else 1.0)
-    if parent is None:
-        return None if factor == 1.0 else f"{factor:g}em"
+    if not parent:  # the client default: None (never set) or "" (reset by initial / revert)
+        return parent if factor == 1.0 else f"{factor:g}em"
     parent_points = _points(parent)
     if parent_points is not None:
         return f"{parent_points * factor:.1f}pt"
