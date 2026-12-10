@@ -45,7 +45,10 @@ from blumkin.browser.indicator import INDICATOR_JS, indicator_args
 from blumkin.browser.profiles import (
     BrowserProfile,
     BrowserSession,
+    ProfileBusyError,
     attach_lock,
+    attached_tasks,
+    detach_task,
     read_session,
     record_attached,
     require_blumkin_profile,
@@ -3930,17 +3933,23 @@ def attach(
             f"Expected a running browser for task {profile.task!r}, got none; "
             f"run `blumkin browser launch {profile.task}` and sign in first"
         )
-    if profile.shared is not None and register:
-        _attach_to_shared(profile, session)
-    return open_driver(
-        session.endpoint,
-        attempts=attempts,
-        factory=factory,
-        fetch_version=fetch_version,
-        open_page=open_page,
-        sleep=sleep,
-        timeout_s=timeout_s,
+    added = (
+        _attach_to_shared(profile, session) if profile.shared is not None and register else False
     )
+    try:
+        return open_driver(
+            session.endpoint,
+            attempts=attempts,
+            factory=factory,
+            fetch_version=fetch_version,
+            open_page=open_page,
+            sleep=sleep,
+            timeout_s=timeout_s,
+        )
+    except BaseException:
+        if added:
+            _detach_new(profile, session)
+        raise
 
 
 def count_page_targets(
@@ -5030,14 +5039,26 @@ def _existing_frames_for(endpoint: str, page: Any, timeout_s: float) -> Any:
     )
 
 
-def _attach_to_shared(profile: BrowserProfile, session: BrowserSession) -> None:
+def _detach_new(profile: BrowserProfile, session: BrowserSession) -> None:
+    """Undo the registration this attempt added when its connection failed (best effort)."""
+    with contextlib.suppress(OSError, ProfileBusyError), attach_lock(profile.path):
+        current = read_session(profile.path)
+        if current is not None and current.pid == session.pid:
+            detach_task(profile.path, session, profile.task)
+
+
+def _attach_to_shared(profile: BrowserProfile, session: BrowserSession) -> bool:
     """Record that this task uses the shared browser, so another task's `close` leaves it open.
+
+    Returns whether this call added the task (it was not already recorded).
 
     Every task command connects through `attach`, so a task that only runs `goto` or `fill` on a
     browser another task launched is attached as well. A diagnostic (`register=False`) is not.
     """
     with attach_lock(profile.path):
+        already = profile.task in attached_tasks(profile.path, session)
         record_attached(profile.path, session, profile.task)
+    return not already
 
 
 def _fetch_targets(endpoint: str, timeout_s: float) -> list[dict[str, Any]]:

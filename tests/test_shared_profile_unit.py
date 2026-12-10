@@ -864,3 +864,115 @@ def test_a_config_dir_symlinked_into_a_git_checkout_is_refused(tmp_path: Path) -
 
     with pytest.raises(ShareProfileError, match="git working tree"):
         share_profiles(alias, ["a-task", "b-task"], "w", account="me@example.com")
+
+
+def test_a_disk_full_failure_still_restores_the_marker_without_new_space(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _private_tasks(tmp_path, "time-sheet", "expense-report")
+    real = write_private_original()
+
+    def full(path: Path, text: str) -> None:
+        if path.name == ".blumkin-profile.json" and "shared" in text:
+            raise OSError("disk full")
+        if path.name == "config.toml":
+            raise OSError("disk full")
+        real(path, text)
+
+    monkeypatch.setattr("blumkin.browser.shared_profile.write_private", full)
+
+    with pytest.raises(OSError, match="disk full"):
+        share_profiles(
+            tmp_path,
+            ["time-sheet", "expense-report"],
+            "work-entra",
+            account="me@example.com",
+            write=True,
+        )
+
+    folder = tmp_path / "browser-profiles" / "time-sheet"
+    assert "shared" not in json.loads((folder / ".blumkin-profile.json").read_text())
+    assert not (folder / ".blumkin-profile.json.orig").exists()
+    assert load_profile(tmp_path, "time-sheet").shared is None  # type: ignore[union-attr]
+
+
+def write_private_original() -> Any:
+    from blumkin.browser.profiles import write_private
+
+    return write_private
+
+
+def test_an_interrupt_after_the_config_was_replaced_restores_both(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _private_tasks(tmp_path, "time-sheet", "expense-report")
+    before = (tmp_path / "config.toml").read_text()
+    real = write_private_original()
+
+    def late(path: Path, text: str) -> None:
+        real(path, text)
+        if path.name == "config.toml" and "work-entra" in text:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr("blumkin.browser.shared_profile.write_private", late)
+
+    with pytest.raises(KeyboardInterrupt):
+        share_profiles(
+            tmp_path,
+            ["time-sheet", "expense-report"],
+            "work-entra",
+            account="me@example.com",
+            write=True,
+        )
+
+    assert (tmp_path / "config.toml").read_text() == before
+    assert (tmp_path / "browser-profiles" / "time-sheet" / "Cookies").is_file()
+    assert not (tmp_path / "browser-profiles" / "work-entra").exists()
+
+
+def test_the_kept_folder_with_its_own_git_directory_is_refused(tmp_path: Path) -> None:
+    _private_tasks(tmp_path, "time-sheet", "expense-report")
+    (tmp_path / "browser-profiles" / "time-sheet" / ".git").mkdir()
+
+    with pytest.raises(ShareProfileError, match="git working tree"):
+        share_profiles(
+            tmp_path,
+            ["time-sheet", "expense-report"],
+            "work-entra",
+            account="me@example.com",
+            write=True,
+        )
+
+
+def test_a_shared_folder_with_its_own_git_directory_is_refused(tmp_path: Path) -> None:
+    _config(tmp_path, _SHARED)
+    create_profile(tmp_path, "time-sheet")
+    (tmp_path / "browser-profiles" / "work-entra" / ".git").mkdir()
+
+    with pytest.raises(BrowserProfileError, match="git working tree"):
+        load_profile(tmp_path, "time-sheet")
+
+
+def test_an_unmarked_folder_with_a_declared_shared_name_is_not_a_task(tmp_path: Path) -> None:
+    _config(tmp_path, _SHARED)
+    create_profile(tmp_path, "work-entra", shared=True)
+    marker = tmp_path / "browser-profiles" / "work-entra" / ".blumkin-profile.json"
+    marker.write_text(json.dumps({"task": "work-entra"}))
+
+    assert load_profile(tmp_path, "work-entra") is None
+
+
+def test_an_unused_private_folder_is_deleted_before_the_shared_one_exists(
+    tmp_path: Path,
+) -> None:
+    from blumkin.browser.commands import delete_task_profile
+
+    _config(tmp_path, "[browser.tasks.expense-report]\nallowed_controls = []\n")
+    create_profile(tmp_path, "expense-report")
+    _config(tmp_path, _SHARED)  # now it names a shared folder that does not exist yet
+    folder = tmp_path / "browser-profiles" / "expense-report"
+    assert folder.is_dir()
+
+    delete_task_profile(tmp_path, "expense-report")
+
+    assert not folder.exists()

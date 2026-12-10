@@ -157,7 +157,7 @@ def test_launch_uses_the_configured_browser_and_reports_the_endpoint(
     monkeypatch.setattr("blumkin.browser.commands.resolve_browser", fake_resolve)
     monkeypatch.setattr(
         "blumkin.browser.commands.launch",
-        lambda profile, browser: LaunchResult(already_running=False, session=_SESSION),
+        lambda profile, browser, **_kw: LaunchResult(already_running=False, session=_SESSION),
     )
 
     result = _run("browser", "launch", "expense-report")
@@ -180,7 +180,7 @@ def test_launch_human_output_tells_the_user_to_sign_in_by_hand(
     monkeypatch.setattr("blumkin.browser.commands.resolve_browser", lambda preferred: _CHROME)
     monkeypatch.setattr(
         "blumkin.browser.commands.launch",
-        lambda profile, browser: LaunchResult(already_running=False, session=_SESSION),
+        lambda profile, browser, **_kw: LaunchResult(already_running=False, session=_SESSION),
     )
     result = CliRunner().invoke(main, ["browser", "launch", "expense-report"])
     assert result.exit_code == EXIT_SUCCESS
@@ -198,7 +198,7 @@ def test_launch_reports_a_fallback_to_chrome(
     monkeypatch.setattr("blumkin.browser.commands.resolve_browser", lambda preferred: fallback)
     monkeypatch.setattr(
         "blumkin.browser.commands.launch",
-        lambda profile, browser: LaunchResult(already_running=False, session=_SESSION),
+        lambda profile, browser, **_kw: LaunchResult(already_running=False, session=_SESSION),
     )
     payload = _json(_run("browser", "launch", "expense-report"))
     assert payload["fallback_from"] == "edge"
@@ -211,7 +211,7 @@ def test_launch_of_an_already_running_browser_says_so(
     monkeypatch.setattr("blumkin.browser.commands.resolve_browser", lambda preferred: _CHROME)
     monkeypatch.setattr(
         "blumkin.browser.commands.launch",
-        lambda profile, browser: LaunchResult(already_running=True, session=_SESSION),
+        lambda profile, browser, **_kw: LaunchResult(already_running=True, session=_SESSION),
     )
     assert _json(_run("browser", "launch", "expense-report"))["already_running"] is True
 
@@ -236,7 +236,7 @@ def test_launch_failure_is_reported_as_a_launch_error(
     create_profile(_config_dir, "expense-report")
     monkeypatch.setattr("blumkin.browser.commands.resolve_browser", lambda preferred: _CHROME)
 
-    def broken(profile: Any, browser: Any) -> LaunchResult:
+    def broken(profile: Any, browser: Any, **_kw: Any) -> LaunchResult:
         raise BrowserLaunchError("Expected the browser to open a DevTools port, got none")
 
     monkeypatch.setattr("blumkin.browser.commands.launch", broken)
@@ -274,7 +274,7 @@ def _fake_launch(
     monkeypatch: pytest.MonkeyPatch, *, result: LaunchResult, resolved: ResolvedBrowser
 ) -> None:
     monkeypatch.setattr("blumkin.browser.commands.resolve_browser", lambda preferred: resolved)
-    monkeypatch.setattr("blumkin.browser.commands.launch", lambda profile, browser: result)
+    monkeypatch.setattr("blumkin.browser.commands.launch", lambda profile, browser, **_kw: result)
 
 
 def test_launch_reports_the_browser_that_is_actually_running_not_the_configured_one(
@@ -339,7 +339,7 @@ def test_launch_does_not_ask_which_account_profile_to_use(
     monkeypatch.setattr("blumkin.browser.commands.resolve_browser", fake_resolve)
     monkeypatch.setattr(
         "blumkin.browser.commands.launch",
-        lambda profile, browser: LaunchResult(already_running=False, session=_SESSION),
+        lambda profile, browser, **_kw: LaunchResult(already_running=False, session=_SESSION),
     )
     result = _run("browser", "launch", "expense-report")
     assert result.exit_code == EXIT_SUCCESS, result.output

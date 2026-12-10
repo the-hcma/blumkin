@@ -81,7 +81,7 @@ def share_profiles(
     if keeper not in ordered:
         raise ShareProfileError(f"Expected --keep to be one of the tasks {ordered}, got {keeper!r}")
     root = config_dir / PROFILES_DIRNAME
-    if _inside_git(root):
+    if _inside_git(root) or _inside_git(root / name):
         raise ShareProfileError(
             f"Expected the shared browser profile outside a git working tree, got {root}: it "
             "holds session cookies"
@@ -150,6 +150,19 @@ def _apply_to_document(doc: tomlkit.TOMLDocument, plan: SharePlan) -> None:
             table["account"] = plan.account
 
 
+def _config_text(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
+def _inside_git(path: Path) -> bool:
+    """Whether `path`, resolved through any symlink, is in a git working tree."""
+    real = path.resolve()
+    return any((parent / ".git").exists() for parent in (real, *real.parents))
+
+
 def _load_document(path: Path) -> tomlkit.TOMLDocument:
     try:
         return (
@@ -201,8 +214,26 @@ def _lock_private_folders(
                 f"Expected the browser of task {task!r} to be closed, got a running browser "
                 f"(`blumkin browser close {task}`)"
             )
+        if task == plan.keep and _inside_git(profile.path):
+            raise ShareProfileError(
+                f"Expected the folder of task {task!r} outside a git working tree, got "
+                f"{profile.path}: it would become the shared profile, which holds session cookies"
+            )
         private[task] = profile.path
     return private
+
+
+def _mark_shared(path: Path, name: str) -> None:
+    marker_path = path / MARKER_FILENAME
+    try:
+        marker = json.loads(marker_path.read_text(encoding="utf-8"))
+    except OSError, ValueError:
+        marker = {}
+    if not isinstance(marker, dict):
+        marker = {}
+    marker["task"] = name
+    marker["shared"] = True
+    write_private(marker_path, json.dumps(marker, sort_keys=True))
 
 
 def _perform(
@@ -223,16 +254,34 @@ def _perform(
     source = private[plan.keep]
     marker_path = source / MARKER_FILENAME
     original_marker = marker_path.read_text(encoding="utf-8")
+    original_config = config_path.read_text(encoding="utf-8") if config_path.exists() else None
+    new_config = tomlkit.dumps(doc)
+    # The original marker is saved beside the marker first (a failure here changes nothing), so
+    # putting it back later is a rename that needs no free disk space.
+    backup = marker_path.with_name(marker_path.name + ".orig")
+    write_private(backup, original_marker)
     os.rename(source, target)
     try:
         _mark_shared(target, plan.name)
-        write_private(config_path, tomlkit.dumps(doc))
+        write_private(config_path, new_config)
     except BaseException:
-        with contextlib.suppress(OSError):
-            write_private(target / MARKER_FILENAME, original_marker)
-        with contextlib.suppress(OSError):
-            os.rename(target, source)
+        _remove_temp_files(target / MARKER_FILENAME, config_path)
+        if _config_text(config_path) == new_config:
+            # An interrupt after the config was replaced: put the config back with the folder,
+            # or the tasks would name a folder that is gone.
+            with contextlib.suppress(OSError):
+                if original_config is None:
+                    config_path.unlink()
+                else:
+                    write_private(config_path, original_config)
+        if original_config is None or _config_text(config_path) == original_config:
+            with contextlib.suppress(OSError):
+                os.replace(target / (MARKER_FILENAME + ".orig"), target / MARKER_FILENAME)
+            with contextlib.suppress(OSError):
+                os.rename(target, source)
         raise
+    with contextlib.suppress(OSError):
+        (target / (MARKER_FILENAME + ".orig")).unlink()
     failed: list[str] = []
     if delete_unused:
         for task in plan.unused:
@@ -252,20 +301,8 @@ def _refuse_declared(doc: tomlkit.TOMLDocument, plan: SharePlan) -> None:
         )
 
 
-def _inside_git(path: Path) -> bool:
-    """Whether `path`, resolved through any symlink, is in a git working tree."""
-    real = path.resolve()
-    return any((parent / ".git").exists() for parent in (real, *real.parents))
-
-
-def _mark_shared(path: Path, name: str) -> None:
-    marker_path = path / MARKER_FILENAME
-    try:
-        marker = json.loads(marker_path.read_text(encoding="utf-8"))
-    except OSError, ValueError:
-        marker = {}
-    if not isinstance(marker, dict):
-        marker = {}
-    marker["task"] = name
-    marker["shared"] = True
-    write_private(marker_path, json.dumps(marker, sort_keys=True))
+def _remove_temp_files(*paths: Path) -> None:
+    """Delete the `.tmp` file a failed `write_private` left (it can hold the disk full)."""
+    for path in paths:
+        with contextlib.suppress(OSError):
+            path.with_name(path.name + ".tmp").unlink()

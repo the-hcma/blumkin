@@ -29,6 +29,7 @@ from blumkin.browser.profiles import (
     detach_task,
     list_profiles,
     load_profile,
+    private_leftover,
     read_session,
     record_attached,
     validate_task_name,
@@ -126,7 +127,9 @@ def delete_task_profile(
     is held until the folder is gone, so a task cannot be pointed at it in between.
     """
     with config_file_lock(config_dir / "config.toml"):
-        profile = require_profile(config_dir, task, folder=True)
+        profile = private_leftover(config_dir, task) or require_profile(
+            config_dir, task, folder=True
+        )
         users = shared_profile_tasks(config_dir, task) if profile.shared == task else []
         if users:
             raise BrowserProfileError(
@@ -155,7 +158,18 @@ def _launch_locked(config: BrowserSetup, task: str, profile: BrowserProfile) -> 
             task, running, already_running=True, fallback_from=None, profile=profile
         )
     browser = resolve_browser(config.browser.default)
-    result = launch(profile, browser)
+
+    def _still_current() -> None:
+        # A migration (`profile share`) may have moved the task onto another folder while this
+        # launch waited for its lock: never start a browser on the folder it left.
+        now = load_profile(config.config_dir, task)
+        if now is None or now.path != profile.path:
+            raise BrowserProfileError(
+                f"Expected the profile of task {task!r} to be unchanged during its launch, got "
+                "it moved to a shared profile; run the launch again"
+            )
+
+    result = launch(profile, browser, validate=_still_current)
     # Report what is actually running: with a session already open that is the browser it
     # was started with, not necessarily the one the config names today, and a fallback is
     # only news for a browser that was just started.

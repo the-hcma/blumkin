@@ -147,7 +147,7 @@ def create_profile(config_dir: Path, task: str, *, shared: bool = False) -> Brow
     path = root / name
     if path.is_symlink():
         raise BrowserProfileError(f"Expected a real directory at {path}, got a symlink")
-    if is_shared and _inside_git_repository(root):
+    if is_shared and (_inside_git_repository(root) or _inside_git_repository(path)):
         raise BrowserProfileError(
             f"Expected the shared browser profile {name!r} outside a git working tree, got "
             f"{root}: it holds session cookies; point BLUMKIN_CONFIG_DIR somewhere else"
@@ -196,7 +196,8 @@ def delete_profile(
 ) -> None:
     """Delete the profile for `task` (cookies included); refuse while its browser runs."""
     validate_task_name(task)
-    profile = load_profile(config_dir, task, folder=True)
+    leftover = private_leftover(config_dir, task)
+    profile = leftover or load_profile(config_dir, task, folder=True)
     if profile is None:
         raise BrowserProfileError(
             f"Expected an existing browser profile for task {task!r}, got none"
@@ -204,21 +205,12 @@ def delete_profile(
     if profile.shared is not None and profile.shared != task:
         # The task now uses a shared folder: what `delete` removes is the private folder it had
         # before `profile share` (cookies included), never the shared one.
-        leftover = config_dir / PROFILES_DIRNAME / task
-        if (
-            leftover.is_dir()
-            and not leftover.is_symlink()
-            and _has_marker(leftover)
-            and _shared_marker(leftover, task) is None
-        ):
-            profile = BrowserProfile(task=task, path=leftover)
-        else:
-            raise BrowserProfileError(
-                f"Expected a private profile to delete, got task {task!r}, which uses the shared "
-                f"profile {profile.shared!r} and has no private folder of its own; the shared "
-                f"folder can be deleted (`blumkin browser profile delete {profile.shared} "
-                "--yes`) once no task uses it"
-            )
+        raise BrowserProfileError(
+            f"Expected a private profile to delete, got task {task!r}, which uses the shared "
+            f"profile {profile.shared!r} and has no private folder of its own; the shared "
+            f"folder can be deleted (`blumkin browser profile delete {profile.shared} "
+            "--yes`) once no task uses it"
+        )
     try:
         with profile_lock(profile):
             if (
@@ -308,16 +300,37 @@ def load_profile(config_dir: Path, task: str, *, folder: bool = False) -> Browse
                 f"shared, got a private folder at {path}; it may hold another account's "
                 "sign-in, so move or delete it"
             )
-        if _inside_git_repository(root):
+        if _inside_git_repository(path):
             raise BrowserProfileError(
                 f"Expected the shared browser profile {shared!r} outside a git working tree, "
                 f"got {root}: it holds session cookies"
             )
         return BrowserProfile(task=task, path=path, shared=shared)
     own = _shared_marker(path, task)
-    if own is not None and not folder:
+    if not folder and (own is not None or _declared_shared(config_dir, task)):
         return None
     return BrowserProfile(task=task, path=path, shared=own)
+
+
+def private_leftover(config_dir: Path, task: str) -> BrowserProfile | None:
+    """The private folder a task left behind once it moved to a shared profile, if any.
+
+    Found without the shared folder: an unused folder's cleanup must not need it to exist.
+    """
+    from blumkin.config import shared_profile_name
+
+    shared = shared_profile_name(config_dir, task)
+    if shared is None or shared == task:
+        return None
+    path = config_dir / PROFILES_DIRNAME / task
+    if (
+        path.is_dir()
+        and not path.is_symlink()
+        and _has_marker(path)
+        and _shared_marker(path, task) is None
+    ):
+        return BrowserProfile(task=task, path=path)
+    return None
 
 
 def process_is_browser_for(
