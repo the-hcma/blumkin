@@ -29,7 +29,12 @@ from blumkin.browser.aria_view import (
     scope,
     window,
 )
-from blumkin.browser.card import NotATimeCardError, parse_card_header
+from blumkin.browser.card import (
+    NotATimeCardError,
+    normalize_day_label,
+    parse_card_header,
+    period_day_labels,
+)
 from blumkin.browser.cdp import (
     DEFAULT_ACTION_TIMEOUT_S,
     DEFAULT_CLICK_WAIT_S,
@@ -1166,6 +1171,19 @@ def card_task(config: BrowserSetup, task: str) -> dict[str, Any]:
             header = parse_card_header(page.text)
         except NotATimeCardError as exc:
             raise BrowserActionError(str(exc)) from exc
+        # The header and the grid both show only what the page has drawn, so a card that drew
+        # one week of two passes any comparison between them: the period's dates are the
+        # independent count of the days the card has.
+        try:
+            expected = period_day_labels(header)
+        except NotATimeCardError as exc:
+            raise BrowserActionError(str(exc)) from exc
+        if [normalize_day_label(day) for day, _ in header.days] != expected:
+            raise BrowserActionError(
+                f"Expected the card to show every day of its period ({len(expected)} days), got "
+                f"{len(header.days)} day header(s); wait for the card to finish loading and "
+                "read it again"
+            )
 
         def read(row: int, column: int) -> Any:
             # Each read is judged on its own, before its text is used: a page that moved to
@@ -1259,6 +1277,7 @@ def card_task(config: BrowserSetup, task: str) -> dict[str, Any]:
             "period": {"end": header.period_end, "start": header.period_start},
             "person_number": header.person_number,
             "rows": rows,
+            "rows_drawn": first.rows,
             "rows_total_hours": rows_total,
             "status": header.status,
             "task": task,

@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import pytest
 
-from blumkin.browser.card import NotATimeCardError, parse_card_header
+from blumkin.browser.card import (
+    CardHeader,
+    NotATimeCardError,
+    normalize_day_label,
+    parse_card_header,
+    period_day_labels,
+)
 
 _PAGE = """Skip to main content
 Time Card
@@ -56,3 +62,51 @@ def test_a_page_without_a_period_is_not_a_time_card() -> None:
 def test_a_period_that_is_not_two_dates_is_not_a_time_card() -> None:
     with pytest.raises(NotATimeCardError):
         parse_card_header("Time Card Period\nsoon")
+
+
+def _header(start: str, end: str) -> CardHeader:
+    return CardHeader(
+        days=(),
+        period_end=end,
+        period_start=start,
+        person_number=None,
+        status=None,
+        total_hours=0.0,
+    )
+
+
+def test_the_period_calls_for_every_day_in_order_with_padded_day_numbers() -> None:
+    labels = period_day_labels(_header("12/07/2026", "12/20/2026"))
+
+    assert len(labels) == 14
+    assert labels[0] == "Mon,Dec 07"
+    assert labels[-1] == "Sun,Dec 20"
+
+
+def test_the_period_labels_cross_a_month_and_a_year() -> None:
+    labels = period_day_labels(_header("12/30/2026", "01/02/2027"))
+
+    assert labels == ["Wed,Dec 30", "Thu,Dec 31", "Fri,Jan 01", "Sat,Jan 02"]
+
+
+def test_a_period_with_an_impossible_date_is_refused() -> None:
+    with pytest.raises(NotATimeCardError, match="Expected real period dates"):
+        period_day_labels(_header("02/30/2026", "03/05/2026"))
+
+
+def test_a_period_that_ends_before_it_starts_is_refused() -> None:
+    with pytest.raises(NotATimeCardError, match="Expected a period of 1 to 31 days, got -1"):
+        period_day_labels(_header("12/08/2026", "12/06/2026"))
+
+
+def test_a_period_longer_than_31_days_is_refused_and_31_is_allowed() -> None:
+    assert len(period_day_labels(_header("12/01/2026", "12/31/2026"))) == 31
+    with pytest.raises(NotATimeCardError, match="got 32"):
+        period_day_labels(_header("12/01/2026", "01/01/2027"))
+
+
+def test_a_day_label_is_compared_by_value_not_by_padding() -> None:
+    assert normalize_day_label("Mon,Dec 7") == "Mon,Dec 07"
+    assert normalize_day_label("Mon,Dec 07") == "Mon,Dec 07"
+    assert normalize_day_label("Mon,Dec 17") == "Mon,Dec 17"
+    assert normalize_day_label("odd") == "odd"

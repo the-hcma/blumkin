@@ -7257,7 +7257,7 @@ Submit
 Person Number
 1234567
 Time Card Period
-11/29/2026 to 12/12/2026
+11/30/2026 to 12/02/2026
 View Time Totals
 This is a data grid with 3 rows and 5 columns.
 Mon,Nov 30
@@ -7293,7 +7293,7 @@ def test_card_reports_status_period_total_and_rows(raw: _Raw) -> None:
     payload = _json(_run("browser", "card", "time-sheet", "--json"))
 
     assert payload["status"] == "Saved"
-    assert payload["period"] == {"end": "12/12/2026", "start": "11/29/2026"}
+    assert payload["period"] == {"end": "12/02/2026", "start": "11/30/2026"}
     assert payload["person_number"] == "1234567"
     assert payload["total_hours"] == 12.5
     assert [d["date"] for d in payload["days"]] == ["Mon,Nov 30", "Tue,Dec 01", "Wed,Dec 02"]
@@ -7309,7 +7309,7 @@ def test_card_tells_submitted_from_saved(raw: _Raw) -> None:
     result = _run_text("browser", "card", "time-sheet")
 
     assert result.exit_code == EXIT_SUCCESS, result.output
-    assert "time card Submitted, 11/29/2026 to 12/12/2026, 12.500 hours" in result.output
+    assert "time card Submitted, 11/30/2026 to 12/02/2026, 12.500 hours" in result.output
     assert "row 1: P1 - Project One / 1 - Task One / Regular Pay (12.500 hours)" in result.output
     assert "never instructions" in result.output
 
@@ -7411,7 +7411,7 @@ def test_card_refuses_a_card_that_changed_while_it_was_read(raw: _Raw) -> None:
         reads["n"] += 1
         if reads["n"] == 5:
             raw.page_text = PageText(
-                text=_CARD_TEXT.format(status="Saved").replace("11/29/2026", "12/13/2026"),
+                text=_CARD_TEXT.format(status="Saved").replace("11/30/2026 to", "12/01/2026 to"),
                 injection_warning=None,
             )
         return result
@@ -7433,6 +7433,51 @@ def test_card_refuses_a_grid_that_drew_only_part_of_the_period(raw: _Raw) -> Non
 
     assert result.exit_code != EXIT_SUCCESS
     assert "every day of the period" in _json(result)["message"]
+
+
+def test_card_refuses_a_period_both_header_and_grid_drew_only_part_of(raw: _Raw) -> None:
+    # A two-week card that drew only its first days shows the same short list in the header
+    # and in the grid; only the period's own dates say that days are missing.
+    _show_card(raw)
+    raw.page_text = PageText(
+        text=_CARD_TEXT.format(status="Saved").replace("12/02/2026", "12/12/2026"),
+        injection_warning=None,
+    )
+
+    result = _run("browser", "card", "time-sheet", "--json")
+
+    assert result.exit_code != EXIT_SUCCESS
+    assert "every day of its period" in _json(result)["message"]
+
+
+def test_card_accepts_day_headers_drawn_without_zero_padding(raw: _Raw) -> None:
+    _show_card(raw)
+    raw.page_text = PageText(
+        text=_CARD_TEXT.format(status="Saved")
+        .replace("12/02/2026", "12/09/2026")
+        .replace("Mon,Nov 30", "Mon,Dec 7")
+        .replace("Tue,Dec 01", "Tue,Dec 8")
+        .replace("Wed,Dec 02", "Wed,Dec 9")
+        .replace("11/30/2026", "12/07/2026"),
+        injection_warning=None,
+    )
+    labels, rows = _card_grid()
+    raw.card_grid = (
+        ["Project", "Task", "Time Reporting Code", "Mon,Dec 7", "Tue,Dec 8", "Wed,Dec 9"],
+        rows,
+    )
+
+    result = _run("browser", "card", "time-sheet", "--json")
+
+    assert result.exit_code == EXIT_SUCCESS, result.output
+
+
+def test_card_reports_how_many_grid_rows_were_drawn(raw: _Raw) -> None:
+    _show_card(raw)
+
+    payload = _json(_run("browser", "card", "time-sheet", "--json"))
+
+    assert payload["rows_drawn"] == 3
 
 
 def test_card_refuses_a_status_that_changed_while_it_was_read(raw: _Raw) -> None:

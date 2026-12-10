@@ -10,17 +10,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-
-_DAY = re.compile(r"[A-Z][a-z]{2},[A-Z][a-z]{2} \d{1,2}")
-_HOURS = re.compile(r"\d{1,3}(?:\.\d{1,3})?")
-_PERIOD = re.compile(r"(\d{2}/\d{2}/\d{4}) to (\d{2}/\d{2}/\d{4})")
-_PERSON_NUMBER = re.compile(r"[A-Za-z0-9-]{1,20}")
-#: A status is one short line of words ("Saved", "Not Submitted"), never a sentence or a name.
-_STATUS = re.compile(r"[A-Za-z][A-Za-z ]{0,29}")
-
-
-class NotATimeCardError(ValueError):
-    """The page text is not an Oracle time card (no `Time Card Period`)."""
+from datetime import date, timedelta
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,6 +23,20 @@ class CardHeader:
     person_number: str | None
     status: str | None
     total_hours: float
+
+
+class NotATimeCardError(ValueError):
+    """The page text is not an Oracle time card (no `Time Card Period`)."""
+
+
+def normalize_day_label(label: str) -> str:
+    """A day-column label with its day number padded to two digits (`Mon,Dec 7` -> `Mon,Dec 07`).
+
+    A card may draw `Dec 7` or `Dec 07`; labels are compared by value, so the padding of one
+    page must not decide whether its period looks complete.
+    """
+    head, _, day = label.rpartition(" ")
+    return f"{head} {day.zfill(2)}" if head and day.isdigit() else label
 
 
 def parse_card_header(text: str) -> CardHeader:
@@ -69,11 +73,49 @@ def parse_card_header(text: str) -> CardHeader:
     )
 
 
+def period_day_labels(header: CardHeader) -> list[str]:
+    """The day-column labels (`Mon,Dec 07`) the card's own period dates call for, in order.
+
+    The header and the grid are both read from what the page has drawn, so a card that drew
+    only one week of two shows the same short list in both; the period's dates are the one
+    independent statement of how many days the card has. A period that is not a real date
+    range of at most 31 days raises `NotATimeCardError`.
+    """
+    try:
+        first = _parse_date(header.period_start)
+        last = _parse_date(header.period_end)
+    except ValueError as error:
+        raise NotATimeCardError(f"Expected real period dates, got {error}") from error
+    count = (last - first).days + 1
+    if not 1 <= count <= _MAX_PERIOD_DAYS:
+        raise NotATimeCardError(f"Expected a period of 1 to {_MAX_PERIOD_DAYS} days, got {count}")
+    return [
+        f"{_WEEKDAYS[day.weekday()]},{_MONTHS[day.month - 1]} {day.day:02d}"
+        for day in (first + timedelta(days=n) for n in range(count))
+    ]
+
+
+_DAY = re.compile(r"[A-Z][a-z]{2},[A-Z][a-z]{2} \d{1,2}")
+_HOURS = re.compile(r"\d{1,3}(?:\.\d{1,3})?")
+_MAX_PERIOD_DAYS = 31
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+_PERIOD = re.compile(r"(\d{2}/\d{2}/\d{4}) to (\d{2}/\d{2}/\d{4})")
+_PERSON_NUMBER = re.compile(r"[A-Za-z0-9-]{1,20}")
+#: A status is one short line of words ("Saved", "Not Submitted"), never a sentence or a name.
+_STATUS = re.compile(r"[A-Za-z][A-Za-z ]{0,29}")
+_WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+
 def _after(lines: list[str], label: str) -> str | None:
     for index, line in enumerate(lines[:-1]):
         if line == label:
             return lines[index + 1]
     return None
+
+
+def _parse_date(text: str) -> date:
+    month, day, year = (int(part) for part in text.split("/"))
+    return date(year, month, day)
 
 
 def _status(lines: list[str]) -> str | None:
