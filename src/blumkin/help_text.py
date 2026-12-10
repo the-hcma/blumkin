@@ -1815,8 +1815,9 @@ row's label (a date, say). Read-only; names are page text, marked untrusted. `--
 data grid, drawn from plain divs) falls back to reading that grid cell by cell, as `browser cell`
 does: its rows list the text of each cell, rows with no text among those read are counted in
 `empty_rows` and left out (a result cut short by `--max-rows` does not count the empty rows after
-the cut), and the grid is named "Oracle JET data grid". The fallback is not used with `--within`
-or `--frame`.
+the cut), and the grid is named "Oracle JET data grid". A cell that is being edited shows what
+its editor holds, as `browser cell` does (a password input is never read). The fallback is not
+used with `--within` or `--frame`.
 """
 
 BROWSER_INSPECT_EPILOG = """
