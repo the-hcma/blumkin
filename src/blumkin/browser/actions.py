@@ -1166,8 +1166,15 @@ def card_task(config: BrowserSetup, task: str) -> dict[str, Any]:
             header = parse_card_header(page.text)
         except NotATimeCardError as exc:
             raise BrowserActionError(str(exc)) from exc
-        first = driver.edit_cell("1", "1", None, grid=1)
-        _require_allowed_page(driver, task, hosts, "reading the card")
+
+        def read(row: int, column: int) -> Any:
+            # Each read is judged on its own, before its text is used: a page that moved to
+            # another site between two reads must not have the rest of its grid read.
+            cell = driver.edit_cell(str(row), str(column), None, grid=1)
+            _require_allowed_page(driver, task, hosts, "reading the card")
+            return cell
+
+        first = read(1, 1)
         if first.columns > MAX_ROW_COLUMNS:
             raise BrowserActionError(
                 f"Expected a time card grid of at most {MAX_ROW_COLUMNS} columns, got "
@@ -1175,24 +1182,18 @@ def card_task(config: BrowserSetup, task: str) -> dict[str, Any]:
             )
         labels = [first.column_label]
         for number in range(2, first.columns + 1):
-            labels.append(driver.edit_cell("1", str(number), None, grid=1).column_label)
+            labels.append(read(1, number).column_label)
         frozen = [i for i, label in enumerate(labels) if not _CARD_DAY.fullmatch(label.strip())]
         rows: list[dict[str, Any]] = []
         for row in range(1, first.rows + 1):
-            fixed = {
-                _one_line(labels[i]): _one_line(
-                    driver.edit_cell(str(row), str(i + 1), None, grid=1).text
-                )
-                for i in frozen
-            }
-            _require_allowed_page(driver, task, hosts, "reading the card")
+            fixed = {_one_line(labels[i]): _one_line(read(row, i + 1).text) for i in frozen}
             if not fixed.get("Project"):
                 continue
             hours: dict[str, float] = {}
             for i, label in enumerate(labels):
                 if i in frozen:
                     continue
-                shown = _one_line(driver.edit_cell(str(row), str(i + 1), None, grid=1).text)
+                shown = _one_line(read(row, i + 1).text)
                 value = _card_hours(shown)
                 if shown and value is None:
                     raise BrowserActionError(
@@ -1200,7 +1201,6 @@ def card_task(config: BrowserSetup, task: str) -> dict[str, Any]:
                     )
                 if value:
                     hours[_one_line(label)] = value
-            _require_allowed_page(driver, task, hosts, "reading the card")
             rows.append(
                 {
                     "code": fixed.get("Time Reporting Code", ""),
@@ -1210,6 +1210,21 @@ def card_task(config: BrowserSetup, task: str) -> dict[str, Any]:
                     "task": fixed.get("Task", ""),
                     "total_hours": round(sum(hours.values()), 3),
                 }
+            )
+        # The rows belong to the card the header was read from: a card that changed meanwhile
+        # (another period opened in the browser) would pair one period's totals with another's rows.
+        try:
+            again = parse_card_header(driver.read_text().text)
+        except NotATimeCardError:
+            again = None
+        if again is None or (again.period_start, again.period_end, again.days) != (
+            header.period_start,
+            header.period_end,
+            header.days,
+        ):
+            raise BrowserActionError(
+                "Expected the same time card from the first read to the last, got a different "
+                "card or period; read it again"
             )
         warning = scan_for_injection(
             "\n".join(
