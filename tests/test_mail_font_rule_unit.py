@@ -343,3 +343,21 @@ def test_important_with_a_space_after_the_bang_still_wins(
     content, label, _ = resolve_mail_body(body=body, body_type="html", config=cfg)
     with pytest.raises(ValueError, match="font size 18pt"):
         append_mail_signature(content, body_type=label, config=cfg)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "<style>p{all:initial}</style><p>Hi</p>",
+        '<p style="all:initial">Hi</p>',
+        '<p style="all:revert">Hi</p>',
+    ],
+    ids=["style-block", "inline-initial", "inline-revert"],
+)
+def test_the_all_shorthand_cannot_reset_the_font(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    content, label, _ = resolve_mail_body(body=body, body_type="html", config=cfg)
+    with pytest.raises(ValueError, match="require_configured_mail_font"):
+        append_mail_signature(content, body_type=label, config=cfg)

@@ -243,7 +243,7 @@ _IMPLIED_END = {
     "tr": frozenset({"p", "td", "th", "tr"}),
 }
 _CSS_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
-_STYLE_FONT_RE = re.compile(r"(?<![\w-])font(?:-family|-size)?\s*:", re.IGNORECASE)
+_STYLE_FONT_RE = re.compile(r"(?<![\w-])(?:font(?:-family|-size)?|all)\s*:", re.IGNORECASE)
 _CSS_INHERIT = frozenset({"inherit", "unset"})
 _CSS_RESET = frozenset({"initial", "revert"})
 _FONT_SHORTHAND_RE = re.compile(
@@ -360,7 +360,12 @@ class _HtmlFormatScan(HTMLParser):
             flagged = re.search(r"\s*!\s*important\s*$", value, flags=re.IGNORECASE) is not None
             value = re.sub(r"\s*!\s*important\s*$", "", value, flags=re.IGNORECASE)
             keyword = value.casefold()
-            targets = {"font-family": {"family"}, "font-size": {"size"}, "font": {"family", "size"}}
+            targets = {
+                "all": {"family", "size"},
+                "font": {"family", "size"},
+                "font-family": {"family"},
+                "font-size": {"size"},
+            }
             wanted = targets.get(prop, set())
             if not flagged:
                 wanted = wanted - important
