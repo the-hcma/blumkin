@@ -103,6 +103,29 @@ def test_a_body_that_declares_another_family_is_refused(
     assert "require_configured_mail_font" in message
 
 
+@pytest.mark.parametrize(
+    "css",
+    ["p{font-family:Arial}", "p { font-size: 14pt }", "body{font:12px Arial}"],
+)
+def test_a_font_set_in_a_style_block_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, css: str
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    body = f"<style>{css}</style><p>Hi</p>"
+    content, label, _ = resolve_mail_body(body=body, body_type="html", config=cfg)
+    with pytest.raises(ValueError, match=r"<style> block.*require_configured_mail_font"):
+        append_mail_signature(content, body_type=label, config=cfg)
+
+
+def test_a_style_block_without_a_font_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    body = "<style>p{color:#333;margin:0}</style><p>Hi</p>"
+    content, label, _ = resolve_mail_body(body=body, body_type="html", config=cfg)
+    assert "Hi" in append_mail_signature(content, body_type=label, config=cfg)
+
+
 def test_a_body_that_declares_another_size_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -102,6 +102,12 @@ def _require_configured_font(
     prefs = getattr(config, "preferences", None) or PreferencesConfig()
     name, size = prefs.effective_font_name, prefs.effective_font_size
     tail = " (rule require_configured_mail_font); see docs/outbound-message-policy.md"
+    if _STYLE_FONT_RE.search(scan.style_text):
+        raise ValueError(
+            f"{field_name} sets a font in a <style> block, but every message is built in "
+            f"{name} at {size}pt: remove the font from the CSS, which would restyle the whole "
+            f"body, or change preferences.font_name / font_size{tail}"
+        )
     for key, declared in scan.families.items():
         if key and key != _family_key(name):
             raise ValueError(
@@ -225,6 +231,7 @@ _IMPLIED_END = {
     "th": frozenset({"p", "td", "th"}),
     "tr": frozenset({"p", "td", "th", "tr"}),
 }
+_STYLE_FONT_RE = re.compile(r"(?<![\w-])font(?:-family|-size)?\s*:", re.IGNORECASE)
 _CSS_INHERIT = frozenset({"inherit", "unset"})
 _CSS_RESET = frozenset({"initial", "revert"})
 _FONT_SHORTHAND_RE = re.compile(
@@ -244,7 +251,9 @@ class _HtmlFormatScan(HTMLParser):
         self.families: dict[str, str | None] = {}
         self.sizes: dict[str, str | None] = {}
         self.consecutive_br = False
+        self.style_text = ""  # the CSS of any <style> element: it can restyle every text run
         self._after_br = False
+        self._in_style = 0
         self._stack: list[tuple[str, str | None, str | None]] = []
         self._hidden = 0  # depth inside head, script, style, title: never rendered as body text
 
@@ -264,6 +273,8 @@ class _HtmlFormatScan(HTMLParser):
         self._close_implied(closes)
         if tag in _NON_RENDERED_TAGS:
             self._hidden += 1
+        if tag == "style":
+            self._in_style += 1
         _, family, size = self._stack[-1] if self._stack else ("", None, None)
         if tag == "font":
             for name, value in attrs:
@@ -301,12 +312,16 @@ class _HtmlFormatScan(HTMLParser):
         self._after_br = False
         if tag in _NON_RENDERED_TAGS and self._hidden:
             self._hidden -= 1
+        if tag == "style" and self._in_style:
+            self._in_style -= 1
         for index in range(len(self._stack) - 1, -1, -1):
             if self._stack[index][0] == tag:
                 del self._stack[index:]
                 return
 
     def handle_data(self, data: str) -> None:
+        if self._in_style:
+            self.style_text += data
         if not data.strip() or self._hidden:
             return
         self._after_br = False
