@@ -212,7 +212,7 @@ def test_mail_reply_text_html_alternative_blockquotes_the_original(tmp_path: Pat
     # matching the shape _quote_for_reply already produces for --body-type html -
     # not a paragraph-joined run-on of the comment and every quoted line.
     html = _content(sent, "html")
-    assert "<p>my reply still one para</p>" in html
+    assert _W + "<p>my reply still one para</p></div>" in html  # the effective font
     assert "<blockquote>" in html
     assert "line a<br>line b" in html
 
@@ -233,7 +233,7 @@ def test_mail_forward_text_html_alternative_blockquotes_the_original(tmp_path: P
     sent = _sent_message(service, "create")
     assert "fyi\nsee below" in _content(sent, "plain").replace("\r\n", "\n")
     html = _content(sent, "html")
-    assert "<p>fyi see below</p>" in html
+    assert _W + "<p>fyi see below</p></div>" in html  # the effective font
     assert "<blockquote>" in html
     assert "orig one<br>orig two" in html
 
