@@ -333,3 +333,13 @@ def test_a_css_comment_does_not_hide_a_font(
     content, label, _ = resolve_mail_body(body=body, body_type="html", config=cfg)
     with pytest.raises(ValueError, match="require_configured_mail_font"):
         append_mail_signature(content, body_type=label, config=cfg)
+
+
+def test_important_with_a_space_after_the_bang_still_wins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    body = '<p style="font-size:18pt ! important;font-size:11pt">Hi</p>'
+    content, label, _ = resolve_mail_body(body=body, body_type="html", config=cfg)
+    with pytest.raises(ValueError, match="font size 18pt"):
+        append_mail_signature(content, body_type=label, config=cfg)

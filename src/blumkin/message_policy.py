@@ -357,8 +357,8 @@ class _HtmlFormatScan(HTMLParser):
             prop, _, value = declaration.partition(":")
             prop = prop.strip().casefold()
             value = value.strip()
-            flagged = re.search(r"\s*!important\s*$", value, flags=re.IGNORECASE) is not None
-            value = re.sub(r"\s*!important\s*$", "", value, flags=re.IGNORECASE)
+            flagged = re.search(r"\s*!\s*important\s*$", value, flags=re.IGNORECASE) is not None
+            value = re.sub(r"\s*!\s*important\s*$", "", value, flags=re.IGNORECASE)
             keyword = value.casefold()
             targets = {"font-family": {"family"}, "font-size": {"size"}, "font": {"family", "size"}}
             wanted = targets.get(prop, set())
