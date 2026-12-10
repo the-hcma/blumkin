@@ -113,7 +113,7 @@ def _require_configured_font(
             f"{field_name} resets the font to the client default (initial or revert), but every "
             f"message is built in {name} at {size}pt: remove the reset from the body{tail}"
         )
-    if _STYLE_FONT_RE.search(scan.style_text):
+    if _STYLE_FONT_RE.search(_CSS_COMMENT.sub(" ", scan.style_text)):
         raise ValueError(
             f"{field_name} sets a font in a <style> block, but every message is built in "
             f"{name} at {size}pt: remove the font from the CSS, which would restyle the whole "
@@ -242,6 +242,7 @@ _IMPLIED_END = {
     "th": frozenset({"p", "td", "th"}),
     "tr": frozenset({"p", "td", "th", "tr"}),
 }
+_CSS_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
 _STYLE_FONT_RE = re.compile(r"(?<![\w-])font(?:-family|-size)?\s*:", re.IGNORECASE)
 _CSS_INHERIT = frozenset({"inherit", "unset"})
 _CSS_RESET = frozenset({"initial", "revert"})
@@ -349,7 +350,8 @@ class _HtmlFormatScan(HTMLParser):
         self, style: str, family: str | None, size: str | None
     ) -> tuple[str | None, str | None]:
         """The font after one ``style`` attribute; ``!important`` beats a later plain one."""
-        parent_size = size
+        parent_family, parent_size = family, size
+        style = _CSS_COMMENT.sub(" ", style)
         important: set[str] = set()  # "family" / "size" already set with !important here
         for declaration in style.split(";"):
             prop, _, value = declaration.partition(":")
@@ -362,10 +364,16 @@ class _HtmlFormatScan(HTMLParser):
             wanted = targets.get(prop, set())
             if not flagged:
                 wanted = wanted - important
-            if not value or keyword in _CSS_INHERIT or not wanted:
+            if not value or not wanted:
                 continue
             if flagged:
                 important |= wanted
+            if keyword in _CSS_INHERIT:  # the parent's font, whatever an earlier line said
+                if "family" in wanted:
+                    family = parent_family
+                if "size" in wanted:
+                    size = parent_size
+                continue
             if keyword in _CSS_RESET:  # back to the client default, not the parent's font
                 # "" (not None): an explicit reset, which `require_configured_mail_font` refuses.
                 if "family" in wanted:

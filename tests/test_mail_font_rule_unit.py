@@ -303,3 +303,33 @@ def test_an_important_effective_font_beats_a_later_other_one(
         body=f'<p style="{style}">Hi</p>', body_type="html", config=cfg
     )
     assert "Hi" in append_mail_signature(content, body_type=label, config=cfg)
+
+
+def test_a_winning_inherit_takes_the_parents_font_not_the_earlier_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    body = (
+        '<div style="font-family:Arial"><p style="font-family:Calibri;font-family:inherit">'
+        "Hello</p></div>"
+    )
+    content, label, _ = resolve_mail_body(body=body, body_type="html", config=cfg)
+    with pytest.raises(ValueError, match="font family Arial"):
+        append_mail_signature(content, body_type=label, config=cfg)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "<style>p { font-family/**/: Arial; }</style><p>Hello</p>",
+        '<p style="font-family/**/:Arial">Hello</p>',
+    ],
+    ids=["style-block", "inline"],
+)
+def test_a_css_comment_does_not_hide_a_font(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    content, label, _ = resolve_mail_body(body=body, body_type="html", config=cfg)
+    with pytest.raises(ValueError, match="require_configured_mail_font"):
+        append_mail_signature(content, body_type=label, config=cfg)
