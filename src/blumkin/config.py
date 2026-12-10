@@ -26,6 +26,8 @@ from blumkin.loop.config import LoopSetup
 from blumkin.output import emit_warning
 from blumkin.providers.kind import ProviderConfigError, ProviderKind, parse_provider_kind
 
+ACCOUNT_ADDRESS_SYNTAX = re.compile(r"[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+")
+
 CONFIRM_COOLDOWN_FLOOR_SECONDS = 5
 DEFAULT_CONFIRM_COOLDOWN_SECONDS = 20
 DEFAULT_GRAPH_TIMEOUT_SECONDS = 60.0
@@ -1072,7 +1074,7 @@ def _browser_identity_profiles(raw: Any) -> dict[str, BrowserIdentityProfile]:
                 f"account the tasks share in config.toml, got {account!r}"
             )
         local, _, domain = account.strip().lower().rpartition("@")
-        if not local or "." not in domain:
+        if not ACCOUNT_ADDRESS_SYNTAX.fullmatch(account.strip()):
             raise ProviderConfigError(
                 f"{prefix}.account must be the sign-in address of the account the tasks share "
                 f"(an email address) in config.toml, got {account!r}"

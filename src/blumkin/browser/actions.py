@@ -63,14 +63,12 @@ from blumkin.browser.profiles import load_profile
 from blumkin.browser.receipt_rehome import file_sha256, find_filed
 from blumkin.browser.teams import merge_chunks, transcription_stopped_after_capture
 from blumkin.browser.transcript import assess, format_text
-from blumkin.config import BrowserSetup, BrowserTaskPolicy
+from blumkin.config import ACCOUNT_ADDRESS_SYNTAX, BrowserSetup, BrowserTaskPolicy
 from blumkin.output import sanitize_terminal
 from blumkin.prompt_injection import scan_for_injection
 
 _LOGGER = logging.getLogger(__name__)
 
-#: The plain address shape the account picker can match as a whole token.
-_ADDRESS_SYNTAX = re.compile(r"[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+")
 # An apostrophe followed by more address belongs to the address (o'connor); an address otherwise
 # stops at whitespace, a quote, a backslash or an angle bracket, so redacting it from
 # a serialized ARIA snapshot never eats the quote that closes an accessible name or the
@@ -951,7 +949,7 @@ def sign_in_task(
         raise SignInNotAuthorizedError(
             "Expected the profile to record its account address (profiles set-email), got none"
         )
-    if not _ADDRESS_SYNTAX.fullmatch(email.strip()):
+    if not ACCOUNT_ADDRESS_SYNTAX.fullmatch(email.strip()):
         raise SignInNotAuthorizedError(
             "Expected the profile's account address to be one plain address "
             "(local@domain.tld), got a different shape"

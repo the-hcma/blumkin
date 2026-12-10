@@ -1004,3 +1004,13 @@ def test_an_interrupt_as_the_rename_completes_puts_the_folder_back(
     assert (folder / "Cookies").is_file()
     assert not (folder / ".blumkin-profile.json.orig").exists()
     assert not (tmp_path / "browser-profiles" / "work-entra").exists()
+
+
+@pytest.mark.parametrize(
+    "account", ["me@@example.com", "me@example", "a b@example.com", "@example.com"]
+)
+def test_a_malformed_account_address_is_refused(account: str) -> None:
+    import tomllib
+
+    with pytest.raises(ProviderConfigError, match="sign-in address"):
+        _browser_config(tomllib.loads(f'[browser.profiles.w]\naccount = "{account}"\n'))
