@@ -214,12 +214,18 @@ def launch(
     popen: Callable[..., Any] = subprocess.Popen,
     sleep: Callable[[float], None] = time.sleep,
     timeout_s: float = DEFAULT_LAUNCH_TIMEOUT_S,
+    validate: Callable[[], None] | None = None,
 ) -> LaunchResult:
-    """Start the browser on the profile, or return the session already running."""
+    """Start the browser on the profile, or return the session already running.
+
+    `validate` runs under the profile lock, before anything starts, and may raise to refuse.
+    """
     require_blumkin_profile(profile.path)
     stop = kill_group or os.killpg
     try:
         with profile_lock(profile):
+            if validate is not None:
+                validate()
             existing = read_session(profile.path, pid_alive=pid_alive, strict=True)
             if existing is not None:
                 return LaunchResult(already_running=True, session=existing)

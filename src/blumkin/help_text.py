@@ -1533,7 +1533,36 @@ Examples:
 Creates the task's private browser profile directory (mode 0700) under
 the config directory. A task name is 1-64 lowercase letters, digits, `-` or `_`.
 Running it again for an existing profile is a no-op (`created: false`).
+
+A task whose `[browser.tasks.NAME]` has `profile = "SHARED"` gets the folder of the shared
+identity profile `[browser.profiles.SHARED]` instead (one browser, signed in once, for the tasks
+of one account); `--shared` makes the name itself a shared profile's. To move existing tasks onto
+one, see `blumkin browser profile share`.
 """
+
+BROWSER_PROFILE_SHARE_EPILOG = """
+Examples:
+
+\b
+  blumkin browser profile share time-sheet expense-report --as work-entra --account me@example.com
+  blumkin browser profile share time-sheet expense-report --as work-entra \\
+    --account me@example.com --yes
+
+Puts tasks that use ONE account on one shared browser profile, so the browser is signed in (SSO
+and MFA) once. Without --yes it only shows the plan. The folder of --keep (default: the first
+task) becomes the shared folder, so its saved sign-in is kept (a session that closing the
+browser dropped still needs signing in again); `[browser.profiles.NAME]` and each
+task's `profile = "NAME"` are written to config.toml. The other tasks' old folders are left
+unused until --delete-unused (with --yes) removes them. Each task keeps its own
+`[browser.tasks.NAME]` limits; only the folder is shared. The tasks' browsers must be closed.
+
+Refused: a task that holds an administrator session (a name with an `admin` part), tasks of
+another account, a personal mail account, and a folder inside a git working tree (it holds
+session cookies). Edge allows one process per folder, so the tasks share one browser and run
+one at a time: `browser launch` for a second task attaches to the running one, and `browser
+close` closes it only when the last attached task leaves (`--force` closes it for everyone).
+"""
+
 
 BROWSER_PROFILE_DELETE_EPILOG = """
 Examples:

@@ -123,6 +123,7 @@ def test_the_docs_explain_upload_dirs_and_the_limit_of_the_safety_net() -> None:
 
 
 _POLICY_KEYS = (
+    "account",
     "allow_all_controls",
     "allowed_controls",
     "allowed_hosts",
@@ -134,6 +135,7 @@ _POLICY_KEYS = (
     "draft_controls",
     "extra_deny_names",
     "form_url",
+    "profile",
     "sign_in_account",
     "sign_in_hosts",
     "upload_dirs",

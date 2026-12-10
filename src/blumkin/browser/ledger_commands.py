@@ -153,7 +153,7 @@ def ledger_close(
             raise BrowserCloseError(
                 f"{exc}; the answer ({chosen.value}) is already recorded in the ledger"
             ) from exc
-        payload["browser_closed"] = closed["was_running"]
+        payload["browser_closed"] = closed["was_running"] and not closed.get("kept_running", False)
     return payload
 
 

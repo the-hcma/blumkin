@@ -120,8 +120,11 @@ def test_the_window_colour_is_reported_by_status_launch_and_endpoint() -> None:
     from blumkin.browser.profiles import BrowserProfile, BrowserSession
 
     session = BrowserSession(browser="chrome", pid=1, port=9222, started_at="2026-01-01T00:00:00Z")
-    payload = _launch_payload("time-sheet", session, already_running=False, fallback_from=None)
-    entry = _profile_entry(BrowserProfile(task="time-sheet", path=Path("/nonexistent")))
+    profile = BrowserProfile(task="time-sheet", path=Path("/nonexistent"))
+    payload = _launch_payload(
+        "time-sheet", session, already_running=False, fallback_from=None, profile=profile
+    )
+    entry = _profile_entry(profile)
 
     assert payload["colour"] == task_colour("time-sheet")
     assert entry["colour"] == task_colour("time-sheet")

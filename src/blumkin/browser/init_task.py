@@ -209,10 +209,16 @@ def init_task(
     chosen_sign_in = tuple(host.strip().lower() for host in sign_in_hosts)
     try:
         validate_task_name(task)
-        create_profile(config_dir, task)
     except BrowserProfileError as exc:
         raise InitTaskError(str(exc)) from exc
     path = config_dir / "config.toml"
+    # Read the config first: a file that cannot be read is refused with its own hint, and no
+    # profile is created for it.
+    _update_config(path, task, "", write=False)
+    try:
+        create_profile(config_dir, task)
+    except BrowserProfileError as exc:
+        raise InitTaskError(str(exc)) from exc
     table = render_table(
         task,
         template,

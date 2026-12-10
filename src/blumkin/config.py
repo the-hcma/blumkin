@@ -26,6 +26,8 @@ from blumkin.loop.config import LoopSetup
 from blumkin.output import emit_warning
 from blumkin.providers.kind import ProviderConfigError, ProviderKind, parse_provider_kind
 
+ACCOUNT_ADDRESS_SYNTAX = re.compile(r"[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+")
+
 CONFIRM_COOLDOWN_FLOOR_SECONDS = 5
 DEFAULT_CONFIRM_COOLDOWN_SECONDS = 20
 DEFAULT_GRAPH_TIMEOUT_SECONDS = 60.0
@@ -167,8 +169,21 @@ class BrowserConfig:
     #: Where recorded site models live (absolute, or starting with `~/`); None means
     #: `<config dir>/browser-models`. Checked when it is used (issue #621).
     models_dir: str | None = None
+    #: `[browser.profiles.<name>]`: identity profiles that tasks using one account share (#917).
+    profiles: dict[str, BrowserIdentityProfile] = field(default_factory=dict)
     #: `[browser.tasks.<task>]`: what each browser task may click (issue #474).
     tasks: dict[str, BrowserTaskPolicy] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class BrowserIdentityProfile:
+    """`[browser.profiles.<name>]`: one browser folder (cookies, sign-in) shared by some tasks.
+
+    Only the folder is shared: each task keeps its own `[browser.tasks.<task>]` limits.
+    """
+
+    #: The account every task using the profile belongs to: its sign-in address.
+    account: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,6 +194,9 @@ class BrowserTaskPolicy:
     #: checkbox that is not a finalizing or destructive action or in `extra_deny_names`, without
     #: declaring it. Buttons and menu items must still be declared in `allowed_controls`.
     allow_all_controls: bool = False
+    #: The account the task works with (its sign-in address). With `profile` it must equal the
+    #: shared profile's account, so a task of another account cannot be put into the folder (#917).
+    account: str = ""
     #: Exact accessible names of the controls the task may click.
     allowed_controls: tuple[str, ...] = ()
     #: Host names the task's pages may be on (`erp.example.com`, or `*.example.com` for any
@@ -229,6 +247,9 @@ class BrowserTaskPolicy:
     draft_controls: tuple[str, ...] = ()
     #: Added to the built-in finalizing words; the built-in list can never be shortened.
     extra_deny_names: tuple[str, ...] = ()
+    #: The `[browser.profiles.<name>]` identity profile whose folder the task uses instead of a
+    #: private one (one browser, signed in once, for the tasks of one account). Empty: private.
+    profile: str = ""
     #: Whether `browser sign-in` may pick the profile's own account on an identity provider's
     #: account picker for this task. Off by default; it never types a credential.
     sign_in_account: bool = False
@@ -797,6 +818,7 @@ _HOST_PATTERN = re.compile(
 )
 _TASK_POLICY_KEYS = frozenset(
     {
+        "account",
         "allow_all_controls",
         "allowed_controls",
         "allowed_hosts",
@@ -808,17 +830,78 @@ _TASK_POLICY_KEYS = frozenset(
         "draft_controls",
         "extra_deny_names",
         "form_url",
+        "profile",
         "sign_in_account",
         "sign_in_hosts",
         "upload_dirs",
         "use_profile_address",
     }
 )
+#: Mail providers of private accounts: never in a shared browser profile (#917).
+_PERSONAL_MAIL_DOMAINS = frozenset(
+    {
+        "aol.com",
+        "gmail.com",
+        "googlemail.com",
+        "hotmail.com",
+        "icloud.com",
+        "live.com",
+        "me.com",
+        "msn.com",
+        "outlook.com",
+        "proton.me",
+        "protonmail.com",
+        "yahoo.com",
+    }
+)
+
+
+def shared_profile_name(directory: Path, task: str) -> str | None:
+    """The `[browser.profiles.NAME]` the task uses, or None (a private folder).
+
+    Read from the config in `directory`; a config that does not load raises
+    `ProviderConfigError`, never a quiet fallback to a private folder.
+    """
+    return _shared_profile_tasks(directory).get(task)
+
+
+def shared_profile_declared(directory: Path, name: str) -> bool:
+    """Whether `[browser.profiles.NAME]` is declared in the config in `directory`."""
+    return name in _load_browser_config(directory).profiles
+
+
+def shared_profile_tasks(directory: Path, name: str) -> list[str]:
+    """The tasks that use the shared profile `name`, sorted."""
+    return sorted(t for t, shared in _shared_profile_tasks(directory).items() if shared == name)
+
+
+def validate_browser_config_data(file_data: dict[str, Any]) -> None:
+    """Raise `ProviderConfigError` unless the `[browser]` table of `file_data` loads whole."""
+    _browser_config(file_data)
 
 
 def validate_browser_task_table(task: str, table: dict[str, Any]) -> None:
     """Raise `ProviderConfigError` unless `table` is a `[browser.tasks.<task>]` that loads."""
     _browser_task_policies({task: table})
+
+
+def _load_browser_config(directory: Path) -> BrowserConfig:
+    """The `[browser]` table of the config in `directory`; a config that does not load is an error.
+
+    Never an empty answer: a task that uses a shared profile must not fall back to a private
+    folder because an unrelated setting is wrong.
+    """
+    try:
+        return _browser_config(_read_toml(directory / "config.toml"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise ProviderConfigError(
+            f"Expected a readable config.toml in {directory}, got: {exc}"
+        ) from exc
+
+
+def _shared_profile_tasks(directory: Path) -> dict[str, str]:
+    browser = _load_browser_config(directory)
+    return {task: policy.profile for task, policy in browser.tasks.items() if policy.profile}
 
 
 def _auth_present_probe_cfg(directory: Path, profile: str, table: dict[str, Any]) -> BlumkinConfig:
@@ -933,11 +1016,11 @@ def _browser_config(file_data: dict[str, Any]) -> BrowserConfig:
     if not isinstance(raw, dict):
         raise ProviderConfigError(f"[browser] must be a table in config.toml, got {raw!r}")
     default: str | None = None
-    unknown = sorted(set(raw) - {"default", "models_dir", "tasks"})
+    unknown = sorted(set(raw) - {"default", "models_dir", "profiles", "tasks"})
     if unknown:
         raise ProviderConfigError(
             f"browser has unknown key(s) {', '.join(unknown)} in config.toml; "
-            "expected default, models_dir, tasks"
+            "expected default, models_dir, profiles, tasks"
         )
     models_dir = raw.get("models_dir")
     if models_dir is not None:
@@ -958,9 +1041,85 @@ def _browser_config(file_data: dict[str, Any]) -> BrowserConfig:
             default = parse_browser_kind(value).value
         except BrowserConfigError as exc:
             raise ProviderConfigError(f"browser.default in config.toml: {exc}") from exc
-    return BrowserConfig(
-        default=default, models_dir=models_dir, tasks=_browser_task_policies(raw.get("tasks"))
-    )
+    tasks = _browser_task_policies(raw.get("tasks"))
+    profiles = _browser_identity_profiles(raw.get("profiles"))
+    _check_shared_profiles(tasks, profiles)
+    return BrowserConfig(default=default, models_dir=models_dir, profiles=profiles, tasks=tasks)
+
+
+def _browser_identity_profiles(raw: Any) -> dict[str, BrowserIdentityProfile]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ProviderConfigError(f"browser.profiles must be a table in config.toml, got {raw!r}")
+    found: dict[str, BrowserIdentityProfile] = {}
+    for name, table in raw.items():
+        prefix = f"browser.profiles.{name}"
+        if not is_valid_task_name(str(name)):
+            raise ProviderConfigError(
+                f"browser.profiles has an invalid name {name!r}; expected 1-64 lowercase "
+                "letters, digits, '-' or '_'"
+            )
+        if not isinstance(table, dict):
+            raise ProviderConfigError(f"{prefix} must be a table in config.toml, got {table!r}")
+        unknown = sorted(set(table) - {"account"})
+        if unknown:
+            raise ProviderConfigError(
+                f"{prefix} has unknown key(s) {', '.join(unknown)} in config.toml; expected account"
+            )
+        account = table.get("account")
+        if not isinstance(account, str) or not account.strip():
+            raise ProviderConfigError(
+                f"{prefix}.account must be the sign-in address (an email address) of the "
+                f"account the tasks share in config.toml, got {account!r}"
+            )
+        local, _, domain = account.strip().lower().rpartition("@")
+        if not ACCOUNT_ADDRESS_SYNTAX.fullmatch(account.strip()):
+            raise ProviderConfigError(
+                f"{prefix}.account must be the sign-in address of the account the tasks share "
+                f"(an email address) in config.toml, got {account!r}"
+            )
+        if domain in _PERSONAL_MAIL_DOMAINS:
+            raise ProviderConfigError(
+                f"{prefix}.account is a personal account ({account.strip()!r}); a shared browser "
+                "profile holds the sign-in of work accounts only, so give each personal task "
+                "its own private profile"
+            )
+        found[str(name)] = BrowserIdentityProfile(account=account.strip())
+    return found
+
+
+def _check_shared_profiles(
+    tasks: dict[str, BrowserTaskPolicy], profiles: dict[str, BrowserIdentityProfile]
+) -> None:
+    """Refuse a task that uses a shared profile it does not fit (issue #917)."""
+    for name in profiles:
+        if name in tasks:
+            raise ProviderConfigError(
+                f"browser.profiles.{name} has the name of a task in browser.tasks; give the "
+                "shared profile a name of its own"
+            )
+    for task, policy in tasks.items():
+        if not policy.profile:
+            continue
+        prefix = f"browser.tasks.{task}"
+        shared = profiles.get(policy.profile)
+        if shared is None:
+            raise ProviderConfigError(
+                f"{prefix}.profile names {policy.profile!r}, which is not declared as "
+                f"[browser.profiles.{policy.profile}] in config.toml"
+            )
+        if "admin" in re.split(r"[-_]", task):
+            raise ProviderConfigError(
+                f"{prefix} holds an administrator session ({task!r}); it keeps its own private "
+                "browser profile and cannot share one"
+            )
+        if policy.account and policy.account.lower() != shared.account.lower():
+            raise ProviderConfigError(
+                f"{prefix}.account is {policy.account!r} but browser.profiles.{policy.profile} "
+                f"belongs to {shared.account!r}; tasks of different accounts cannot share a "
+                "browser profile"
+            )
 
 
 def _browser_task_policies(raw: Any) -> dict[str, BrowserTaskPolicy]:
@@ -1021,7 +1180,22 @@ def _browser_task_policies(raw: Any) -> dict[str, BrowserTaskPolicy]:
                 f"{prefix}.use_profile_address must be true or false in config.toml, "
                 f"got {wants_address!r}"
             )
+        shared_name = table.get("profile", "")
+        if shared_name != "" and (
+            not isinstance(shared_name, str) or not is_valid_task_name(shared_name)
+        ):
+            raise ProviderConfigError(
+                f"{prefix}.profile must be the name of a [browser.profiles.NAME] table in "
+                f"config.toml, got {shared_name!r}"
+            )
+        task_account = table.get("account", "")
+        if not isinstance(task_account, str):
+            raise ProviderConfigError(
+                f"{prefix}.account must be a string in config.toml, got {task_account!r}"
+            )
         policies[str(name)] = BrowserTaskPolicy(
+            account=task_account.strip(),
+            profile=shared_name,
             control_keys_declared=any(key in table for key in _CONTROL_KEYS),
             allow_all_controls=allow_all,
             allowed_hosts=hosts,
