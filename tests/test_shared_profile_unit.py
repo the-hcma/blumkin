@@ -809,3 +809,39 @@ def test_keep_must_be_one_of_the_tasks(tmp_path: Path) -> None:
             account="me@example.com",
             keep="other",
         )
+
+
+def test_any_task_command_attaches_the_task_so_close_keeps_the_browser_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.browser import cdp
+
+    _config(tmp_path, _SHARED)
+    launcher = create_profile(tmp_path, "time-sheet")
+    other = load_profile(tmp_path, "expense-report")
+    assert other is not None or create_profile(tmp_path, "expense-report")
+    write_session(launcher.path, _SESSION)
+    record_attached(launcher.path, _SESSION, "time-sheet")
+    monkeypatch.setattr(cdp, "open_driver", lambda *a, **k: object())
+
+    cdp.attach(load_profile(tmp_path, "expense-report"))  # type: ignore[arg-type]  # a goto, fill...
+    closed = _closer(monkeypatch)
+    result = close_task_browser(tmp_path, "time-sheet")
+
+    assert result["kept_running"] is True and result["still_attached"] == ["expense-report"]
+    assert closed == []
+
+
+def test_a_diagnostic_attach_does_not_register_the_task(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.browser import cdp
+
+    _config(tmp_path, _SHARED)
+    profile = create_profile(tmp_path, "time-sheet")
+    write_session(profile.path, _SESSION)
+    monkeypatch.setattr(cdp, "open_driver", lambda *a, **k: object())
+
+    cdp.attach(profile, open_page=False)
+
+    assert attached_tasks(profile.path, _SESSION) == []

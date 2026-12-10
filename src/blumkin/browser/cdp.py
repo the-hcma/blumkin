@@ -44,7 +44,10 @@ from blumkin.browser import teams
 from blumkin.browser.indicator import INDICATOR_JS, indicator_args
 from blumkin.browser.profiles import (
     BrowserProfile,
+    BrowserSession,
+    attach_lock,
     read_session,
+    record_attached,
     require_blumkin_profile,
 )
 from blumkin.prompt_injection import scan_for_injection
@@ -3921,6 +3924,8 @@ def attach(
             f"Expected a running browser for task {profile.task!r}, got none; "
             f"run `blumkin browser launch {profile.task}` and sign in first"
         )
+    if profile.shared is not None and open_page:
+        _attach_to_shared(profile, session)
     return open_driver(
         session.endpoint,
         attempts=attempts,
@@ -5017,6 +5022,16 @@ def _existing_frames_for(endpoint: str, page: Any, timeout_s: float) -> Any:
         open_socket=lambda ws_url: CdpSocket.connect(ws_url, timeout_s=probe_s),
         page_frame_ids=page_frame_ids,
     )
+
+
+def _attach_to_shared(profile: BrowserProfile, session: BrowserSession) -> None:
+    """Record that this task uses the shared browser, so another task's `close` leaves it open.
+
+    Every task command connects through `attach`, so a task that only runs `goto` or `fill` on a
+    browser another task launched is attached as well. A diagnostic (`open_page=False`) is not.
+    """
+    with attach_lock(profile.path):
+        record_attached(profile.path, session, profile.task)
 
 
 def _fetch_targets(endpoint: str, timeout_s: float) -> list[dict[str, Any]]:
