@@ -5468,6 +5468,11 @@ def browser_card(ctx: click.Context, task: str, quiet: bool, as_json_flag: bool)
         lines.extend(
             f"    {sanitize_terminal(day)}: {hours:.3f}" for day, hours in row["hours"].items()
         )
+    if not payload["totals_agree"]:
+        lines.append(
+            f"  the rows add up to {payload['rows_total_hours']:.3f} hours, not the "
+            f"{payload['total_hours']:.3f} the day totals show: read the card again"
+        )
     lines.extend(format_injection_warning_banner(payload["injection_warning"]))
     if not quiet:
         lines.append(payload["untrusted"])
