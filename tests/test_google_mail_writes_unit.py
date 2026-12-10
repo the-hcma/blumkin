@@ -26,6 +26,9 @@ from blumkin.providers.google_provider import GoogleWorkspaceProvider
 from blumkin.providers.kind import ProviderKind
 from blumkin.skills.mail import MailDraftNotFoundError, MailMessageNotFoundError
 
+_W = '<div style="font-family:Calibri;font-size:11pt">'
+
+
 _MAIL_WRITES = "blumkin.providers.google.mail_writes"
 
 
@@ -105,7 +108,7 @@ def test_mail_draft_html_adds_alternative(tmp_path: Path) -> None:
         )
     assert payload["draft"]["body_type"] == "html"
     sent = _sent_message(service, "create")
-    assert _content(sent, "html").strip() == "<p>Hello there</p>"
+    assert _content(sent, "html").strip() == (_W + "<p>Hello there</p></div>")
     assert "Hello there" in _content(sent, "plain")
 
 
@@ -337,7 +340,7 @@ def test_mail_draft_defaults_to_markdown_rendered_as_html(tmp_path: Path) -> Non
     assert payload["draft"]["body_type"] == "html"
     sent = _sent_message(service, "create")
     assert _content(sent, "html").strip() == (
-        "<p>Two things:</p><ol><li>cliff</li><li>window</li></ol>"
+        _W + "<p>Two things:</p><ol><li>cliff</li><li>window</li></ol></div>"
     )
     plain = _content(sent, "plain").replace("\r\n", "\n")
     assert "cliff\nwindow" in plain

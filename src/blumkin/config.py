@@ -30,6 +30,8 @@ ACCOUNT_ADDRESS_SYNTAX = re.compile(r"[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(\.[A-Za-z
 
 CONFIRM_COOLDOWN_FLOOR_SECONDS = 5
 DEFAULT_CONFIRM_COOLDOWN_SECONDS = 20
+DEFAULT_FONT_NAME = "Calibri"
+DEFAULT_FONT_SIZE = 11
 DEFAULT_GRAPH_TIMEOUT_SECONDS = 60.0
 DEFAULT_RSVP_FRESHNESS_SECONDS = 300
 DEFAULT_TOKEN_REVERIFY_AFTER = timedelta(hours=24)
@@ -304,6 +306,7 @@ class MessagePolicyConfig:
     forbid_mass_mentions: bool = True
     forbid_unicode_dashes: bool = True
     honor_client_signature_suppression: bool = True
+    require_configured_mail_font: bool = True
     require_consistent_mail_format: bool = True
     require_formatting_for_structured_chat: bool = True
     require_teams_link: bool = True
@@ -345,6 +348,16 @@ class PreferencesConfig:
     # `BLUMKIN_RSVP_FRESHNESS_SECONDS` overrides this for CI/tests only; it is
     # never a per-call tool argument.
     rsvp_freshness_seconds: int = DEFAULT_RSVP_FRESHNESS_SECONDS
+
+    @property
+    def effective_font_name(self) -> str:
+        """The font family every composed mail is built in: the preference, else the default."""
+        return self.font_name or DEFAULT_FONT_NAME
+
+    @property
+    def effective_font_size(self) -> int:
+        """The font size (pt) every composed mail is built in: the preference, else the default."""
+        return self.font_size if self.font_size is not None else DEFAULT_FONT_SIZE
 
 
 def config_dir() -> Path:
@@ -1543,6 +1556,7 @@ _MESSAGE_POLICY_RULES = (
     "forbid_mass_mentions",
     "forbid_unicode_dashes",
     "honor_client_signature_suppression",
+    "require_configured_mail_font",
     "require_consistent_mail_format",
     "require_formatting_for_structured_chat",
     "require_teams_link",

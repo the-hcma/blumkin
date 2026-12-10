@@ -160,7 +160,7 @@ tags = ["@personal", "personal", "google", "gmail"]
 
 `config.toml` must use `[profiles.<name>]`; flat top-level keys are not supported (a config with none configures zero profiles rather than an implicit one).
 
-A top-level `[preferences]` table sets `font_name` / `font_size` / `html_email` (default `true`) for every profile; `[profiles.<name>.preferences]` overrides one profile. A profile value that disagrees with the top-level one for the same key still wins, but blumkin warns about it on stderr:
+A top-level `[preferences]` table sets `font_name` / `font_size` / `html_email` (default `true`) for every profile; `[profiles.<name>.preferences]` overrides one profile. A profile value that disagrees with the top-level one for the same key still wins, but blumkin warns about it on stderr. Every composed HTML mail is built in one effective font: `font_name` / `font_size` when set, else the built-in default, Calibri 11pt. A body that declares a different family or size is refused (rule `require_configured_mail_font`, see `docs/outbound-message-policy.md`); text with no font declaration is wrapped in the effective font, as is the signature, and quoted history in a reply or forward is left as it was:
 
 ```toml
 [preferences]

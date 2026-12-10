@@ -48,6 +48,8 @@ from blumkin.skills.mail import (
     resolve_mail_body,
 )
 
+_W = '<div style="font-family:Calibri;font-size:11pt">'
+
 
 def _mail_config(*, confirm_cooldown_seconds: int = 20) -> SimpleNamespace:
     scratch = Path(tempfile.mkdtemp())  # compose state (the send's claim) lives here
@@ -916,7 +918,7 @@ def test_mail_draft_html_and_body_file(tmp_path, monkeypatch) -> None:
     assert post_await is not None
     posted = post_await.args[0]
     assert posted.body.content_type == BodyType.Html
-    assert posted.body.content == "<p>Hi</p>"
+    assert posted.body.content == _W + "<p>Hi</p></div>"
 
     path = tmp_path / "message.html"
     path.write_text("<h1>File</h1>", encoding="utf-8")
@@ -931,7 +933,7 @@ def test_mail_draft_html_and_body_file(tmp_path, monkeypatch) -> None:
     file_await = client.me.messages.post.await_args
     assert file_await is not None
     posted_file = file_await.args[0]
-    assert posted_file.body.content == "<h1>File</h1>"
+    assert posted_file.body.content == _W + "<h1>File</h1></div>"
     assert posted_file.body.content_type == BodyType.Html
 
     text_path = tmp_path / "message.txt"
@@ -1088,7 +1090,7 @@ def test_mail_update_draft_mocked(monkeypatch) -> None:
     posted = patch_await.args[0]
     assert posted.subject == "New"
     assert posted.body.content_type == BodyType.Html
-    assert posted.body.content == "<p>new</p>"
+    assert posted.body.content == _W + "<p>new</p></div>"
     assert posted.to_recipients is None
     writer = JsonSerializationWriter()
     posted.serialize(writer)
@@ -1254,7 +1256,7 @@ def test_mail_update_draft_body_file(tmp_path, monkeypatch) -> None:
     patch_await = client.me.messages.by_message_id.return_value.patch.await_args
     assert patch_await is not None
     posted = patch_await.args[0]
-    assert posted.body.content == "<p>from file</p>"
+    assert posted.body.content == _W + "<p>from file</p></div>"
     assert posted.body.content_type == BodyType.Html
     empty = tmp_path / "empty.txt"
     empty.write_text("   ", encoding="utf-8")

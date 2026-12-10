@@ -19,6 +19,8 @@ from blumkin.skills.mail import (
     render_mail_signature,
 )
 
+_W = '<div style="font-family:Calibri;font-size:11pt">'
+
 
 def test_mail_signature_defaults_disabled(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
@@ -110,10 +112,12 @@ def test_append_mail_signature_html_separator_and_empty_body() -> None:
         wo1162425_scopes=False,
     )
     assert append_mail_signature("", body_type="html", config=cfg) == (
-        '<span style="color:#003366;font-weight:bold">Ada</span>'
+        _W + '<span style="color:#003366;font-weight:bold">Ada</span></div>'
     )
     assert append_mail_signature("<p>Hi</p>", body_type="html", config=cfg) == (
-        '<p>Hi</p><div><br></div><span style="color:#003366;font-weight:bold">Ada</span>'
+        "<p>Hi</p><div><br></div>"
+        + _W
+        + '<span style="color:#003366;font-weight:bold">Ada</span></div>'
     )
 
 
@@ -364,5 +368,5 @@ def test_mail_draft_appends_signature_and_respects_opt_out(monkeypatch) -> None:
     posted = client.me.messages.post.await_args
     assert posted is not None
     html_body = posted.args[0].body.content
-    assert html_body.startswith("<p>Hi</p><div><br></div>")
+    assert html_body.startswith(_W + "<p>Hi</p></div><div><br></div>")
     assert "Ada" in html_body

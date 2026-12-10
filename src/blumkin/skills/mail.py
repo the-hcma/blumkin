@@ -2760,10 +2760,10 @@ def _plain_subject(subject: str) -> str:
 
 
 def _apply_font_preference(html_body: str, config: BlumkinConfig | None) -> str:
-    """Wrap a composed HTML body in ``preferences.font_name`` / ``font_size``, if set."""
+    """Wrap a composed HTML body in the effective font: the preference, else the default."""
     prefs = getattr(config, "preferences", None)
-    if prefs is None:
-        return html_body
+    if prefs is None or not html_body.strip():
+        return html_body  # an empty body stays empty, so it is still caught as empty
     opening = _font_wrapper_open(config)
     if not opening:
         return html_body
@@ -2771,16 +2771,12 @@ def _apply_font_preference(html_body: str, config: BlumkinConfig | None) -> str:
 
 
 def _font_wrapper_open(config: BlumkinConfig | None) -> str:
-    """The opening tag ``_apply_font_preference`` wraps a body in, or ``""`` with no preference."""
+    """The opening tag ``_apply_font_preference`` wraps a body in, or ``""`` with no config."""
     prefs = getattr(config, "preferences", None)
     if prefs is None:
         return ""
-    declarations: list[str] = []
-    if prefs.font_name:
-        declarations.append(f"font-family:{html_lib.escape(prefs.font_name, quote=True)}")
-    if prefs.font_size is not None:
-        declarations.append(f"font-size:{prefs.font_size}pt")
-    return f'<div style="{";".join(declarations)}">' if declarations else ""
+    family = html_lib.escape(prefs.effective_font_name, quote=True)
+    return f'<div style="font-family:{family};font-size:{prefs.effective_font_size}pt">'
 
 
 def _compose_wire_label(raw: str | None, config: BlumkinConfig | None = None) -> MailBodyType:

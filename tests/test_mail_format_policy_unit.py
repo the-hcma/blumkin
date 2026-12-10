@@ -10,7 +10,19 @@ from blumkin.config import BlumkinConfig, ProviderConfigError, load_config
 from blumkin.skills.mail import append_mail_signature, resolve_mail_body
 
 
-def _config(tmp_path: Path, monkeypatch, *, extra: str = "") -> BlumkinConfig:
+def _config(
+    tmp_path: Path, monkeypatch, *, extra: str = "", font_rule: bool = False
+) -> BlumkinConfig:
+    # Most tests here are about the consistency rule, so the configured-font rule (checked in
+    # its own tests below) is off unless `font_rule` asks for it.
+    header = "[profiles.default.message_policy]\n"
+    if not font_rule:
+        off = "require_configured_mail_font = false\n"
+        extra = (
+            extra.replace(header, header + off, 1)
+            if header in extra
+            else extra + f"\n{header}{off}"
+        )
     monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
     (tmp_path / "config.toml").write_text(
         "\n".join(

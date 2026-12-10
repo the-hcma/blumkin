@@ -28,6 +28,8 @@ from blumkin.skills.mail import (
     mail_reply,
 )
 
+_W = '<div style="font-family:Calibri;font-size:11pt">'
+
 
 def test_format_reply_human_names_the_original() -> None:
     lines = format_reply_human(
@@ -504,7 +506,7 @@ def test_mail_reply_signature_only_empty_body(monkeypatch) -> None:
     # body above the quoted original instead of travelling as a plain-text comment.
     assert _posted(item.create_reply.post).comment == ""
     assert _patched_body(item).content.startswith(
-        '<span style="color:#003366;font-weight:bold">Ada</span>'
+        _W + '<span style="color:#003366;font-weight:bold">Ada</span>'
     )
 
 
@@ -536,7 +538,7 @@ def test_mail_forward_appends_html_signature(monkeypatch) -> None:
     )
 
     comment = _patched_body(item).content
-    assert comment.startswith("<p>FYI</p><div><br></div>")
+    assert comment.startswith(_W + "<p>FYI</p></div><div><br></div>")
     assert "Ada" in comment
     assert "font-weight:bold" in comment
 

@@ -22,6 +22,8 @@ from blumkin.skills.mail import (
     resolve_mail_body,
 )
 
+_W = '<div style="font-family:Calibri;font-size:11pt">'
+
 
 def test_render_markdown_email_covers_the_common_constructs() -> None:
     html = render_markdown_email(
@@ -100,7 +102,11 @@ def test_resolve_mail_body_omitted_type_follows_config_html_email_false() -> Non
 def test_resolve_mail_body_omitted_type_follows_config_html_email_true() -> None:
     config = SimpleNamespace(preferences=PreferencesConfig(html_email=True))
     content, label, graph_type = resolve_mail_body(body="one\n\ntwo", config=config)  # type: ignore[arg-type]
-    assert (content, label, graph_type) == ("<p>one</p><p>two</p>", "html", BodyType.Html)
+    assert (content, label, graph_type) == (
+        _W + "<p>one</p><p>two</p></div>",
+        "html",
+        BodyType.Html,
+    )
 
 
 def test_resolve_mail_body_wraps_the_markdown_default_in_the_configured_font() -> None:
@@ -108,7 +114,7 @@ def test_resolve_mail_body_wraps_the_markdown_default_in_the_configured_font() -
     config = SimpleNamespace(preferences=PreferencesConfig(font_name="Calibri", font_size=11))
     content, label, graph_type = resolve_mail_body(body="hi", config=config)  # type: ignore[arg-type]
     assert (label, graph_type) == ("html", BodyType.Html)
-    assert content == '<div style="font-family:Calibri;font-size:11pt"><p>hi</p></div>'
+    assert content == _W + "<p>hi</p></div>"
 
 
 def test_resolve_mail_body_explicit_flag_beats_config_html_email_false() -> None:
@@ -119,7 +125,11 @@ def test_resolve_mail_body_explicit_flag_beats_config_html_email_false() -> None
         body_type="markdown",
         config=config,  # type: ignore[arg-type]
     )
-    assert (content, label, graph_type) == ("<p>one</p><p>two</p>", "html", BodyType.Html)
+    assert (content, label, graph_type) == (
+        _W + "<p>one</p><p>two</p></div>",
+        "html",
+        BodyType.Html,
+    )
 
 
 def test_resolve_mail_body_wraps_html_in_the_configured_font() -> None:
@@ -129,7 +139,7 @@ def test_resolve_mail_body_wraps_html_in_the_configured_font() -> None:
         body_type="html",
         config=config,  # type: ignore[arg-type]
     )
-    assert content == '<div style="font-family:Calibri;font-size:11pt">hi</div>'
+    assert content == _W + "hi</div>"
 
 
 def test_resolve_mail_body_does_not_wrap_text_in_a_font_style() -> None:
@@ -142,14 +152,14 @@ def test_resolve_mail_body_does_not_wrap_text_in_a_font_style() -> None:
     assert content == "hi"
 
 
-def test_resolve_mail_body_no_font_preference_leaves_html_unwrapped() -> None:
+def test_resolve_mail_body_no_font_preference_wraps_html_in_the_default_font() -> None:
     config = SimpleNamespace(preferences=PreferencesConfig())
     content, _label, _graph_type = resolve_mail_body(
         body="hi",
         body_type="html",
         config=config,  # type: ignore[arg-type]
     )
-    assert content == "hi"
+    assert content == _W + "hi</div>"
 
 
 def _client(monkeypatch, *, preferences: PreferencesConfig | None = None) -> MagicMock:

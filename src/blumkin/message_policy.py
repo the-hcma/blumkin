@@ -6,7 +6,7 @@ import html
 import re
 from html.parser import HTMLParser
 
-from blumkin.config import BlumkinConfig
+from blumkin.config import BlumkinConfig, PreferencesConfig
 
 
 def should_suppress_signature(*, config: BlumkinConfig, detected_outlook_signature: bool) -> bool:
@@ -63,9 +63,14 @@ def validate_mail_html_format(content: str, *, config: BlumkinConfig, field_name
     inherited down the element tree, so unstyled text takes the preference wrapper's font.
     A font list counts by its first family.
     """
-    if not config.message_policy.require_consistent_mail_format:
+    policy = config.message_policy
+    if not (policy.require_consistent_mail_format or policy.require_configured_mail_font):
         return
     scan = _scan_html(content)
+    if policy.require_configured_mail_font:
+        _require_configured_font(scan, config=config, field_name=field_name)
+    if not policy.require_consistent_mail_format:
+        return
     if len(scan.families) > 1:
         raise ValueError(
             f"{field_name} mixes font families ({_labels(scan.families)}); "
@@ -83,6 +88,38 @@ def validate_mail_html_format(content: str, *, config: BlumkinConfig, field_name
             "so the spacing renders the same in every client "
             "(see docs/outbound-message-policy.md)"
         )
+
+
+def _require_configured_font(
+    scan: _HtmlFormatScan, *, config: BlumkinConfig, field_name: str
+) -> None:
+    """Refuse text that declares a font other than the one every message is built in.
+
+    Text that declares nothing is not refused: the composer wraps the body in the effective
+    font (``preferences.font_name`` / ``font_size``, else the built-in default), so it renders
+    in it. A body that sets its own family or size is the case this refuses.
+    """
+    prefs = getattr(config, "preferences", None) or PreferencesConfig()
+    name, size = prefs.effective_font_name, prefs.effective_font_size
+    tail = " (rule require_configured_mail_font); see docs/outbound-message-policy.md"
+    for key, declared in scan.families.items():
+        if key and key != _family_key(name):
+            raise ValueError(
+                f"{field_name} sets the font family {_plain_family(declared)}, but every "
+                f"message is built in {name}: remove the font from the body, which is wrapped "
+                f"in it, or change preferences.font_name{tail}"
+            )
+    for key, declared in scan.sizes.items():
+        if key and key != _normalize_font_size(f"{size}pt"):
+            raise ValueError(
+                f"{field_name} sets the font size {declared}, but every message is built in "
+                f"{size}pt: remove the size from the body, which is wrapped in it, or change "
+                f"preferences.font_size{tail}"
+            )
+
+
+def _plain_family(value: str | None) -> str:
+    return (value or "").split(",")[0].strip(" '\"")
 
 
 def _labels(values: dict[str, str | None]) -> str:

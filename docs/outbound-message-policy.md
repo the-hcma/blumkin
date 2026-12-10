@@ -13,13 +13,14 @@ forbid_html_in_text = true
 forbid_mass_mentions = true
 forbid_unicode_dashes = true
 honor_client_signature_suppression = true
+require_configured_mail_font = true
 require_consistent_mail_format = true
 require_formatting_for_structured_chat = true
 require_teams_link = true
 require_threaded_replies = true
 ```
 
-Every rule defaults to `true`; set one to `false` to disable it for the profile. The full set is `forbid_double_signature`, `forbid_html_in_text`, `forbid_mass_mentions`, `forbid_unicode_dashes`, `honor_client_signature_suppression`, `require_consistent_mail_format`, `require_formatting_for_structured_chat`, `require_teams_link` and `require_threaded_replies`.
+Every rule defaults to `true`; set one to `false` to disable it for the profile. The full set is `forbid_double_signature`, `forbid_html_in_text`, `forbid_mass_mentions`, `forbid_unicode_dashes`, `honor_client_signature_suppression`, `require_configured_mail_font`, `require_consistent_mail_format`, `require_formatting_for_structured_chat`, `require_teams_link` and `require_threaded_replies`.
 
 `forbid_html_in_text` applies to `chat draft`, `chat edit-draft`, `channel draft` and `channel edit-draft` on Microsoft (Teams) profiles with the default `--body-type text` (Google Chat profiles do not apply it). It is checked first, before any mention, team or channel lookup, and again when a stored draft is sent or edited. A text body is sent as typed, so Teams would show tags such as `<p>`, `<b>`, `<br>`, `<a href=...>` or `<ul>` to every reader; the draft is refused with a message to pass `--body-type html` to send the markup as formatting, or to remove the tags (`--body-type markdown` renders Markdown and shows raw HTML literally, so it is for a body rewritten in Markdown). `a < b` and an email-style `<name@example.com>` are not tags and pass. Every draft also prints its body type (`text` is sent as plain text, the others as HTML) so it is seen before `--yes`.
 
@@ -30,6 +31,8 @@ Every rule defaults to `true`; set one to `false` to disable it for the profile.
 `honor_client_signature_suppression` prevents Blumkin from appending `[mail.signature]` when `mail.signature.client_appends_signature` is enabled or the Outlook signature probe detected a client-generated signature. A disallowed character in the configured signature is reported as a signature configuration error.
 
 `forbid_double_signature` refuses a mail body whose last lines are already a sign-off (the configured `[mail.signature]` name, its first name, or a line of the configured signature) while Blumkin is about to append that signature. Drop the sign-off from the body, or pass `--no-signature`. It does not apply when the signature is suppressed or disabled.
+
+`require_configured_mail_font` applies to HTML mail on every compose path (`mail draft`, `mail update-draft`, `mail reply`, `mail forward`). Every message is built in one effective font: `preferences.font_name` / `font_size` (the profile's, else the top-level table's), else the built-in default, Calibri 11pt. The body and the signature are wrapped in it, so text that declares no font renders in it. A body that declares another family or size is refused with an error that names the rule, the offending font and the effective one; the fix is to remove the font from the body, or to change the preference. A declaration equal to the effective font passes (a list counts by its first family, and `14.6667px` is `11pt`). Quoted history in a reply or forward is not rewritten and not checked. Chat and channel messages are not covered: Teams renders them in its own font and ignores a declared family, so there is nothing to enforce.
 
 `require_consistent_mail_format` applies to HTML mail. It refuses a body that mixes font families or font sizes, and a body that fakes paragraph spacing with consecutive `<br>` tags instead of separate `<p>` paragraphs. Markdown and the default body type already render paragraphs as `<p>`. Fonts are the ones the text renders in, inherited down the HTML: unstyled text takes the `preferences.font_name` / `font_size` wrapper's font, text with no font set at all counts as the client default, so with no preference wrapper a body that sets a family on some elements and a size on others is mixed, `inherit` and `unset` keep the parent's font while `initial` and `revert` go back to the client default, `!important` is ignored, and the `font` shorthand and font lists (first family) are read. The signature is joined to the body with one blank line, is not checked against these rules (it is your own template), and is wrapped in the body's own font when the body sets one family and one size explicitly throughout, else in the preference font. HTML mail is already the default (`preferences.html_email`); `--body-type text` stays an explicit opt-out.
 
