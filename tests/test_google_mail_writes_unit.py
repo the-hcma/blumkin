@@ -323,7 +323,7 @@ def test_mail_update_draft_keep_quoted_forces_html_and_drops_text_alternative_ta
     sent = _sent_message(service, "update")
     html_part = sent.get_body(preferencelist=("html",))
     assert html_part is not None
-    assert _W + "<p>fresh text</p></div>" in html_part.get_content()  # the effective font
+    assert _W + "fresh text</div>" in html_part.get_content()  # the effective font
     assert "quoted original" in html_part.get_content()
     assert html_part.get("X-Blumkin-Text-Alternative") is None
 
@@ -1645,3 +1645,27 @@ def test_google_update_draft_treats_reply_headers_as_a_thread(tmp_path: Path) ->
             )
         )
     service.users.return_value.drafts.return_value.update.assert_not_called()
+
+
+def test_mail_update_draft_keep_quoted_keeps_the_line_breaks_in_the_plain_part(
+    tmp_path: Path,
+) -> None:
+    service = _service(
+        get_result=_raw_draft(
+            subject="S",
+            to="a@example.com",
+            body="old lead<blockquote>quoted original</blockquote>",
+            body_type="html",
+        ),
+        update_result={"id": "d"},
+    )
+    with _patched(service):
+        asyncio.run(
+            GoogleWorkspaceProvider(_cfg(tmp_path)).mail_update_draft(
+                draft_id="d", body="a\nb", body_type="text", keep_quoted=True
+            )
+        )
+    sent = _sent_message(service, "update")
+    plain = _content(sent, "plain").replace("\r\n", "\n")
+    assert "a\nb" in plain
+    assert "<blockquote>" not in plain

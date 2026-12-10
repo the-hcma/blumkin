@@ -219,7 +219,9 @@ def _legacy_font_size(value: str, current: str | None) -> str | None:
 
 
 def _family_key(value: str) -> str:
-    return re.sub(r"[\s'\"]+", "", value.split(",")[0]).casefold()
+    """The first family of a list, unquoted, with runs of spaces folded: words stay apart."""
+    first = value.split(",")[0].strip().strip("'\"").strip()
+    return re.sub(r"\s+", " ", first).casefold()
 
 
 _VOID_TAGS = frozenset({"area", "base", "br", "col", "hr", "img", "input", "link", "meta", "wbr"})
@@ -242,7 +244,8 @@ _IMPLIED_END = {
     "th": frozenset({"p", "td", "th"}),
     "tr": frozenset({"p", "td", "th", "tr"}),
 }
-_CSS_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
+# An unclosed comment runs to the end (as in CSS); consuming it at once keeps this linear.
+_CSS_COMMENT = re.compile(r"/\*.*?(?:\*/|\Z)", re.DOTALL)
 _STYLE_FONT_RE = re.compile(r"(?<![\w-])(?:font(?:-family|-size)?|all)\s*:", re.IGNORECASE)
 _CSS_INHERIT = frozenset({"inherit", "unset"})
 _CSS_RESET = frozenset({"initial", "revert"})

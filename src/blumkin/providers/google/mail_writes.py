@@ -64,6 +64,7 @@ from blumkin.skills.mail import (
     render_plain_text_email,
     resolve_mail_body,
     split_quoted_original,
+    wrap_in_effective_font,
 )
 from blumkin.threaded_replies import check_subject_change, guard_new_draft
 
@@ -800,8 +801,9 @@ async def mail_update_draft(
                 # The quoted tail is markup, so the joined body must be html.
                 head = new_content
                 if (new_body_type or "text") != "html":
-                    # The reflowed HTML of the text body is already in the effective font.
-                    head = new_html_alternative or render_plain_text_email(head, cfg)
+                    # Line breaks stay (so the text/plain part keeps them); the lead is built in
+                    # the effective font like every other composed body.
+                    head = wrap_in_effective_font(html_lib.escape(head).replace("\n", "<br>"), cfg)
                     new_body_type = "html"
                     new_html_alternative = None
                 new_content = f"{head}{quoted}"

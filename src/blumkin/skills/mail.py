@@ -2006,6 +2006,11 @@ def resolve_mail_body(
     return content, compose, graph_type
 
 
+def wrap_in_effective_font(html_body: str, config: BlumkinConfig | None) -> str:
+    """``html_body`` wrapped in the effective font (the preference, else the default)."""
+    return _apply_font_preference(html_body, config)
+
+
 def render_markdown_email(markdown: str) -> str:
     """Render an authored Markdown body to the HTML fragment that goes on the wire.
 

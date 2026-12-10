@@ -361,3 +361,26 @@ def test_the_all_shorthand_cannot_reset_the_font(
     content, label, _ = resolve_mail_body(body=body, body_type="html", config=cfg)
     with pytest.raises(ValueError, match="require_configured_mail_font"):
         append_mail_signature(content, body_type=label, config=cfg)
+
+
+def test_a_family_that_differs_only_by_a_space_is_a_different_family(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    body = "<p style=\"font-family:'Cali bri'\">Hello</p>"
+    content, label, _ = resolve_mail_body(body=body, body_type="html", config=cfg)
+    with pytest.raises(ValueError, match="font family Cali bri"):
+        append_mail_signature(content, body_type=label, config=cfg)
+
+
+def test_many_unclosed_css_comments_are_scanned_in_linear_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    cfg = _config(tmp_path, monkeypatch)
+    body = "<style>" + "/*" * 100_000 + "</style><p>Hello</p>"
+    content, label, _ = resolve_mail_body(body=body, body_type="html", config=cfg)
+    started = time.monotonic()
+    append_mail_signature(content, body_type=label, config=cfg)
+    assert time.monotonic() - started < 2.0
