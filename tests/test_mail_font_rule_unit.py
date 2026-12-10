@@ -276,3 +276,30 @@ def test_a_reset_to_the_client_default_is_refused(
     content, label, _ = resolve_mail_body(body=body, body_type="html", config=cfg)
     with pytest.raises(ValueError, match=r"resets the font.*require_configured_mail_font"):
         append_mail_signature(content, body_type=label, config=cfg)
+
+
+@pytest.mark.parametrize(
+    "style",
+    ["font:large Arial", "font:small-caption", "font-family:Arial !important;font-family:Calibri"],
+    ids=["keyword-size", "system-font", "important-wins"],
+)
+def test_a_font_that_renders_differently_than_it_reads_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, style: str
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    content, label, _ = resolve_mail_body(
+        body=f'<p style="{style}">Hi</p>', body_type="html", config=cfg
+    )
+    with pytest.raises(ValueError, match="require_configured_mail_font"):
+        append_mail_signature(content, body_type=label, config=cfg)
+
+
+def test_an_important_effective_font_beats_a_later_other_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    style = "font-family:Calibri !important;font-family:Arial"
+    content, label, _ = resolve_mail_body(
+        body=f'<p style="{style}">Hi</p>', body_type="html", config=cfg
+    )
+    assert "Hi" in append_mail_signature(content, body_type=label, config=cfg)

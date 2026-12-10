@@ -102,6 +102,12 @@ def _require_configured_font(
     prefs = getattr(config, "preferences", None) or PreferencesConfig()
     name, size = prefs.effective_font_name, prefs.effective_font_size
     tail = " (rule require_configured_mail_font); see docs/outbound-message-policy.md"
+    if scan.unreadable_font:
+        raise ValueError(
+            f"{field_name} sets a font with a `font` shorthand that cannot be read (a keyword "
+            f"size such as large, or a system font), but every message is built in {name} at "
+            f"{size}pt: remove it from the body{tail}"
+        )
     if scan.reset_family or scan.reset_size:
         raise ValueError(
             f"{field_name} resets the font to the client default (initial or revert), but every "
@@ -258,6 +264,7 @@ class _HtmlFormatScan(HTMLParser):
         self.consecutive_br = False
         self.reset_family = False  # some text was reset to the client default (initial, revert)
         self.reset_size = False
+        self.unreadable_font = False  # a `font` shorthand this scan cannot read
         self.style_text = ""  # the CSS of any <style> element: it can restyle every text run
         self._after_br = False
         self._in_style = 0
@@ -338,23 +345,32 @@ class _HtmlFormatScan(HTMLParser):
         self.reset_family = self.reset_family or family == ""
         self.reset_size = self.reset_size or size == ""
 
-    @staticmethod
     def _read_style(
-        style: str, family: str | None, size: str | None
+        self, style: str, family: str | None, size: str | None
     ) -> tuple[str | None, str | None]:
+        """The font after one ``style`` attribute; ``!important`` beats a later plain one."""
         parent_size = size
+        important: set[str] = set()  # "family" / "size" already set with !important here
         for declaration in style.split(";"):
             prop, _, value = declaration.partition(":")
             prop = prop.strip().casefold()
-            value = re.sub(r"\s*!important\s*$", "", value.strip(), flags=re.IGNORECASE)
+            value = value.strip()
+            flagged = re.search(r"\s*!important\s*$", value, flags=re.IGNORECASE) is not None
+            value = re.sub(r"\s*!important\s*$", "", value, flags=re.IGNORECASE)
             keyword = value.casefold()
-            if not value or keyword in _CSS_INHERIT:
+            targets = {"font-family": {"family"}, "font-size": {"size"}, "font": {"family", "size"}}
+            wanted = targets.get(prop, set())
+            if not flagged:
+                wanted = wanted - important
+            if not value or keyword in _CSS_INHERIT or not wanted:
                 continue
+            if flagged:
+                important |= wanted
             if keyword in _CSS_RESET:  # back to the client default, not the parent's font
                 # "" (not None): an explicit reset, which `require_configured_mail_font` refuses.
-                if prop in ("font-family", "font"):
+                if "family" in wanted:
                     family = ""
-                if prop in ("font-size", "font"):
+                if "size" in wanted:
                     size = ""
                 continue
             if prop == "font-family":
@@ -364,8 +380,12 @@ class _HtmlFormatScan(HTMLParser):
             elif prop == "font":
                 match = _FONT_SHORTHAND_RE.search(value)
                 if match is not None:
-                    size = _resolve_font_size(match.group(1), parent_size)
-                    family = match.group("family")
+                    if "size" in wanted:
+                        size = _resolve_font_size(match.group(1), parent_size)
+                    if "family" in wanted:
+                        family = match.group("family")
+                else:
+                    self.unreadable_font = True  # a keyword size or a system font
         return family, size
 
 

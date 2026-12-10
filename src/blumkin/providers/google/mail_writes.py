@@ -800,7 +800,8 @@ async def mail_update_draft(
                 # The quoted tail is markup, so the joined body must be html.
                 head = new_content
                 if (new_body_type or "text") != "html":
-                    head = html_lib.escape(head).replace("\n", "<br>")
+                    # The reflowed HTML of the text body is already in the effective font.
+                    head = new_html_alternative or render_plain_text_email(head, cfg)
                     new_body_type = "html"
                     new_html_alternative = None
                 new_content = f"{head}{quoted}"

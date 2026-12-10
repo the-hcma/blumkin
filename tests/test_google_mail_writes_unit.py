@@ -323,7 +323,7 @@ def test_mail_update_draft_keep_quoted_forces_html_and_drops_text_alternative_ta
     sent = _sent_message(service, "update")
     html_part = sent.get_body(preferencelist=("html",))
     assert html_part is not None
-    assert "fresh text" in html_part.get_content()
+    assert _W + "<p>fresh text</p></div>" in html_part.get_content()  # the effective font
     assert "quoted original" in html_part.get_content()
     assert html_part.get("X-Blumkin-Text-Alternative") is None
 
