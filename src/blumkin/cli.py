@@ -5625,6 +5625,8 @@ def browser_grid(
                 for f in cell["fields"]
             )
             lines.append(f"    {sanitize_terminal(str(cell['column']))}: {'; '.join(parts)}")
+    if payload.get("empty_rows"):
+        lines.append(f"  ({payload['empty_rows']} empty row(s) not listed)")
     if payload["truncated"]:
         lines.append("  (more rows follow: raise --max-rows)")
     emit_lines(lines)

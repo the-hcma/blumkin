@@ -1811,7 +1811,12 @@ and, in each cell, its text and fields. A grid reads as one blob in `browser rea
 `--exact`: the number counts that exact role and name), so a cell is reached by the row it is
 on. Field values are never shown, a header row gives the column names and a row header the
 row's label (a date, say). Read-only; names are page text, marked untrusted. `--frame` (with
-`--host`) reads a child frame on an allowed host.
+`--host`) reads a child frame on an allowed host. A page with no grid role to list (an Oracle JET
+data grid, drawn from plain divs) falls back to reading that grid cell by cell, as `browser cell`
+does: its rows list the text of each cell, rows with no text among those read are counted in
+`empty_rows` and left out (a result cut short by `--max-rows` does not count the empty rows after
+the cut), and the grid is named "Oracle JET data grid". The fallback is not used with `--within`
+or `--frame`.
 """
 
 BROWSER_INSPECT_EPILOG = """

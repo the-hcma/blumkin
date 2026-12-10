@@ -1633,9 +1633,29 @@ def grid_task(
         try:
             view = grid_view(snapshot, grid_role, grid_name, max_rows=max_rows)
         except LookupError as exc:
-            raise BrowserActionError(
-                _scope_failure(str(exc), grid_role or "grid", grid_name)
-            ) from exc
+            # An Oracle JET data grid (a time card) is plain divs with no grid role, so the
+            # snapshot has none: read it as `cell` does, when no other grid was asked for.
+            view = (
+                _jet_grid_view(driver, task, hosts, max_rows)
+                if within is None and frame is None
+                else None
+            )
+            if view is None:
+                raise BrowserActionError(
+                    _scope_failure(str(exc), grid_role or "grid", grid_name)
+                ) from exc
+            # The cell texts and labels are not in the snapshot, so they are scanned too.
+            warning = scan_for_injection(
+                "\n".join(
+                    [
+                        snapshot,
+                        *view["columns"],
+                        *(row["label"] for row in view["rows"]),
+                        *(cell["text"] for row in view["rows"] for cell in row["cells"]),
+                    ]
+                ),
+                location="page.grid",
+            ).to_payload()
         return {
             "action": "grid",
             **view,
@@ -3108,3 +3128,68 @@ def _card_hours(text: str) -> float | None:
     if not text:
         return 0.0
     return float(text) if re.fullmatch(r"\d{1,3}(?:\.\d{1,3})?", text) else None
+
+
+def _jet_grid_view(
+    driver: GuardedDriver, task: str, hosts: Sequence[str], max_rows: int
+) -> dict[str, Any] | None:
+    """The first Oracle JET data grid as `grid_view` lists a grid, or None when the page has none.
+
+    Read-only, one `cell` read per cell (nothing clicked or typed); rows with no text in any
+    cell are counted in `empty_rows`, not listed. The cell texts and labels are page text.
+    """
+
+    def read(row: int, column: int) -> Any:
+        # Each read is judged on its own, before its text is used: a page that moved to another
+        # site between two reads must not have the rest of its grid read.
+        cell = driver.edit_cell(str(row), str(column), None, grid=1)
+        _require_allowed_page(driver, task, hosts, "reading the grid")
+        return cell
+
+    try:
+        first = driver.edit_cell("1", "1", None, grid=1)
+    except BrowserActionError as exc:
+        # Only a page with no data grid at all falls back to "no grid": a grid that is there but
+        # cannot be read (a refused cell, no rows drawn yet) keeps its own reason.
+        if "got 0 on the page" in str(exc):
+            return None
+        raise
+    _require_allowed_page(driver, task, hosts, "reading the grid")
+    if first.columns > MAX_ROW_COLUMNS:
+        raise BrowserActionError(
+            f"Expected a data grid of at most {MAX_ROW_COLUMNS} columns, got {first.columns}"
+        )
+    labels = [first.column_label]
+    for number in range(2, first.columns + 1):
+        labels.append(read(1, number).column_label)
+    columns = [_one_line(label) for label in labels]
+    rows: list[dict[str, Any]] = []
+    empty = 0
+    truncated = False
+    for row in range(1, first.rows + 1):
+        cells = [read(row, number) for number in range(1, first.columns + 1)]
+        texts = [_one_line(cell.text) for cell in cells]
+        if not any(texts):
+            empty += 1
+            continue
+        if len(rows) >= max_rows:
+            truncated = True
+            break
+        rows.append(
+            {
+                "row": row,
+                "label": _one_line(cells[0].row_label),
+                "cells": [
+                    {"column": columns[i], "text": text, "fields": []}
+                    for i, text in enumerate(texts)
+                ],
+            }
+        )
+    return {
+        "columns": columns,
+        "empty_rows": empty,
+        "grid": {"name": "Oracle JET data grid", "role": "datagrid"},
+        "matches": 1,
+        "rows": rows,
+        "truncated": truncated,
+    }
