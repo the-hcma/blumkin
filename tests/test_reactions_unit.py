@@ -107,7 +107,18 @@ def _body(call: Any) -> Any:
 
 
 def test_the_reaction_list_is_fixed_and_sorted() -> None:
-    assert REACTION_TYPES == ("angry", "heart", "laugh", "like", "sad", "surprised")
+    assert REACTION_TYPES == (
+        "angry",
+        "done",
+        "eyes",
+        "heart",
+        "laugh",
+        "like",
+        "party",
+        "sad",
+        "surprised",
+        "thanks",
+    )
 
 
 @pytest.mark.parametrize(
@@ -120,13 +131,21 @@ def test_the_reaction_list_is_fixed_and_sorted() -> None:
         ("😆", "laugh"),
         ("😢", "sad"),
         ("🙁", "sad"),
+        ("✅", "done"),
+        ("✔️", "done"),
+        ("☑️", "done"),
+        ("check", "done"),
+        ("🎉", "party"),
+        ("tada", "party"),
+        ("👀", "eyes"),
+        ("🙏", "thanks"),
     ],
 )
 def test_a_reaction_is_a_name_or_its_emoji(given: str, want: str) -> None:
     assert normalize_reaction(given) == want
 
 
-@pytest.mark.parametrize("bad", ["", "  ", "thumbsup", "🚀", "like; drop"])
+@pytest.mark.parametrize("bad", ["", "  ", "thumbsup", "🚀", "like; drop", "✅✅", "✅ done"])
 def test_anything_else_is_refused(bad: str) -> None:
     with pytest.raises(ValueError, match="--reaction must be one of"):
         normalize_reaction(bad)
@@ -409,7 +428,18 @@ def test_a_private_channel_refusal_says_react_to_it(
 def test_the_wire_value_is_the_emoji_for_each_name() -> None:
     from blumkin.reactions import wire_reaction
 
-    assert [wire_reaction(name) for name in REACTION_TYPES] == ["😠", "❤️", "😆", "👍", "😢", "😮"]
+    assert [wire_reaction(name) for name in REACTION_TYPES] == [
+        "😠",
+        "✅",
+        "👀",
+        "❤️",
+        "😆",
+        "👍",
+        "🎉",
+        "😢",
+        "😮",
+        "🙏",
+    ]
 
 
 def test_a_missing_read_scope_on_the_pre_read_names_the_read_scopes(
@@ -462,3 +492,21 @@ def test_expected_text_is_compared_after_trimming_and_empty_matches_no_text(
     client = _channel_client(monkeypatch, _message(text=" ship it "))
     _react(cfg, expected_text="ship it")
     _post(client).set_reaction.post.assert_awaited_once()
+
+
+def test_the_error_says_the_list_is_fixed() -> None:
+    with pytest.raises(ValueError, match="the list is fixed"):
+        normalize_reaction("🚀")
+
+
+def test_an_extra_reaction_sends_its_emoji(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _chat_client(monkeypatch)
+    asyncio.run(
+        chat_react(
+            expected_text="ship it", chat_id="c", message_id="m1", reaction="done", config=cfg
+        )
+    )
+    post = _chat_target(client).set_reaction.post
+    assert _body(post).reaction_type == "✅"

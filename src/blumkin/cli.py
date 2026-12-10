@@ -9170,7 +9170,10 @@ def channel_delete_cmd(
 @click.option(
     "--reaction",
     required=True,
-    help="angry, heart, laugh, like, sad or surprised (or the emoji itself).",
+    help=(
+        "angry, done, eyes, heart, laugh, like, party, sad, surprised or thanks "
+        "(or the emoji itself)."
+    ),
 )
 @click.option(
     "--expected-text",
@@ -9592,7 +9595,10 @@ def chat_delete_cmd(
 @click.option(
     "--reaction",
     required=True,
-    help="angry, heart, laugh, like, sad or surprised (or the emoji itself).",
+    help=(
+        "angry, done, eyes, heart, laugh, like, party, sad, surprised or thanks "
+        "(or the emoji itself)."
+    ),
 )
 @click.option(
     "--expected-text",

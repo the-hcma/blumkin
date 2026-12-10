@@ -1141,7 +1141,10 @@ SKILLS: list[SkillSpec] = [
                 "name": "--reaction",
                 "required": True,
                 "type": "string",
-                "note": "one of angry, heart, laugh, like, sad, surprised (or its emoji)",
+                "note": (
+                    "one of angry, done, eyes, heart, laugh, like, party, sad, surprised, thanks "
+                    "(or its emoji)"
+                ),
             },
             {"name": "--remove", "required": False, "type": "flag"},
             {
@@ -1525,7 +1528,10 @@ SKILLS: list[SkillSpec] = [
                 "name": "--reaction",
                 "required": True,
                 "type": "string",
-                "note": "one of angry, heart, laugh, like, sad, surprised (or its emoji)",
+                "note": (
+                    "one of angry, done, eyes, heart, laugh, like, party, sad, surprised, thanks "
+                    "(or its emoji)"
+                ),
             },
             {"name": "--remove", "required": False, "type": "flag"},
             {"name": "--yes", "required": True, "type": "flag"},

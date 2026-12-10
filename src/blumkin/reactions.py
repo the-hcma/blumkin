@@ -1,10 +1,11 @@
 """The reactions blumkin can set on a Teams message (issue #863).
 
-Callers pick one of six named reactions (or type its emoji); the emoji is what is sent to
-Graph, whose ``setReaction`` / ``unsetReaction`` actions ask for Unicode. They do not say which
-emoji a name stands for: the mapping follows the Teams picker and is not verified against a live
-tenant. Only the fixed list is offered, so an agent cannot send an arbitrary string as a
-reaction.
+Callers pick one of a fixed list of named reactions (or type its emoji): the six of the Teams
+picker, plus ``done``, ``eyes``, ``party`` and ``thanks`` (#918). The emoji is what is sent to
+Graph, whose ``setReaction`` / ``unsetReaction`` actions ask for Unicode (the documented example
+is an emoji outside the six). The six names follow the Teams picker; none of this is verified
+against a live tenant. Only the fixed list is offered, so an agent cannot send an arbitrary
+string as a reaction.
 """
 
 from __future__ import annotations
@@ -13,16 +14,23 @@ from __future__ import annotations
 #: carries (see ``wire_reaction``).
 REACTION_EMOJI: dict[str, str] = {
     "angry": "😠",
+    "done": "✅",
+    "eyes": "👀",
     "heart": "❤️",
     "laugh": "😆",
     "like": "👍",
+    "party": "🎉",
     "sad": "😢",
     "surprised": "😮",
+    "thanks": "🙏",
 }
 
 #: Other emoji people type for a reaction. They are accepted as input only: what is sent is
 #: always the emoji in ``REACTION_EMOJI``.
-_ALIASES: dict[str, str] = {"🙁": "sad"}
+_ALIASES: dict[str, str] = {"☑": "done", "✔": "done", "🙁": "sad"}
+
+#: Other words people type for a reaction, accepted as input only.
+_WORD_ALIASES: dict[str, str] = {"check": "done", "pray": "thanks", "tada": "party"}
 
 REACTION_TYPES: tuple[str, ...] = tuple(sorted(REACTION_EMOJI))
 
@@ -42,11 +50,14 @@ def normalize_reaction(value: str | None) -> str:
     lowered = text.lower()
     if lowered in REACTION_EMOJI:
         return lowered
+    if lowered in _WORD_ALIASES:
+        return _WORD_ALIASES[lowered]
     for name, emoji in REACTION_EMOJI.items():
         if text.replace("️", "") == emoji.replace("️", ""):
             return name
     if text.replace("\ufe0f", "") in _ALIASES:
         return _ALIASES[text.replace("\ufe0f", "")]
     raise ValueError(
-        f"--reaction must be one of {', '.join(REACTION_TYPES)} (or its emoji), got {text!r}"
+        f"--reaction must be one of {', '.join(REACTION_TYPES)} (or its emoji; the list is fixed), "
+        f"got {text!r}"
     )
