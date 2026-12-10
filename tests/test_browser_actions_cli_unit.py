@@ -3688,6 +3688,18 @@ def test_verify_says_match_without_printing_the_value(raw: _Raw) -> None:
     assert "4111" not in result.output
 
 
+def test_verify_matches_the_text_a_select_shows_not_only_its_value_attribute(raw: _Raw) -> None:
+    # An Oracle `<select>` holds a number as the option's value and shows the option's text (#933).
+    raw.reading = FieldReading("read", "14", "Ground Transportation")
+
+    shown = _json(_run("browser", "verify", "expense-report", "Type", "Ground Transportation"))
+    held = _json(_run("browser", "verify", "expense-report", "Type", "14"))
+    other = _json(_run("browser", "verify", "expense-report", "Type", "Lodging"))
+
+    assert (shown["status"], held["status"], other["status"]) == ("match", "match", "mismatch")
+    assert "Ground" not in str(other)
+
+
 @pytest.mark.parametrize("status", ["missing", "ambiguous", "unreadable"])
 def test_verify_reports_a_field_it_cannot_compare(raw: _Raw, status: str) -> None:
     raw.reading = FieldReading(status)

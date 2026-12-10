@@ -931,7 +931,10 @@ Compares the field's value with the expected one (whitespace collapsed, as `fill
 prints only the outcome: `match`, `mismatch`, `missing` (no such field), `ambiguous` (narrow with
 `--exact`, `--role` or `--nth` as for `fill`) or `unreadable` (a password or other secret field).
 The value is never printed, and the exit status is non-zero unless it is a match. With no value
-argument and no `--stdin`, the expected value is asked for at a hidden prompt.
+argument and no `--stdin`, the expected value is asked for at a hidden prompt. For a native
+dropdown the expected value may be the chosen option's text (what the page shows) or its value
+attribute, which on Oracle is a number; `browser read --aria` lists each dropdown with its
+`selected` text.
 """
 
 BROWSER_FRAMES_EPILOG = """

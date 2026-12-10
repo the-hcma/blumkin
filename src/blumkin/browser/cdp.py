@@ -307,6 +307,10 @@ class FieldReading:
 
     status: str
     value: str | None = None
+    #: For a native `<select>`, always the text of the chosen option (what the page shows; empty
+    #: when no option is chosen), whether or not it equals the option's value attribute, which
+    #: `value` holds; None for any other field.
+    shown: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1577,15 +1581,15 @@ class PlaywrightDriver:
             except MissingFieldError:
                 return FieldReading("missing")
             self._still_allowed(scope, target)
-            value = self._read_value(locator)
+            found = self._read_value(locator)
             self._still_allowed(scope, target)  # the frame must still be allowed after the read
         except _playwright_error() as exc:
             if _is_timeout(exc):
                 return FieldReading("missing")
             raise self._action_error(f"read the field labelled {label!r}", exc) from exc
-        if value is None or len(value) >= _MAX_READ_BACK:  # a clipped value is not the value
-            return FieldReading("unreadable")
-        return FieldReading("read", value)
+        if found is None or any(len(t or "") >= _MAX_READ_BACK for t in found):
+            return FieldReading("unreadable")  # a clipped value is not the value
+        return FieldReading("read", found[0], found[1])
 
     def read_frame_text(
         self,
@@ -3324,17 +3328,23 @@ class PlaywrightDriver:
         except _playwright_error():
             return None
 
-    def _read_value(self, locator: Any) -> str | None:
-        """A field's value, with the secret check and the read made on the same element at once.
+    def _read_value(self, locator: Any) -> tuple[str, str | None] | None:
+        """A field's `(value, shown)`, with the secret check and the read made on one element.
 
         None for a password or a field marked as a one-time or password code, and for anything
-        that cannot be read: a failure closes the read instead of opening it.
+        that cannot be read: a failure closes the read instead of opening it. `shown` is a native
+        select's chosen option text, None for any other field.
         """
         try:
-            value = locator.evaluate(_SAFE_VALUE_JS, sorted(_SECRET_AUTOCOMPLETE))
+            found = locator.evaluate(_SAFE_VALUE_JS, sorted(_SECRET_AUTOCOMPLETE))
         except _playwright_error():
             return None
-        return None if value is None else str(value)[:_MAX_READ_BACK]
+        if found is None:
+            return None
+        shown = found.get("shown")
+        return str(found["value"])[:_MAX_READ_BACK], (
+            None if shown is None else str(shown)[:_MAX_READ_BACK]
+        )
 
     def _scope(self, target: FieldTarget, *, wait_s: float = FRAME_ATTACH_WAIT_S) -> Any:
         """The page, or the child frame `target` names (refused unless its host is allowed).
@@ -4158,16 +4168,21 @@ _REQUESTS_JS = (
 )
 
 
-#: A field's value, or null when it is a password or a secret code field (checked on the same
-#: element, in the same turn, so a re-render cannot swap one in between the check and the read).
+#: A field's `{value, shown}`, or null when it is a password or a secret code field (checked on
+#: the same element, in the same turn, so a re-render cannot swap one in between the check and the
+#: read). `shown` is the chosen option's text for a native `<select>`, whose `value` is the
+#: option's value attribute (Oracle uses a number), and null for any other field.
 _SAFE_VALUE_JS = (
     "(e, secrets) => { "
     "if (String(e.type || '').toLowerCase() === 'password') return null; "
     "const tokens = String(e.getAttribute('autocomplete') || '').toLowerCase().split(/\\s+/); "
     "if (tokens.some((t) => secrets.includes(t))) return null; "
-    "if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.tagName)) return String(e.value); "
-    "return (e.value !== undefined && e.value !== '') ? String(e.value) : "
-    "String(e.getAttribute('aria-valuetext') || e.innerText || e.textContent || ''); }"
+    "if (e.tagName === 'SELECT') { const o = e.selectedOptions && e.selectedOptions[0]; "
+    "return {value: String(e.value), shown: o ? String(o.label) : ''}; } "
+    "if (['INPUT', 'TEXTAREA'].includes(e.tagName)) return {value: String(e.value), shown: null}; "
+    "return {value: (e.value !== undefined && e.value !== '') ? String(e.value) : "
+    "String(e.getAttribute('aria-valuetext') || e.innerText || e.textContent || ''), "
+    "shown: null}; }"
 )
 
 _DROPDOWN_INFO_JS = (
