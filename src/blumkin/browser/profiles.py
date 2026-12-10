@@ -511,8 +511,9 @@ def _has_marker(path: Path) -> bool:
 
 
 def _inside_git_repository(path: Path) -> bool:
-    """Whether `path` is in a git working tree (a `.git` entry in it or a parent directory)."""
-    return any((parent / ".git").exists() for parent in (path, *path.parents))
+    """Whether `path`, resolved through any symlink, is in a git working tree."""
+    real = path.resolve()
+    return any((parent / ".git").exists() for parent in (real, *real.parents))
 
 
 def _pid_alive(pid: int) -> bool:

@@ -253,7 +253,9 @@ def _refuse_declared(doc: tomlkit.TOMLDocument, plan: SharePlan) -> None:
 
 
 def _inside_git(path: Path) -> bool:
-    return any((parent / ".git").exists() for parent in (path, *path.parents))
+    """Whether `path`, resolved through any symlink, is in a git working tree."""
+    real = path.resolve()
+    return any((parent / ".git").exists() for parent in (real, *real.parents))
 
 
 def _mark_shared(path: Path, name: str) -> None:

@@ -3905,11 +3905,17 @@ def attach(
     fetch_version: Callable[[str, float], dict[str, Any]] | None = None,
     open_page: bool = True,
     pid_alive: Callable[[int], bool] | None = None,
+    register: bool = True,
     sleep: Callable[[float], None] = time.sleep,
     strict: bool = False,
     timeout_s: float = DEFAULT_ACTION_TIMEOUT_S,
 ) -> PlaywrightDriver:
     """Attach to the browser launched for `profile`, refusing profiles blumkin did not make.
+
+    On a shared profile the task is recorded as attached (`register`), so another task's `close`
+    leaves the browser open. A diagnostic that only looks (`browser status --verbose`, a request
+    watch) passes `register=False`; that is separate from `open_page`, which only says whether
+    an empty browser gets a blank page.
 
     With `strict` a recorded process that cannot be confirmed as the browser (no working `ps`)
     does not count as running: for a command that deletes something.
@@ -3924,7 +3930,7 @@ def attach(
             f"Expected a running browser for task {profile.task!r}, got none; "
             f"run `blumkin browser launch {profile.task}` and sign in first"
         )
-    if profile.shared is not None and open_page:
+    if profile.shared is not None and register:
         _attach_to_shared(profile, session)
     return open_driver(
         session.endpoint,
@@ -5028,7 +5034,7 @@ def _attach_to_shared(profile: BrowserProfile, session: BrowserSession) -> None:
     """Record that this task uses the shared browser, so another task's `close` leaves it open.
 
     Every task command connects through `attach`, so a task that only runs `goto` or `fill` on a
-    browser another task launched is attached as well. A diagnostic (`open_page=False`) is not.
+    browser another task launched is attached as well. A diagnostic (`register=False`) is not.
     """
     with attach_lock(profile.path):
         record_attached(profile.path, session, profile.task)

@@ -832,7 +832,7 @@ def test_any_task_command_attaches_the_task_so_close_keeps_the_browser_open(
     assert closed == []
 
 
-def test_a_diagnostic_attach_does_not_register_the_task(
+def test_recording_and_capture_attaches_register_the_task_but_a_diagnostic_does_not(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from blumkin.browser import cdp
@@ -842,6 +842,25 @@ def test_a_diagnostic_attach_does_not_register_the_task(
     write_session(profile.path, _SESSION)
     monkeypatch.setattr(cdp, "open_driver", lambda *a, **k: object())
 
-    cdp.attach(profile, open_page=False)
+    cdp.attach(profile, open_page=False)  # a recording or a capture: a real use of the browser
+    assert attached_tasks(profile.path, _SESSION) == ["time-sheet"]
 
+    detach_task(profile.path, _SESSION, "time-sheet")
+    cdp.attach(profile, open_page=False, register=False)  # `status --verbose`, a request watch
     assert attached_tasks(profile.path, _SESSION) == []
+
+
+def test_a_config_dir_symlinked_into_a_git_checkout_is_refused(tmp_path: Path) -> None:
+    checkout = tmp_path / "checkout"
+    (checkout / ".git").mkdir(parents=True)
+    real = checkout / "cfg"
+    real.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(real)
+    _config(alias, _SHARED)
+
+    with pytest.raises(BrowserProfileError, match="git working tree"):
+        create_profile(alias, "time-sheet")
+
+    with pytest.raises(ShareProfileError, match="git working tree"):
+        share_profiles(alias, ["a-task", "b-task"], "w", account="me@example.com")

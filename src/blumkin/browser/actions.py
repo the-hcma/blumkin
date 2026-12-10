@@ -1922,7 +1922,7 @@ def where_task(config: BrowserSetup, task: str) -> dict[str, Any]:
     profile = load_profile(config.config_dir, task)
     if profile is None:
         raise TaskNotFoundError(f"Expected an existing browser profile for task {task!r}, got none")
-    page = attach(profile, open_page=False, timeout_s=DEFAULT_ACTION_TIMEOUT_S)
+    page = attach(profile, open_page=False, register=False, timeout_s=DEFAULT_ACTION_TIMEOUT_S)
     try:
         url = page.url
         title = page.title()
@@ -2908,7 +2908,7 @@ def _watched_requests(config: BrowserSetup, task: str, seconds: float) -> dict[s
     profile = load_profile(config.config_dir, task)
     if profile is None:
         raise TaskNotFoundError(f"Expected an existing browser profile for task {task!r}, got none")
-    page = attach(profile, open_page=False, timeout_s=DEFAULT_ACTION_TIMEOUT_S)
+    page = attach(profile, open_page=False, register=False, timeout_s=DEFAULT_ACTION_TIMEOUT_S)
     try:
         _require_allowed_url(page.url, task, hosts, "acting")
         entries = page.watch_requests(seconds)
