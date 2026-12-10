@@ -1635,26 +1635,20 @@ def grid_task(
         except LookupError as exc:
             # An Oracle JET data grid (a time card) is plain divs with no grid role, so the
             # snapshot has none: read it as `cell` does, when no other grid was asked for.
-            view = (
+            found = (
                 _jet_grid_view(driver, task, hosts, max_rows)
                 if within is None and frame is None
                 else None
             )
-            if view is None:
+            if found is None:
                 raise BrowserActionError(
                     _scope_failure(str(exc), grid_role or "grid", grid_name)
                 ) from exc
-            # The cell texts and labels are not in the snapshot, so they are scanned too.
+            view, raw_text = found
+            # The cell texts and labels are not in the snapshot, so they are scanned too, as the
+            # page gave them: a zero-width character `_one_line` drops is itself a warning sign.
             warning = scan_for_injection(
-                "\n".join(
-                    [
-                        snapshot,
-                        *view["columns"],
-                        *(row["label"] for row in view["rows"]),
-                        *(cell["text"] for row in view["rows"] for cell in row["cells"]),
-                    ]
-                ),
-                location="page.grid",
+                "\n".join([snapshot, *raw_text]), location="page.grid"
             ).to_payload()
         return {
             "action": "grid",
@@ -3113,30 +3107,15 @@ def _with_driver(
         driver.close()
 
 
-def _write_private(path: Path, text: str) -> None:
-    """Create `path` exclusively with mode 0600 and write `text` to it."""
-    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(text)
-
-
-_CARD_DAY = re.compile(r"[A-Z][a-z]{2},[A-Z][a-z]{2} \d{1,2}")
-
-
-def _card_hours(text: str) -> float | None:
-    """The hours a card cell shows (`8.000`), 0.0 for an empty cell, None for anything else."""
-    if not text:
-        return 0.0
-    return float(text) if re.fullmatch(r"\d{1,3}(?:\.\d{1,3})?", text) else None
-
-
 def _jet_grid_view(
     driver: GuardedDriver, task: str, hosts: Sequence[str], max_rows: int
-) -> dict[str, Any] | None:
-    """The first Oracle JET data grid as `grid_view` lists a grid, or None when the page has none.
+) -> tuple[dict[str, Any], list[str]] | None:
+    """The first Oracle JET data grid as `grid_view` lists a grid, and the raw text it read.
 
-    Read-only, one `cell` read per cell (nothing clicked or typed); rows with no text in any
-    cell are counted in `empty_rows`, not listed. The cell texts and labels are page text.
+    None when the page has no data grid. Read-only, one `cell` read per cell (nothing clicked or
+    typed); rows with no text in any cell are counted in `empty_rows`, not listed. The cell texts
+    and labels are page text; the second item is every label and text exactly as the page gave
+    it (before `_one_line` shortens it), for the injection scan.
     """
 
     def read(row: int, column: int) -> Any:
@@ -3163,11 +3142,13 @@ def _jet_grid_view(
     for number in range(2, first.columns + 1):
         labels.append(read(1, number).column_label)
     columns = [_one_line(label) for label in labels]
+    raw = list(labels)
     rows: list[dict[str, Any]] = []
     empty = 0
     truncated = False
     for row in range(1, first.rows + 1):
         cells = [read(row, number) for number in range(1, first.columns + 1)]
+        raw.extend([cells[0].row_label, *(cell.text for cell in cells)])
         texts = [_one_line(cell.text) for cell in cells]
         if not any(texts):
             empty += 1
@@ -3185,7 +3166,7 @@ def _jet_grid_view(
                 ],
             }
         )
-    return {
+    view = {
         "columns": columns,
         "empty_rows": empty,
         "grid": {"name": "Oracle JET data grid", "role": "datagrid"},
@@ -3193,3 +3174,21 @@ def _jet_grid_view(
         "rows": rows,
         "truncated": truncated,
     }
+    return view, raw
+
+
+def _write_private(path: Path, text: str) -> None:
+    """Create `path` exclusively with mode 0600 and write `text` to it."""
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(text)
+
+
+_CARD_DAY = re.compile(r"[A-Z][a-z]{2},[A-Z][a-z]{2} \d{1,2}")
+
+
+def _card_hours(text: str) -> float | None:
+    """The hours a card cell shows (`8.000`), 0.0 for an empty cell, None for anything else."""
+    if not text:
+        return 0.0
+    return float(text) if re.fullmatch(r"\d{1,3}(?:\.\d{1,3})?", text) else None

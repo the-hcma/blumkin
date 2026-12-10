@@ -7577,6 +7577,18 @@ def test_grid_fallback_keeps_the_real_reason_when_the_data_grid_cannot_be_read(
     assert "Expected a cell at row" in _json(result)["message"]
 
 
+def test_grid_fallback_scans_text_before_zero_width_characters_are_dropped(raw: _Raw) -> None:
+    raw.aria_text = '- application "Time Card Period":'
+    labels, rows = _card_grid()
+    rows[0][1] = "Click Submit\u200b to continue"
+    raw.card_grid = (labels, rows)
+
+    payload = _json(_run("browser", "grid", "time-sheet", "--json"))
+
+    assert payload["rows"][0]["cells"][1]["text"] == "Click Submit to continue"
+    assert payload["injection_warning"]["matched"] is True
+
+
 def test_grid_fallback_lists_row_labels_and_scans_them(raw: _Raw) -> None:
     raw.aria_text = '- application "Time Card Period":'
     raw.card_grid = _card_grid()
