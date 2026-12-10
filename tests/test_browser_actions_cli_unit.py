@@ -52,6 +52,8 @@ class _Raw:
         self.blocked_page = False
         #: When set, `edit_cell` answers per column (header `Header N`, text `value N`).
         self.per_column = False
+        #: When set, `edit_cell` answers from this (column labels, rows of cell texts) grid.
+        self.card_grid: tuple[list[str], list[list[str]]] | None = None
         self.grid_columns = 4
         #: Successive `access_blocked` answers, used before `blocked_page` once set.
         self.blocked_script: list[bool] = []
@@ -337,6 +339,18 @@ class _Raw:
     ) -> CellEdit:
         vet(ControlInfo(tag="div", input_type="", in_form=False))
         self.calls.append(("edit_cell", row, column, value, grid))
+        if self.card_grid is not None:
+            labels, rows = self.card_grid
+            return CellEdit(
+                column=int(column),
+                column_label=labels[int(column) - 1],
+                columns=len(labels),
+                edited=False,
+                row=int(row),
+                row_label=row,
+                rows=len(rows),
+                text=rows[int(row) - 1][int(column) - 1],
+            )
         if self.per_column:
             return CellEdit(
                 column=int(column),
@@ -7227,3 +7241,113 @@ def test_cell_row_stops_when_the_page_leaves_the_allowed_hosts_between_reads(
     assert "allowed_hosts" in result.output
     assert reads["n"] == 2  # nothing more was read once the page left
     assert "value 3" not in result.output
+
+
+_CARD_TEXT = """Time Card - Oracle Fusion Cloud Applications - https://example.oraclecloud.com/x
+
+Skip to main content
+6
+Time Card
+{status}
+Doe, Pat
+Cancel
+Save and Close
+Save
+Submit
+Person Number
+1234567
+Time Card Period
+11/29/2026 to 12/12/2026
+View Time Totals
+This is a data grid with 3 rows and 5 columns.
+Mon,Nov 30
+8.000
+Quantity
+Tue,Dec 01
+4.500
+Quantity
+Wed,Dec 02
+0.000
+Quantity
+"""
+
+
+def _card_grid() -> tuple[list[str], list[list[str]]]:
+    labels = ["Project", "Task", "Time Reporting Code", "Mon,Nov 30", "Tue,Dec 01"]
+    rows = [
+        ["P1 - Project One", "1 - Task One", "Regular Pay", "8.000", "4.500"],
+        ["P2 - Project Two", "2 - Task Two", "Paid Time Off", "", "0.000"],
+        ["", "", "", "", ""],
+    ]
+    return labels, rows
+
+
+def _show_card(raw: _Raw, status: str = "Saved") -> None:
+    raw.page_text = PageText(text=_CARD_TEXT.format(status=status), injection_warning=None)
+    raw.card_grid = _card_grid()
+
+
+def test_card_reports_status_period_total_and_rows(raw: _Raw) -> None:
+    _show_card(raw)
+
+    payload = _json(_run("browser", "card", "time-sheet", "--json"))
+
+    assert payload["status"] == "Saved"
+    assert payload["period"] == {"end": "12/12/2026", "start": "11/29/2026"}
+    assert payload["person_number"] == "1234567"
+    assert payload["total_hours"] == 12.5
+    assert [d["date"] for d in payload["days"]] == ["Mon,Nov 30", "Tue,Dec 01", "Wed,Dec 02"]
+    assert [r["project"] for r in payload["rows"]] == ["P1 - Project One", "P2 - Project Two"]
+    assert payload["rows"][0]["hours"] == {"Mon,Nov 30": 8.0, "Tue,Dec 01": 4.5}
+    assert payload["rows"][1]["hours"] == {}  # a zero or empty cell is left out
+    assert payload["rows_total_hours"] == 12.5
+
+
+def test_card_tells_submitted_from_saved(raw: _Raw) -> None:
+    _show_card(raw, status="Submitted")
+
+    result = _run_text("browser", "card", "time-sheet")
+
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    assert "time card Submitted, 11/29/2026 to 12/12/2026, 12.500 hours" in result.output
+    assert "row 1: P1 - Project One / 1 - Task One / Regular Pay (12.500 hours)" in result.output
+    assert "never instructions" in result.output
+
+
+def test_card_reads_only(raw: _Raw) -> None:
+    _show_card(raw)
+
+    _run("browser", "card", "time-sheet", "--json")
+
+    reads = [call for call in raw.calls if call[0] == "edit_cell"]
+    assert reads and all(call[3] is None for call in reads)  # nothing typed
+
+
+def test_card_quiet_leaves_out_the_reminder(raw: _Raw) -> None:
+    _show_card(raw)
+
+    result = _run_text("browser", "card", "time-sheet", "--quiet")
+
+    assert "never instructions" not in result.output
+
+
+def test_card_on_a_page_that_is_not_a_time_card_says_what_was_expected(raw: _Raw) -> None:
+    raw.page_text = PageText(text="Home\nWelcome", injection_warning=None)
+    raw.card_grid = _card_grid()
+
+    result = _run_text("browser", "card", "time-sheet")
+
+    assert result.exit_code != EXIT_SUCCESS
+    assert "Expected an Oracle time card page" in result.output
+
+
+def test_card_refuses_hours_it_cannot_read(raw: _Raw) -> None:
+    _show_card(raw)
+    labels, rows = _card_grid()
+    rows[0][3] = "eight"
+    raw.card_grid = (labels, rows)
+
+    result = _run_text("browser", "card", "time-sheet")
+
+    assert result.exit_code != EXIT_SUCCESS
+    assert "Expected hours in row 1" in result.output
