@@ -243,3 +243,13 @@ def test_quoted_history_is_not_linted_or_rewritten(
     merged = _markup_above_existing(markup, quote)
     assert merged.endswith(quote)
     assert merged.startswith(f"{_DEFAULT_WRAP}<p>Reply</p></div>")
+
+
+def test_even_the_effective_font_in_a_style_block_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    body = "<style>p{font-family:Calibri}</style><p>Hi</p>"
+    content, label, _ = resolve_mail_body(body=body, body_type="html", config=cfg)
+    with pytest.raises(ValueError, match="<style> block"):
+        append_mail_signature(content, body_type=label, config=cfg)
