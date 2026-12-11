@@ -1136,6 +1136,8 @@ def _members_loader(
             )
         except ODataError as err:
             status = getattr(err, "response_status_code", None)
+            if status == 401:
+                raise  # a sign-in problem, not a refusal: let the usual auth recovery see it
             raise MembersUnavailable(
                 f"the members of {what} could not be read (HTTP {status}); the sign-in may "
                 f"lack {scope}, or you may not be a member"

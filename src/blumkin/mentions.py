@@ -29,6 +29,13 @@ from msgraph.generated.models.teamwork_conversation_identity_type import (
 from blumkin.config import BlumkinConfig
 from blumkin.skills.people import people_resolve
 
+MASS_NAMES = ("channel", "team")
+# "@[" right after a word character or a dot is code or text such as `items@[0]`, not a mention.
+MENTION_RE = re.compile(r"(?<![\w.])@\[([^\[\]\r\n]{1,100})\]")
+#: Reads the people a message is posted to, as `{"id", "display_name", "email"}` dicts, or
+#: raises `MembersUnavailable`.
+MembersLoader = Callable[[], Awaitable[list[dict[str, Any]]]]
+
 
 class MembersUnavailable(Exception):
     """The people a message is posted to cannot be read (a flag is off, or Graph refused).
@@ -43,13 +50,6 @@ class MembersUnavailable(Exception):
         self.reason = reason
 
 
-#: Reads the people a message is posted to, as `{"id", "display_name", "email"}` dicts, or
-#: raises `MembersUnavailable`.
-MembersLoader = Callable[[], Awaitable[list[dict[str, Any]]]]
-
-MASS_NAMES = ("channel", "team")
-# "@[" right after a word character or a dot is code or text such as `items@[0]`, not a mention.
-MENTION_RE = re.compile(r"(?<![\w.])@\[([^\[\]\r\n]{1,100})\]")
 # Fenced blocks and inline code spans show text literally, so a mention there is an example.
 _CODE_RE = re.compile(
     # fenced block: opens at the start of a line, runs to a closing fence or the end of the text
@@ -197,6 +197,7 @@ async def _user_mention(
                 f"@[{name}] is not a directory account ({person.get('display_name') or name}), "
                 "and Teams can only mention people in the directory"
             ),
+            contact=person,
         )
     return {
         "display_name": str(person.get("display_name") or name),
@@ -207,14 +208,19 @@ async def _user_mention(
 
 
 async def _from_members(
-    name: str, members: MembersLoader | None, refusal: Exception
+    name: str,
+    members: MembersLoader | None,
+    refusal: Exception,
+    contact: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The one member ``name`` points at, or ``refusal`` when there is none to use.
 
     The directory could not give a usable answer (nobody, or a contact that is not a
     directory account): a guest on the team may still be that person. ``refusal`` is raised when
     the members cannot be read (with the reason added, so a typo is not reported as a scope
-    problem) or hold no exact match.
+    problem) or hold no exact match. When the directory found an outside ``contact``, the member
+    is that person only if its email is one of the contact's: a guest who merely shares the
+    name is a different identity, so the mention is refused and the exact email asked for.
     """
     if members is None:
         raise refusal
@@ -224,13 +230,30 @@ async def _from_members(
         raise type(refusal)(f"{refusal} ({unavailable.reason})") from refusal
     if member is None:
         raise refusal
+    if contact is not None:
+        known = {
+            str(address).casefold()
+            for address in (contact.get("email"), contact.get("user_principal_name"))
+            if address
+        }
+        if str(member.get("email") or "").casefold() not in known:
+            raise refusal
     return member
+
+
+def _guest_mail(name: str) -> list[str]:
+    """The address a guest's sign-in name stands for (``a_b.com#EXT#@t.onmicrosoft.com``)."""
+    local, marker, _ = name.casefold().partition("#ext#")
+    if not marker or "_" not in local:
+        return []
+    user, _, domain = local.rpartition("_")
+    return [f"{user}@{domain}"] if user and domain else []
 
 
 def _member_mention(name: str, members: list[dict[str, Any]]) -> dict[str, Any] | None:
     """The one member a name, an email or a guest's sign-in name points at, else None.
 
-    Exact matches only (case ignored), so a mention never lands on a near miss; two members
+    Exact matches only (case ignored), so a mention never lands on a near miss; two accounts
     that match fail closed with their addresses listed. A member with no account id is skipped.
     """
     wanted = {name.casefold(), *_guest_mail(name)}
@@ -245,6 +268,8 @@ def _member_mention(name: str, members: list[dict[str, Any]]) -> dict[str, Any] 
     ]
     if not matches:
         return None
+    # A shared channel lists one row per membership path, so one account can appear twice.
+    matches = list({str(member["id"]): member for member in matches}.values())
     if len(matches) > 1:
         listed = ", ".join(f"{m.get('display_name')} <{m.get('email')}>" for m in matches)
         raise ValueError(
@@ -258,15 +283,6 @@ def _member_mention(name: str, members: list[dict[str, Any]]) -> dict[str, Any] 
         "kind": "user",
         "user_id": str(member["id"]),
     }
-
-
-def _guest_mail(name: str) -> list[str]:
-    """The address a guest's sign-in name stands for (``a_b.com#EXT#@t.onmicrosoft.com``)."""
-    local, marker, _ = name.casefold().partition("#ext#")
-    if not marker or "_" not in local:
-        return []
-    user, _, domain = local.rpartition("_")
-    return [f"{user}@{domain}"] if user and domain else []
 
 
 def tokenize(text: str, markdown: bool = False) -> tuple[str, str]:

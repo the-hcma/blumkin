@@ -294,6 +294,65 @@ def test_a_guest_the_directory_returns_as_a_non_directory_contact_is_found_in_th
     ]
 
 
+def test_an_outside_contact_is_not_replaced_by_a_guest_with_the_same_name_and_another_email(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _channel_client(monkeypatch)
+    _people(
+        monkeypatch,
+        {
+            "ambiguous": False,
+            "matches": [],
+            "person": {"display_name": "Pinheiro, Rodrigo", "email": "rodrigo@other.test"},
+        },
+    )
+    _members(client, _guest())  # a guest of the same name, at pccairframe.com
+
+    with pytest.raises(ValueError, match="is not a directory account"):
+        _draft(cfg, "hi @[Pinheiro, Rodrigo]")
+
+
+def test_one_account_listed_twice_in_a_shared_channel_is_one_member(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _channel_client(monkeypatch)
+    _people(monkeypatch, LookupError("no people match for 'Pinheiro, Rodrigo'"))
+    _members(client, _guest(), _guest(id="another-membership-path"))
+
+    payload = _draft(cfg, "hi @[Pinheiro, Rodrigo]")
+
+    assert [p["email"] for p in payload["notifies"]["people"]] == [
+        "Rodrigo.Pinheiro@pccairframe.com"
+    ]
+
+
+def test_two_different_accounts_with_one_name_still_fail_closed(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _channel_client(monkeypatch)
+    _people(monkeypatch, LookupError("no people match for 'Pinheiro, Rodrigo'"))
+    _members(client, _guest(), _guest(user_id="uid-other", email="rp@elsewhere.test"))
+
+    with pytest.raises(ValueError, match="matches 2 members"):
+        _draft(cfg, "hi @[Pinheiro, Rodrigo]")
+
+
+def test_an_expired_sign_in_during_the_member_read_is_not_reported_as_not_found(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from msgraph.generated.models.o_data_errors.main_error import MainError
+    from msgraph.generated.models.o_data_errors.o_data_error import ODataError
+
+    client = _channel_client(monkeypatch)
+    _people(monkeypatch, LookupError("no people match for 'Zed'"))
+    client.teams.by_team_id.return_value.members.get = AsyncMock(
+        side_effect=ODataError(response_status_code=401, error=MainError(message="expired"))
+    )
+
+    with pytest.raises(ODataError):
+        _draft(cfg, "hi @[Zed]")
+
+
 def test_a_non_directory_contact_who_is_not_on_the_team_is_still_refused(
     cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
