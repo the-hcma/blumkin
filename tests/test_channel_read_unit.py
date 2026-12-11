@@ -983,6 +983,56 @@ def test_the_report_names_the_edit_toggle_and_its_admin_consent(
     assert "channel_edit_scopes = true" in off["next_step"]
 
 
+def test_the_member_toggle_requests_the_member_scopes_and_implies_the_read_scopes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.auth import CHANNEL_MEMBER_SCOPES
+
+    off = _profile(tmp_path, monkeypatch, "")
+    assert off.channel_member_scopes is False
+    assert not set(CHANNEL_MEMBER_SCOPES) & set(effective_scopes(off))
+    cfg = _profile(tmp_path, monkeypatch, "channel_member_scopes = true")
+    assert cfg.channel_member_scopes is True and cfg.channel_scopes is True
+    assert set(CHANNEL_MEMBER_SCOPES) <= set(effective_scopes(cfg))
+    assert set(CHANNEL_MEMBER_SCOPES) == {"ChannelMember.Read.All", "TeamMember.Read.All"}
+    # It is not implied by the other channel toggles: a tenant may not grant it.
+    posting = _profile(tmp_path, monkeypatch, "channel_write_scopes = true")
+    assert posting.channel_member_scopes is False
+    assert not set(CHANNEL_MEMBER_SCOPES) & set(effective_scopes(posting))
+
+
+def test_an_invalid_member_toggle_is_a_config_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.providers.kind import ProviderConfigError
+
+    with pytest.raises(ProviderConfigError, match="channel_member_scopes"):
+        _profile(tmp_path, monkeypatch, 'channel_member_scopes = "sure"')
+
+
+def test_a_personal_account_never_requests_the_member_scopes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.auth import CHANNEL_MEMBER_SCOPES
+
+    cfg = _profile(tmp_path, monkeypatch, 'account_type = "personal"\nchannel_member_scopes = true')
+    assert not set(CHANNEL_MEMBER_SCOPES) & set(effective_scopes(cfg))
+
+
+def test_the_report_names_the_member_toggle_and_its_admin_consent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.auth import channel_scope_report
+
+    cfg = _profile(tmp_path, monkeypatch, "channel_member_scopes = true")
+    report = channel_scope_report(cfg, [])
+    assert report["member_toggle"] is True
+    assert {"TeamMember.Read.All", "ChannelMember.Read.All"} <= set(report["requested"])
+    assert "TeamMember.Read.All" in report["next_step"] and "admin" in report["next_step"]
+    off = channel_scope_report(_profile(tmp_path, monkeypatch, ""), [])
+    assert "channel_member_scopes = true" in off["next_step"]
+
+
 def test_the_directory_toggle_requests_the_user_lookup_scope(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

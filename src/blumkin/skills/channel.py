@@ -34,6 +34,8 @@ from blumkin.graph import create_graph_client, request_config
 from blumkin.graph import failed_before_send as _failed_before_send
 from blumkin.graph import single_attempt as _single_attempt
 from blumkin.mentions import (
+    MembersLoader,
+    MembersUnavailable,
     bare_at_warnings,
     graph_mentions,
     is_markdown,
@@ -448,6 +450,7 @@ async def channel_draft(
             config=cfg,
             mass_targets={"channel": resolved_channel, "team": resolved_team},
             allow_mass=allow_mass_mention,
+            members=_members_loader(client, resolved_team, resolved_channel, cfg),
         )
     root_id = (reply_to or "").strip() or None
     if reply_to is not None and root_id is None:
@@ -1076,6 +1079,84 @@ def _pick(rows: list[Any], needle: str, *, kind: str) -> Any:
             f"ambiguous {kind} {needle!r} ({len(matches)} match); pass the id of one of: {listed}"
         )
     return matches[0]
+
+
+def _members_loader(
+    client: Any, team: dict[str, Any], channel: dict[str, Any], config: BlumkinConfig
+) -> MembersLoader:
+    """A reader of the people a post to this channel reaches (#936).
+
+    A private channel has its own members and a shared channel its ``allMembers`` (the direct
+    ones plus those who come through a team); any other channel is read through the team's.
+    Guests (B2B users) are in these lists but not in the directory search. Only a member's
+    account id, display name and email are kept. Reading them needs ``channel_member_scopes``
+    (TeamMember.Read.All and ChannelMember.Read.All, both of which may need tenant admin
+    consent); with it off, a refusal from Graph, or a list too long to read whole, the loader
+    raises ``MembersUnavailable`` so the mention keeps its own error. The outcome, a failure
+    included, is kept, so Graph is asked at most once however many mentions need it.
+    """
+    cache: list[list[dict[str, Any]] | MembersUnavailable] = []
+    kind = channel.get("type")
+    team_api = client.teams.by_team_id(team["id"])
+    if kind in ("private", "shared"):
+        api = team_api.channels.by_channel_id(channel["id"])
+        listing = api.all_members if kind == "shared" else api.members
+        what = f"channel {channel['name']!r}"
+        scope = "ChannelMember.Read.All"
+    else:
+        api = team_api
+        listing = api.members
+        what = f"team {team['name']!r}"
+        scope = "TeamMember.Read.All"
+
+    async def load() -> list[dict[str, Any]]:
+        if not cache:
+            try:
+                cache.append(await read())
+            except MembersUnavailable as err:
+                cache.append(err)
+        outcome = cache[0]
+        if isinstance(outcome, MembersUnavailable):
+            raise outcome
+        return outcome
+
+    async def read() -> list[dict[str, Any]]:
+        if not config.channel_member_scopes:
+            raise MembersUnavailable(
+                "a guest member of the team can be mentioned once channel_member_scopes = true "
+                "is set in config.toml (it requests TeamMember.Read.All and "
+                "ChannelMember.Read.All, which may need tenant admin consent), the token cache "
+                "and auth record are deleted and `blumkin auth login` is run"
+            )
+        try:
+            rows, complete = await _collect(
+                await listing.get(),
+                lambda link: listing.with_url(link).get(),
+                max_pages=_MAX_LIST_PAGES,
+            )
+        except ODataError as err:
+            status = getattr(err, "response_status_code", None)
+            if status == 401:
+                raise  # a sign-in problem, not a refusal: let the usual auth recovery see it
+            raise MembersUnavailable(
+                f"the members of {what} could not be read (HTTP {status}); the sign-in may "
+                f"lack {scope}, or you may not be a member"
+            ) from err
+        if not complete:
+            raise MembersUnavailable(
+                f"{what} has more members than can be searched here, so a name could match "
+                "one that was not read; mention a guest by the exact email in a smaller group"
+            )
+        return [
+            {
+                "display_name": getattr(row, "display_name", None),
+                "email": getattr(row, "email", None),
+                "id": getattr(row, "user_id", None),
+            }
+            for row in rows
+        ]
+
+    return load
 
 
 def _channel_to_dict(channel: Any, *, shared_in: bool = False) -> dict[str, Any]:

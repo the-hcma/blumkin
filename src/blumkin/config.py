@@ -93,6 +93,11 @@ class BlumkinConfig:
     # may need tenant admin consent (depending on tenant policy). It implies the read toggle (the
     # team and channel are resolved through the channel read scopes).
     channel_files_scopes: bool = False
+    # Opt-in Microsoft add-on for mentioning a guest (issue #936): the directory search never
+    # returns guest (B2B) users, so `channel draft` looks a name up among the members of the team
+    # (or private or shared channel) it posts to, which Graph guards with TeamMember.Read.All and
+    # ChannelMember.Read.All (both need tenant admin consent). It implies the read toggle.
+    channel_member_scopes: bool = False
     # Opt-in Microsoft add-on (User.ReadBasic.All, which a user can consent to alone): lets chat
     # drafts look up a guest's directory object id, so blumkin can start chats with guest
     # accounts (issue #862). Members are still bound by UPN.
@@ -567,11 +572,13 @@ def load_config(*, profile: str | None = None) -> BlumkinConfig:
         browser=_browser_config(file_data),
         channel_edit_scopes=_channel_edit_scopes_enabled(table),
         channel_files_scopes=_channel_files_scopes_enabled(table),
+        channel_member_scopes=_channel_member_scopes_enabled(table),
         channel_scopes=(
             _channel_scopes_enabled(table)
             or _channel_write_scopes_enabled(table)
             or _channel_edit_scopes_enabled(table)
             or _channel_files_scopes_enabled(table)
+            or _channel_member_scopes_enabled(table)
         ),
         channel_write_scopes=_channel_write_scopes_enabled(table),
         client_id=client_id,
@@ -1401,6 +1408,10 @@ def _channel_edit_scopes_enabled(file_data: dict[str, Any]) -> bool:
 
 def _channel_files_scopes_enabled(file_data: dict[str, Any]) -> bool:
     return _strict_bool_key(file_data, "channel_files_scopes")
+
+
+def _channel_member_scopes_enabled(file_data: dict[str, Any]) -> bool:
+    return _strict_bool_key(file_data, "channel_member_scopes")
 
 
 def _channel_write_scopes_enabled(file_data: dict[str, Any]) -> bool:

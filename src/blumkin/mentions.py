@@ -4,7 +4,8 @@ Graph notifies someone only when the message body carries ``<at id="N">Name</at>
 message has a matching ``mentions`` entity. Typing ``@Name`` is plain text and notifies nobody.
 Drafts therefore use an explicit syntax, ``@[Display Name]`` (or ``@[user@example.com]``),
 resolved to a directory user at draft time; ``@[channel]`` and ``@[team]`` are mass mentions,
-refused unless allowed.
+refused unless allowed. A guest (B2B) user is not in the directory search, so a channel post also
+looks in the members of the team (or private or shared channel) it goes to (issue #936).
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from __future__ import annotations
 import html
 import re
 import secrets
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from msgraph.generated.models.chat_message_mention import ChatMessageMention
@@ -30,6 +32,24 @@ from blumkin.skills.people import people_resolve
 MASS_NAMES = ("channel", "team")
 # "@[" right after a word character or a dot is code or text such as `items@[0]`, not a mention.
 MENTION_RE = re.compile(r"(?<![\w.])@\[([^\[\]\r\n]{1,100})\]")
+#: Reads the people a message is posted to, as `{"id", "display_name", "email"}` dicts, or
+#: raises `MembersUnavailable`.
+MembersLoader = Callable[[], Awaitable[list[dict[str, Any]]]]
+
+
+class MembersUnavailable(Exception):
+    """The people a message is posted to cannot be read (a flag is off, or Graph refused).
+
+    ``reason`` says why and what to do about it; the mention that needed them is then refused
+    with the directory's own error ("no people match" or "is not a directory
+    account"), with the reason added, never with this one.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 # Fenced blocks and inline code spans show text literally, so a mention there is an example.
 _CODE_RE = re.compile(
     # fenced block: opens at the start of a line, runs to a closing fence or the end of the text
@@ -91,11 +111,16 @@ async def resolve_mentions(
     mass_targets: dict[str, dict[str, Any]] | None,
     allow_mass: bool,
     markdown: bool = False,
+    members: MembersLoader | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Resolve every distinct ``@[name]`` in ``text``; fail closed on anything uncertain.
 
     ``mass_targets`` maps ``channel`` / ``team`` to ``{"id", "name"}`` for a channel post and is
-    ``None`` in a chat, where mass mentions do not exist.
+    ``None`` in a chat, where mass mentions do not exist. ``members`` reads the people the
+    message is posted to (``{"id", "display_name", "email"}`` each), once (a failure
+    too) and only for a name the directory cannot settle (finds nobody, or only an outside
+    contact; several people stay an error, settled by the exact email): guests are in the team
+    but not in the directory search.
     """
     resolved: dict[str, dict[str, Any]] = {}
     for name in mention_names(text, markdown):
@@ -104,7 +129,7 @@ async def resolve_mentions(
         if name.casefold() in MASS_NAMES:
             resolved[name] = _mass_mention(name, mass_targets, allow_mass, config)
         else:
-            resolved[name] = await _user_mention(name, config)
+            resolved[name] = await _user_mention(name, config, members)
     return resolved
 
 
@@ -133,7 +158,9 @@ def _mass_mention(
     }
 
 
-async def _user_mention(name: str, config: BlumkinConfig) -> dict[str, Any]:
+async def _user_mention(
+    name: str, config: BlumkinConfig, members: MembersLoader | None = None
+) -> dict[str, Any]:
     from blumkin.skills.errors import (
         ScopeAddonDisabledError,
     )  # errors imports chat, which imports us
@@ -147,26 +174,119 @@ async def _user_mention(name: str, config: BlumkinConfig) -> dict[str, Any]:
             ),
         )
     is_email = "@" in name
-    found = await people_resolve(
-        name=None if is_email else name, email=name if is_email else None, config=config
-    )
+    try:
+        found = await people_resolve(
+            name=None if is_email else name, email=name if is_email else None, config=config
+        )
+    except LookupError as not_found:
+        return await _from_members(name, members, not_found)
     if found["ambiguous"]:
         listed = ", ".join(f"{p.get('display_name')} <{p.get('email')}>" for p in found["matches"])
+        # Several directory people share the name: a member of the same name is not known to be
+        # any of them, so the exact email stays the only way to settle it.
         raise ValueError(
             f"@[{name}] matches {len(found['matches'])} people; use the exact email, as in "
             f"@[address@example.com], of one of: {listed}"
         )
     person = found["person"]
     if not person.get("user_principal_name") or not person.get("id"):
-        raise ValueError(
-            f"@[{name}] is not a directory account ({person.get('display_name') or name}), and "
-            "Teams can only mention people in the directory"
+        return await _from_members(
+            name,
+            members,
+            ValueError(
+                f"@[{name}] is not a directory account ({person.get('display_name') or name}), "
+                "and Teams can only mention people in the directory"
+            ),
+            contact=person,
         )
     return {
         "display_name": str(person.get("display_name") or name),
         "email": person.get("email"),
         "kind": "user",
         "user_id": str(person["id"]),
+    }
+
+
+async def _from_members(
+    name: str,
+    members: MembersLoader | None,
+    refusal: Exception,
+    contact: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """The one member ``name`` points at, or ``refusal`` when there is none to use.
+
+    The directory could not give a usable answer (nobody, or a contact that is not a
+    directory account): a guest on the team may still be that person. ``refusal`` is raised when
+    the members cannot be read (with the reason added, so a typo is not reported as a scope
+    problem) or hold no exact match. When the directory found an outside ``contact``, the member
+    is that person only if its email is one of the contact's addresses: a guest who merely
+    shares the name is a different identity, so the mention is refused and the exact email asked
+    for.
+    """
+    if members is None:
+        raise refusal
+    try:
+        member = _member_mention(name, await members())
+    except MembersUnavailable as unavailable:
+        raise type(refusal)(f"{refusal} ({unavailable.reason})") from refusal
+    if member is None:
+        raise refusal
+    if contact is not None:
+        known = {
+            str(address).casefold()
+            for address in (
+                contact.get("email"),
+                contact.get("user_principal_name"),
+                *(contact.get("emails") or []),
+            )
+            if address
+        }
+        if str(member.get("email") or "").casefold() not in known:
+            raise refusal
+    return member
+
+
+def _guest_mail(name: str) -> list[str]:
+    """The address a guest's sign-in name stands for (``a_b.com#EXT#@t.onmicrosoft.com``)."""
+    local, marker, _ = name.casefold().partition("#ext#")
+    if not marker or "_" not in local:
+        return []
+    user, _, domain = local.rpartition("_")
+    return [f"{user}@{domain}"] if user and domain else []
+
+
+def _member_mention(name: str, members: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The one member a name, an email or a guest's sign-in name points at, else None.
+
+    Exact matches only (case ignored), so a mention never lands on a near miss; two accounts
+    that match fail closed with their addresses listed. A member with no account id is skipped.
+    """
+    wanted = {name.casefold(), *_guest_mail(name)}
+    matches = [
+        member
+        for member in members
+        if member.get("id")
+        and (
+            str(member.get("display_name") or "").casefold() in wanted
+            or str(member.get("email") or "").casefold() in wanted
+        )
+    ]
+    if not matches:
+        return None
+    # A shared channel lists one row per membership path, so one account can appear twice.
+    matches = list({str(member["id"]): member for member in matches}.values())
+    if len(matches) > 1:
+        listed = ", ".join(f"{m.get('display_name')} <{m.get('email')}>" for m in matches)
+        raise ValueError(
+            f"@[{name}] matches {len(matches)} members; use the exact email, as in "
+            f"@[address@example.com], of one of: {listed}"
+        )
+    member = matches[0]
+    return {
+        "display_name": str(member.get("display_name") or name),
+        "email": member.get("email"),
+        "kind": "user",
+        "user_id": str(member["id"]),
     }
 
 
