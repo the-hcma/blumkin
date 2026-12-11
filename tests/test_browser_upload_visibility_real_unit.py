@@ -74,6 +74,11 @@ _PAGE = """
 <div style="position: fixed; transform: translateX(0); width: 20px; height: 20px; top: 0; left: 0">
   <input id="fixed-in-fixed-near" type="file" style="position: fixed; left: 2px; top: 2px">
 </div>
+<div style="width: 100px; height: 30px; overflow: hidden">
+  <div style="width: 100px; margin-left: 200px; overflow: hidden">
+    <input id="nested-clips" type="file" style="margin-left: -200px; width: 300px">
+  </div>
+</div>
 <input id="wide" type="file" style="margin-left: 3000px">
 <div style="height: 3000px"></div>
 """
@@ -95,7 +100,8 @@ _PAGE = """
         ("contained", True),  # `contain: paint` makes an ancestor one too
         ("nested-scroller", False),  # a scroller inside a clipping shell can bring it into view
         ("translated", True),  # `translate` alone makes a containing block
-        ("container", True),  # so does a size container
+        ("container", False),  # a size container alone is not a containing block (Chromium)
+        ("nested-clips", True),  # two clips that between them leave nothing of the input
         ("fixed-away", True),  # the viewport holds it, and it lies outside the viewport
         ("fixed-here", False),
         ("path-clipped", True),  # an ancestor's clip-path hides it

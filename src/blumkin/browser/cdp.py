@@ -4248,10 +4248,11 @@ _MATCH_INFO_JS = (
 #: box lies wholly beyond it on that axis, and only when it is part of the box's containing-block
 #: chain: any ancestor for an in-flow box, a positioned or transformed one for an absolute box,
 #: and a transformed one for a fixed box. "Transformed" means `transform`, `translate`,
-#: `rotate`, `scale`, `filter`, `backdrop-filter`, `perspective`, a `container-type` other than
-#: normal, `contain` of paint, layout, strict or content, or a `will-change` naming one of
+#: `rotate`, `scale`, `filter`, `backdrop-filter`, `perspective`, `contain` of paint, layout,
+#: strict or content, or a `will-change` naming one of
 #: those. An ancestor on the way that scrolls on an axis (`auto` or `scroll`) can bring the box
-#: into view there, so from then on that scroller's own box stands for the input on that axis.
+#: into view there, so from then on that scroller's own box stands for the input on that axis;
+#: a clipping ancestor narrows the box to what it leaves, so the next one is judged against that.
 #: A `clip-path` on the input or an ancestor hides it only when it leaves nothing of the input
 #: to see, so it is asked where the page hands a click at the input's centre (a clipped-out part
 #: gets none): the input, its label, or something inside either means it is seen; with the
@@ -4272,7 +4273,6 @@ _UPLOAD_INFO_JS = (
     "const moved = (t) => t.transform !== 'none' || t.translate !== 'none' "
     "|| t.rotate !== 'none' || t.scale !== 'none' || t.filter !== 'none' "
     "|| (t.backdropFilter && t.backdropFilter !== 'none') || t.perspective !== 'none' "
-    "|| (t.containerType && t.containerType !== 'normal') "
     "|| /paint|layout|strict|content/.test(t.contain) "
     "|| /transform|translate|rotate|scale|perspective|filter/.test(t.willChange); "
     "let faded = parseFloat(s.opacity) === 0; let clipped = false; let mode = s.position; "
@@ -4285,8 +4285,10 @@ _UPLOAD_INFO_JS = (
     "         : mode === 'absolute' ? ns.position !== 'static' || moved(ns) : true; "
     "if (!holds || n === document.documentElement) continue; "
     "const c = n.getBoundingClientRect(); "
-    "if (cut(ns.overflowX) && (bx[1] <= c.left || bx[0] >= c.right)) clipped = true; "
-    "if (cut(ns.overflowY) && (by[1] <= c.top || by[0] >= c.bottom)) clipped = true; "
+    "if (cut(ns.overflowX)) { if (bx[1] <= c.left || bx[0] >= c.right) clipped = true; "
+    "else bx = [Math.max(bx[0], c.left), Math.min(bx[1], c.right)]; } "
+    "if (cut(ns.overflowY)) { if (by[1] <= c.top || by[0] >= c.bottom) clipped = true; "
+    "else by = [Math.max(by[0], c.top), Math.min(by[1], c.bottom)]; } "
     "if (roll(ns.overflowX)) bx = [c.left, c.right]; "
     "if (roll(ns.overflowY)) by = [c.top, c.bottom]; "
     "mode = ns.position; } "
