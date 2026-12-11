@@ -4242,29 +4242,30 @@ _MATCH_INFO_JS = (
 
 #: Whether a file input is hidden, zero-size, invisible or out of sight (a drop zone's input
 #: often is one: `display: none`, a 1px box, `opacity: 0`, a clip, a box an ancestor cuts off, or
-#: one placed outside the document). An ancestor cuts a box off only when its overflow is
-#: `hidden` or `clip` (a scrollable one can be scrolled to it) and the input sits in it: an
-#: absolutely positioned input is cut off only by an ancestor that is its containing block or
-#: lies inside it, and a fixed one by none. Boxes are compared in viewport coordinates, the
-#: document's own box included, so a scrolled page does not move an input outside it.
+#: one placed far off the document's top or left edge, where nothing can scroll to it). An
+#: ancestor cuts a box off on an axis only when its overflow there is `hidden` or `clip` (a
+#: scrollable one can be scrolled to it) and the box lies wholly beyond it on that axis. An
+#: absolutely positioned input is cut off only by its containing block or an ancestor that
+#: contains that block; a clipping ancestor between the two does not cut it, and a fixed one is
+#: cut off by none. Boxes are compared in viewport coordinates.
 _UPLOAD_INFO_JS = (
     "(e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e); "
-    "const out = (c) => r.right <= c.left || r.left >= c.right "
-    "|| r.bottom <= c.top || r.top >= c.bottom; "
-    "const cuts = (t) => ['hidden', 'clip'].includes(t.overflowX) "
-    "|| ['hidden', 'clip'].includes(t.overflowY); "
+    "const cut = (v) => v === 'hidden' || v === 'clip'; "
     "let faded = false; let clipped = false; let loose = false; "
     "for (let n = e; n && n.nodeType === 1; n = n.parentElement) "
     "{ const ns = getComputedStyle(n); if (parseFloat(ns.opacity) === 0) faded = true; "
-    "if (n !== e && n !== document.documentElement && cuts(ns) "
-    "&& (!loose || ns.position !== 'static') && out(n.getBoundingClientRect())) clipped = true; "
+    "if (n !== e && n !== document.documentElement && (!loose || ns.position !== 'static')) "
+    "{ const c = n.getBoundingClientRect(); "
+    "if ((cut(ns.overflowX) && (r.right <= c.left || r.left >= c.right)) "
+    "|| (cut(ns.overflowY) && (r.bottom <= c.top || r.top >= c.bottom))) clipped = true; } "
     "if (n !== e && loose && ns.position !== 'static') loose = false; "
     "if (ns.position === 'absolute') loose = true; "
     "if (ns.position === 'fixed') break; } "
+    "const doc = document.documentElement.getBoundingClientRect(); "
+    "const offPage = r.right <= doc.left || r.bottom <= doc.top; "
     "const inputHidden = !(e.offsetWidth || e.offsetHeight || e.getClientRects().length) "
     "|| s.visibility === 'hidden' || faded || r.width <= 1 || r.height <= 1 || clipped "
-    "|| out(document.documentElement.getBoundingClientRect()) "
-    "|| (s.clipPath && s.clipPath !== 'none') "
+    "|| offPage || (s.clipPath && s.clipPath !== 'none') "
     "|| s.clip === 'rect(0px, 0px, 0px, 0px)'; "
     "return inputHidden; }"
 )

@@ -27,6 +27,10 @@ _PAGE = """
 <div style="width: 100px; height: 30px; overflow: hidden; position: relative">
   <input id="held" type="file" style="position: absolute; left: 400px; top: 0">
 </div>
+<div style="width: 200px; height: 40px; overflow-x: hidden; overflow-y: auto">
+  <div style="height: 300px"></div><input id="one-axis" type="file">
+</div>
+<input id="wide" type="file" style="margin-left: 3000px">
 <div style="height: 3000px"></div>
 """
 
@@ -39,6 +43,8 @@ _PAGE = """
         ("scrolled-away", False),  # reachable by scrolling its container
         ("escaping", False),  # absolute, so a non-positioned clipping ancestor does not cut it
         ("held", True),  # absolute inside a positioned clipping ancestor, cut off by it
+        ("one-axis", False),  # only x is cut off, and the input is scrolled away on y
+        ("wide", False),  # beyond the viewport, but on a page that scrolls there
         ("clipped", True),
         ("offscreen", True),
     ],
