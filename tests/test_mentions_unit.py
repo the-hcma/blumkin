@@ -312,6 +312,31 @@ def test_an_outside_contact_is_not_replaced_by_a_guest_with_the_same_name_and_an
         _draft(cfg, "hi @[Pinheiro, Rodrigo]")
 
 
+def test_an_outside_contact_matches_a_guest_through_any_of_its_scored_addresses(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _channel_client(monkeypatch)
+    _people(
+        monkeypatch,
+        {
+            "ambiguous": False,
+            "matches": [],
+            "person": {
+                "display_name": "Pinheiro, Rodrigo",
+                "email": "rodrigo@other.test",
+                "emails": ["rodrigo@other.test", "Rodrigo.Pinheiro@pccairframe.com"],
+            },
+        },
+    )
+    _members(client, _guest())
+
+    payload = _draft(cfg, "hi @[Rodrigo.Pinheiro@pccairframe.com]")
+
+    assert [p["email"] for p in payload["notifies"]["people"]] == [
+        "Rodrigo.Pinheiro@pccairframe.com"
+    ]
+
+
 def test_one_account_listed_twice_in_a_shared_channel_is_one_member(
     cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:

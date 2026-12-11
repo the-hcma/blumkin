@@ -219,8 +219,9 @@ async def _from_members(
     directory account): a guest on the team may still be that person. ``refusal`` is raised when
     the members cannot be read (with the reason added, so a typo is not reported as a scope
     problem) or hold no exact match. When the directory found an outside ``contact``, the member
-    is that person only if its email is one of the contact's: a guest who merely shares the
-    name is a different identity, so the mention is refused and the exact email asked for.
+    is that person only if its email is one of the contact's addresses: a guest who merely
+    shares the name is a different identity, so the mention is refused and the exact email asked
+    for.
     """
     if members is None:
         raise refusal
@@ -233,7 +234,11 @@ async def _from_members(
     if contact is not None:
         known = {
             str(address).casefold()
-            for address in (contact.get("email"), contact.get("user_principal_name"))
+            for address in (
+                contact.get("email"),
+                contact.get("user_principal_name"),
+                *(contact.get("emails") or []),
+            )
             if address
         }
         if str(member.get("email") or "").casefold() not in known:
