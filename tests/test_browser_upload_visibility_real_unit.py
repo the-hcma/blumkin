@@ -42,6 +42,17 @@ _PAGE = """
 <div style="width: 100px; height: 30px; overflow: hidden; contain: paint">
   <input id="contained" type="file" style="position: absolute; left: 400px; top: 0">
 </div>
+<div style="width: 200px; height: 40px; overflow: hidden">
+  <div style="height: 40px; overflow: auto">
+    <div style="height: 300px"></div><input id="nested-scroller" type="file">
+  </div>
+</div>
+<div style="width: 100px; height: 30px; overflow: hidden; translate: 0 0">
+  <input id="translated" type="file" style="position: absolute; left: 400px; top: 0">
+</div>
+<div style="width: 100px; height: 30px; overflow: hidden; container-type: inline-size">
+  <input id="container" type="file" style="position: absolute; left: 400px; top: 0">
+</div>
 <input id="wide" type="file" style="margin-left: 3000px">
 <div style="height: 3000px"></div>
 """
@@ -61,6 +72,9 @@ _PAGE = """
         ("fixed-moved", True),  # and of a fixed one
         ("fixed-free", False),  # a fixed input with no transformed ancestor is not clipped
         ("contained", True),  # `contain: paint` makes an ancestor one too
+        ("nested-scroller", False),  # a scroller inside a clipping shell can bring it into view
+        ("translated", True),  # `translate` alone makes a containing block
+        ("container", True),  # so does a size container
         ("clipped", True),
         ("offscreen", True),
     ],

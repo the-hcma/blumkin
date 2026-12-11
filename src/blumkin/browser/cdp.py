@@ -4243,28 +4243,37 @@ _MATCH_INFO_JS = (
 #: Whether a file input is hidden, zero-size, invisible or out of sight (a drop zone's input
 #: often is one: `display: none`, a 1px box, `opacity: 0`, a clip, a box an ancestor cuts off, or
 #: one placed beyond the document's top or left edge, where nothing can scroll to it). An
-#: ancestor cuts a box off on an axis only when its overflow there is `hidden` or `clip` (a
-#: scrollable one can be scrolled to it) and the box lies wholly beyond it on that axis, and only
-#: when it is part of the box's containing-block chain: any ancestor for an in-flow box, a
-#: positioned or transformed one for an absolute box, and a transformed one for a fixed box,
-#: where "transformed" means `transform`, `filter`, `perspective`, `contain` of paint, layout,
-#: strict or content, or a `will-change` of one of those. Each containing block then continues
-#: the chain by its own position. Boxes are compared in viewport coordinates.
+#: ancestor cuts a box off on an axis only when its overflow there is `hidden` or `clip` and the
+#: box lies wholly beyond it on that axis, and only when it is part of the box's containing-block
+#: chain: any ancestor for an in-flow box, a positioned or transformed one for an absolute box,
+#: and a transformed one for a fixed box. "Transformed" means `transform`, `translate`,
+#: `rotate`, `scale`, `filter`, `backdrop-filter`, `perspective`, a `container-type` other than
+#: normal, `contain` of paint, layout, strict or content, or a `will-change` naming one of
+#: those. An ancestor on the way that scrolls on an axis (`auto` or `scroll`) can bring the box
+#: into view there, so from then on that scroller's own box stands for the input on that axis.
+#: Boxes are compared in viewport coordinates.
 _UPLOAD_INFO_JS = (
     "(e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e); "
     "const cut = (v) => v === 'hidden' || v === 'clip'; "
-    "const moved = (t) => t.transform !== 'none' || t.filter !== 'none' "
-    "|| t.perspective !== 'none' || /paint|layout|strict|content/.test(t.contain) "
-    "|| /transform|perspective|filter/.test(t.willChange); "
+    "const roll = (v) => v === 'auto' || v === 'scroll'; "
+    "const moved = (t) => t.transform !== 'none' || t.translate !== 'none' "
+    "|| t.rotate !== 'none' || t.scale !== 'none' || t.filter !== 'none' "
+    "|| (t.backdropFilter && t.backdropFilter !== 'none') || t.perspective !== 'none' "
+    "|| (t.containerType && t.containerType !== 'normal') "
+    "|| /paint|layout|strict|content/.test(t.contain) "
+    "|| /transform|translate|rotate|scale|perspective|filter/.test(t.willChange); "
     "let faded = parseFloat(s.opacity) === 0; let clipped = false; let mode = s.position; "
+    "let bx = [r.left, r.right]; let by = [r.top, r.bottom]; "
     "for (let n = e.parentElement; n && n.nodeType === 1; n = n.parentElement) "
     "{ const ns = getComputedStyle(n); if (parseFloat(ns.opacity) === 0) faded = true; "
     "const holds = mode === 'fixed' ? moved(ns) "
     "         : mode === 'absolute' ? ns.position !== 'static' || moved(ns) : true; "
     "if (!holds || n === document.documentElement) continue; "
     "const c = n.getBoundingClientRect(); "
-    "if ((cut(ns.overflowX) && (r.right <= c.left || r.left >= c.right)) "
-    "|| (cut(ns.overflowY) && (r.bottom <= c.top || r.top >= c.bottom))) clipped = true; "
+    "if (cut(ns.overflowX) && (bx[1] <= c.left || bx[0] >= c.right)) clipped = true; "
+    "if (cut(ns.overflowY) && (by[1] <= c.top || by[0] >= c.bottom)) clipped = true; "
+    "if (roll(ns.overflowX)) bx = [c.left, c.right]; "
+    "if (roll(ns.overflowY)) by = [c.top, c.bottom]; "
     "mode = ns.position; } "
     "const doc = document.documentElement.getBoundingClientRect(); "
     "const offPage = r.right <= doc.left || r.bottom <= doc.top; "
