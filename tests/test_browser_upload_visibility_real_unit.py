@@ -56,6 +56,18 @@ _PAGE = """
 <input id="fixed-away" type="file" style="position: fixed; left: 5000px; top: 0">
 <input id="fixed-here" type="file" style="position: fixed; left: 10px; top: 10px">
 <div style="clip-path: inset(100%)"><input id="path-clipped" type="file"></div>
+<div style="clip-path: inset(0)"><input id="path-whole" type="file"></div>
+<input id="fixed-wide" type="file" style="position: fixed; left: 200vw; top: 20px">
+<input id="fixed-below" type="file" style="position: fixed; left: 10px; top: 200vh">
+<div id="host-faded" style="opacity: 0"></div>
+<div id="host-cut" style="width: 100px; height: 30px; overflow: hidden"></div>
+<script>
+  for (const id of ["host-faded", "host-cut"]) {
+    const root = document.getElementById(id).attachShadow({mode: "open"});
+    root.innerHTML = `<input id="${id}-input" type="file"
+      style="${id === "host-cut" ? "position: relative; left: 400px" : ""}">`;
+  }
+</script>
 <input id="wide" type="file" style="margin-left: 3000px">
 <div style="height: 3000px"></div>
 """
@@ -81,6 +93,11 @@ _PAGE = """
         ("fixed-away", True),  # the viewport holds it, and it lies outside the viewport
         ("fixed-here", False),
         ("path-clipped", True),  # an ancestor's clip-path hides it
+        ("path-whole", False),  # a clip-path that leaves the whole input
+        ("fixed-wide", True),  # fixed, 200vw to the right: scrolling cannot reach it
+        ("fixed-below", True),  # fixed, below the viewport
+        ("host-faded-input", True),  # in a shadow root under an opacity-0 host
+        ("host-cut-input", True),  # in a shadow root whose host cuts it off
         ("clipped", True),
         ("offscreen", True),
     ],
@@ -101,6 +118,32 @@ def test_the_visibility_probe_sees_what_an_ancestor_clips_or_the_page_leaves_out
             page = browser.new_page()
             page.set_content(_PAGE)
             page.evaluate("window.scrollTo(0, 800)")  # a scrolled page moves boxes up
+            if element.startswith("path-"):  # a clip-path is judged where the page can be asked
+                page.locator(f"#{element}").evaluate("(e) => e.scrollIntoView({block: 'center'})")
             assert page.locator(f"#{element}").evaluate(_UPLOAD_INFO_JS) is hidden
+        finally:
+            browser.close()
+
+
+def test_an_input_scrolled_up_inside_its_own_scroller_is_still_reachable() -> None:
+    from playwright.sync_api import sync_playwright
+
+    from blumkin.browser.cdp import _UPLOAD_INFO_JS
+    from blumkin.browser.discovery import resolve_browser
+
+    page_html = (
+        '<div id="roller" style="width: 200px; height: 40px; overflow: auto">'
+        '<input id="above" type="file"><div style="height: 400px"></div></div>'
+    )
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            executable_path=str(resolve_browser(None).path), headless=True, args=["--no-sandbox"]
+        )
+        try:
+            page = browser.new_page()
+            page.set_content(page_html)
+            page.evaluate("document.getElementById('roller').scrollTop = 300")
+            # scrolled past the input, which now lies above the document's top edge
+            assert page.locator("#above").evaluate(_UPLOAD_INFO_JS) is False
         finally:
             browser.close()

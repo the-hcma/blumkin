@@ -4252,14 +4252,21 @@ _MATCH_INFO_JS = (
 #: normal, `contain` of paint, layout, strict or content, or a `will-change` naming one of
 #: those. An ancestor on the way that scrolls on an axis (`auto` or `scroll`) can bring the box
 #: into view there, so from then on that scroller's own box stands for the input on that axis.
-#: An ancestor's `clip-path` hides its input as the input's own does. A box nothing but the
-#: viewport holds (`position: fixed`, with no transformed ancestor) is out of sight when it lies
-#: outside the viewport, since scrolling cannot reach it. Boxes are compared in viewport
-#: coordinates.
+#: A `clip-path` on the input or an ancestor hides it only when it leaves nothing of the input
+#: to see, so it is asked where the page hands a click at the input's centre (a clipped-out part
+#: gets none): the input, its label, or something inside either means it is seen; with the
+#: centre outside the viewport that cannot be asked, so a clipped input there counts as out of
+#: sight (a warning to check, never a silent pass). The walk
+#: climbs out of an open shadow root to its host. A box nothing but the viewport holds
+#: (`position: fixed`, with no transformed ancestor, or an absolute one in such a box) is out
+#: of sight when it lies outside the viewport on any side, since scrolling cannot reach it;
+#: any other box is out of sight beyond the document's top or left edge, judged by the bounds
+#: a scroller on the way leaves it. Boxes are compared in viewport coordinates.
 _UPLOAD_INFO_JS = (
     "(e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e); "
     "const cut = (v) => v === 'hidden' || v === 'clip'; "
     "const roll = (v) => v === 'auto' || v === 'scroll'; "
+    "const up = (n) => n.parentElement || n.getRootNode().host || null; "
     "const moved = (t) => t.transform !== 'none' || t.translate !== 'none' "
     "|| t.rotate !== 'none' || t.scale !== 'none' || t.filter !== 'none' "
     "|| (t.backdropFilter && t.backdropFilter !== 'none') || t.perspective !== 'none' "
@@ -4267,10 +4274,11 @@ _UPLOAD_INFO_JS = (
     "|| /paint|layout|strict|content/.test(t.contain) "
     "|| /transform|translate|rotate|scale|perspective|filter/.test(t.willChange); "
     "let faded = parseFloat(s.opacity) === 0; let clipped = false; let mode = s.position; "
-    "let bx = [r.left, r.right]; let by = [r.top, r.bottom]; "
-    "for (let n = e.parentElement; n && n.nodeType === 1; n = n.parentElement) "
+    "let shaped = !!s.clipPath && s.clipPath !== 'none'; "
+    "let bx = [r.left, r.right]; let by = [r.top, r.bottom]; let last = r; "
+    "for (let n = up(e); n && n.nodeType === 1; n = up(n)) "
     "{ const ns = getComputedStyle(n); if (parseFloat(ns.opacity) === 0) faded = true; "
-    "if (ns.clipPath && ns.clipPath !== 'none') clipped = true; "
+    "if (ns.clipPath && ns.clipPath !== 'none') shaped = true; "
     "const holds = mode === 'fixed' ? moved(ns) "
     "         : mode === 'absolute' ? ns.position !== 'static' || moved(ns) : true; "
     "if (!holds || n === document.documentElement) continue; "
@@ -4279,16 +4287,22 @@ _UPLOAD_INFO_JS = (
     "if (cut(ns.overflowY) && (by[1] <= c.top || by[0] >= c.bottom)) clipped = true; "
     "if (roll(ns.overflowX)) bx = [c.left, c.right]; "
     "if (roll(ns.overflowY)) by = [c.top, c.bottom]; "
-    "mode = ns.position; } "
-    "const doc = document.documentElement.getBoundingClientRect(); "
-    "const view = document.documentElement; "
-    "const offPage = r.right <= doc.left || r.bottom <= doc.top "
-    "|| (mode === 'fixed' && (r.right <= 0 || r.bottom <= 0 "
-    "|| r.left >= view.clientWidth || r.top >= view.clientHeight)); "
+    "mode = ns.position; last = c; } "
+    "const doc = document.documentElement; const page = doc.getBoundingClientRect(); "
+    "const offPage = mode === 'fixed' "
+    "? (last.right <= 0 || last.bottom <= 0 "
+    "|| last.left >= window.innerWidth || last.top >= window.innerHeight) "
+    "  : (bx[1] <= page.left || by[1] <= page.top); "
+    "let shapedOut = false; "
+    "if (shaped) { const x = (r.left + r.right) / 2; const y = (r.top + r.bottom) / 2; "
+    "if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) shapedOut = true; "
+    "else { const root = e.getRootNode(); "
+    "const hit = root.elementFromPoint ? root.elementFromPoint(x, y) : null; "
+    "shapedOut = !(hit && (hit === e || e.contains(hit) "
+    "|| Array.from(e.labels || []).some((l) => l.contains(hit)))); } } "
     "const inputHidden = !(e.offsetWidth || e.offsetHeight || e.getClientRects().length) "
     "|| s.visibility === 'hidden' || faded || r.width <= 1 || r.height <= 1 || clipped "
-    "|| offPage || (s.clipPath && s.clipPath !== 'none') "
-    "|| s.clip === 'rect(0px, 0px, 0px, 0px)'; "
+    "|| offPage || shapedOut || s.clip === 'rect(0px, 0px, 0px, 0px)'; "
     "return inputHidden; }"
 )
 

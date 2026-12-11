@@ -3235,7 +3235,9 @@ def test_the_upload_probes_look_at_the_element_itself() -> None:
         "overflowX",
         "position",
         "clipPath",
-        "clientWidth",
+        "innerWidth",
+        "elementFromPoint",
+        "getRootNode",
     ):
         assert needle in _UPLOAD_INFO_JS
     for needle in ("isConnected", "e.files", "innerText", "closest", "toLowerCase"):
