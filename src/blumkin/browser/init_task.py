@@ -64,6 +64,8 @@ class TaskTemplate:
     takes_sign_in: bool = False
     #: Where uploads may be read from when the caller names no folder.
     upload_dirs: tuple[str, ...] = ()
+    #: Whether `--upload-dir` applies although the template names no folder of its own.
+    takes_upload_dirs: bool = False
 
 
 TEMPLATES: dict[str, TaskTemplate] = {
@@ -111,6 +113,32 @@ TEMPLATES: dict[str, TaskTemplate] = {
         ),
         summary="File receipts into an expense report through the task browser (never submits).",
         upload_dirs=("~/Documents/receipts-archive",),
+    ),
+    "generic": TaskTemplate(
+        # No control setting at all: the task is in open mode (docs/browser-tasks.md), so any
+        # ordinary link, tab, option or button of a plain web app can be clicked without
+        # declaring it. Submit-type and finalizing names stay refused in code, and every write is
+        # still swallowed while blumkin is attached, so the task never submits.
+        allowed_controls=(),
+        allowed_hosts=(),
+        name="generic",
+        needs_host=True,
+        next_steps=(
+            "The task is in open mode: it declares no `allowed_controls`, so an ordinary control "
+            "of your app can be clicked without listing it. Submit-type and finalizing names "
+            "(`Submit`, `Send`, `Delete`, `Pay`, `Confirm` and the like) are still refused in "
+            "code, and blumkin never submits; the user makes that click.",
+            "To restrict the task to a list of controls instead, add `allowed_controls = [...]` "
+            "to its table in config.toml; to go back to open mode, remove every control key "
+            "(`allowed_controls`, `allow_all_controls`, `dialog_confirm` and the like).",
+            "Launch the browser and open the page: `blumkin browser launch {task} --open` (needs "
+            "`--form-url` here or `form_url` in config.toml), then sign in by hand.",
+            "Read and fill the page with `blumkin browser read`, `fill`, `select` and `upload`, "
+            'and end with `blumkin browser handoff {task} --filled "..." --step "..."`.',
+        ),
+        summary="Work in any web app through the task browser in open mode (never submits).",
+        takes_form_url=True,
+        takes_upload_dirs=True,
     ),
     "teams-transcript": TaskTemplate(
         allowed_controls=("Notes", "Transcript"),
@@ -189,7 +217,7 @@ def init_task(
             f"Expected --host for the {template.name!r} template (the site's host differs per "
             "organization, for example erp.example.com), got none"
         )
-    if upload_dirs and not template.upload_dirs:
+    if upload_dirs and not (template.upload_dirs or template.takes_upload_dirs):
         raise InitTaskError(
             f"Expected no --upload-dir for the {template.name!r} template (it uploads "
             "nothing), got one"
@@ -257,7 +285,10 @@ def render_table(
     lines.append(
         f"allowed_hosts = {_toml_list(template.allowed_hosts if hosts is None else hosts)}"
     )
-    lines.append(f"allowed_controls = {_toml_list(template.allowed_controls)}")
+    # An empty `allowed_controls` would still count as a control setting (strict mode with
+    # nothing allowed), so a template with no controls writes no such key: open mode (#940).
+    if template.allowed_controls:
+        lines.append(f"allowed_controls = {_toml_list(template.allowed_controls)}")
     if template.dialog_confirm:
         lines.append(f"dialog_confirm = {_toml_list(template.dialog_confirm)}")
     if template.dialog_confirm_in_form:

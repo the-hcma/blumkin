@@ -1626,6 +1626,38 @@ def test_the_refusal_says_so_when_nothing_is_declared() -> None:
         driver.click("Anything")
 
 
+def test_the_refusal_says_the_task_is_in_strict_mode_and_how_to_get_open_mode() -> None:
+    _, driver = _guard("Add line")
+
+    with pytest.raises(SubmitBlockedError) as excinfo:
+        driver.click("Anything")
+
+    message = str(excinfo.value)
+    assert "names its controls" in message  # why the click is refused
+    assert "open mode" in message and "remove" in message  # and the way out
+
+
+def test_a_task_that_names_a_control_key_with_nothing_in_it_is_told_it_is_strict() -> None:
+    _, driver = _guard()  # strict: it chose its controls, and chose none
+
+    with pytest.raises(SubmitBlockedError) as excinfo:
+        driver.click("Anything")
+
+    message = str(excinfo.value)
+    assert "declares no controls" in message
+    assert "strict mode" in message and "open mode" in message
+
+
+def test_the_deny_list_flag_with_no_list_is_also_told_how_to_leave_strict_mode() -> None:
+    _, driver = _guard(allow_all=True)
+
+    with pytest.raises(SubmitBlockedError) as excinfo:
+        driver.click("Anything", role="button")
+
+    message = str(excinfo.value)
+    assert "allow_all_controls" in message and "strict mode" in message
+
+
 def test_a_long_declared_list_is_cut_short_in_the_refusal() -> None:
     names = tuple(f"Control {number:02d}" for number in range(15))
     _, driver = _guard(*names)
