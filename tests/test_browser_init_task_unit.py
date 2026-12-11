@@ -768,6 +768,7 @@ def test_the_generic_next_steps_say_it_is_open_mode_and_how_to_tighten_it(config
     steps = " ".join(_payload(result)["next_steps"])
     assert "open mode" in steps and "allowed_controls" in steps
     assert "no submit command" in steps
+    assert "only on a button or menu item" in steps  # the destructive limit is stated
     assert "block_background_writes" in steps  # background requests are not blocked by default
 
 

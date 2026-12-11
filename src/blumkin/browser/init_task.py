@@ -117,20 +117,24 @@ TEMPLATES: dict[str, TaskTemplate] = {
     "generic": TaskTemplate(
         # No control setting at all: the task is in open mode (docs/browser-tasks.md), so any
         # ordinary link, tab, option or button of a plain web app can be clicked without
-        # declaring it. Submit-type and finalizing names stay refused in code and blumkin offers
-        # no submit command, and while it is attached a form's navigating POST is swallowed; the
-        # background-write blocking (`block_background_writes`) is off here, as in any task that
-        # does not turn it on, so a page script's own fetch or XHR is not stopped.
+        # declaring it. Finalizing names stay refused for any control, destructive and purchasing
+        # ones on a button or menu item only, and blumkin offers no submit command. While it is
+        # attached a form's navigating POST is swallowed, but the background-write blocking
+        # (`block_background_writes`) is off here, as in any task that does not turn it on, so a
+        # page script's own fetch or XHR is not stopped.
         allowed_controls=(),
         allowed_hosts=(),
         name="generic",
         needs_host=True,
         next_steps=(
             "The task is in open mode: it declares no `allowed_controls`, so an ordinary control "
-            "of your app can be clicked without listing it. Submit-type and finalizing names "
-            "(`Submit`, `Send`, `Delete`, `Pay`, `Confirm` and the like) are still refused in "
-            "code and blumkin has no submit command: the user makes that click. A page's own "
-            "background requests are not blocked unless you add `block_background_writes = true`.",
+            "of your app can be clicked without listing it. A control named like a finalizing "
+            "action (`Submit`, `Send`, `Pay`, `Confirm`, `Approve` and the like) is refused "
+            "whatever it is. A destructive, purchasing or bulk name (`Delete`, `Remove`, "
+            "`Discard`, `Purchase`, `Subscribe` and the like) is refused only on a button or "
+            "menu item, so a link, tab or option of that name can still be clicked. Blumkin has "
+            "no submit command: the user makes that click. A page's own background requests are "
+            "not blocked unless you add `block_background_writes = true`.",
             "To restrict the task to a list of controls instead, add `allowed_controls = [...]` "
             "to its table in config.toml; to go back to open mode, remove every control key "
             "(`allowed_controls`, `allow_all_controls`, `dialog_confirm` and the like).",
