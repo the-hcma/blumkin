@@ -61,6 +61,8 @@ class _Handle:
     def evaluate(self, script: str, arg: Any = None) -> Any:
         self._page.calls.append(("handle-evaluate",))
         if "inputHidden" in script:
+            if self._page.upload_hidden_after:
+                return self._page.upload_hidden_after.pop(0)
             return self._page.upload_hidden
         if "isConnected" in script and "e.files" in script:
             if self._page.upload_state_error is not None:
@@ -227,7 +229,8 @@ class _Page:
         #: How many of a label's matches are visible (default: all of them).
         self.visible_counts: dict[str, int] = {}
         #: What the upload probes report: a hidden input, and the state after the file is set.
-        self.upload_hidden = False
+        self.upload_hidden: bool | None = False
+        self.upload_hidden_after: list[bool | None] = []  # answers for later visibility probes
         #: The name counts before the file is set, and the state read after it.
         self.upload_before: dict[str, Any] = {"near": 0, "body": 0}
         self.upload_state: dict[str, Any] = {
@@ -3093,8 +3096,18 @@ def test_an_upload_the_page_dropped_is_reported_missing(tmp_path: Path) -> None:
     assert seen.persisted == "missing"
 
 
-def test_a_file_held_by_the_input_but_not_shown_is_unknown(tmp_path: Path) -> None:
+def test_a_visible_native_input_holding_the_file_is_the_evidence(tmp_path: Path) -> None:
     pw, driver = _driver()
+    pw.page.upload_state = {"connected": True, "files": ["receipt.png"], "near": 0, "body": 1}
+
+    seen = driver.upload("Receipt", _receipt(tmp_path))
+
+    assert (seen.persisted, seen.input_hidden, seen.files) == ("input", False, ("receipt.png",))
+
+
+def test_a_hidden_input_holding_a_file_the_page_does_not_show_is_unknown(tmp_path: Path) -> None:
+    pw, driver = _driver()
+    pw.page.upload_hidden = True
     pw.page.upload_state = {"connected": True, "files": ["receipt.png"], "near": 0, "body": 1}
 
     assert driver.upload("Receipt", _receipt(tmp_path)).persisted == "unknown"
@@ -3112,6 +3125,56 @@ def test_a_hidden_file_input_is_reported(tmp_path: Path) -> None:
     pw.page.upload_hidden = True
 
     assert driver.upload("Receipt", _receipt(tmp_path)).input_hidden is True
+
+
+def test_an_input_that_holds_a_different_file_is_not_the_evidence(tmp_path: Path) -> None:
+    pw, driver = _driver()
+    pw.page.upload_state = {"connected": True, "files": ["other.png"], "near": 0, "body": 1}
+
+    assert driver.upload("Receipt", _receipt(tmp_path)).persisted == "unknown"
+
+
+def test_an_input_hidden_after_the_file_was_set_is_not_the_evidence(tmp_path: Path) -> None:
+    pw, driver = _driver()
+    pw.page.upload_hidden_after = [False, True]  # visible before the set, hidden after it
+    pw.page.upload_hidden = False
+    pw.page.upload_state = {"connected": True, "files": ["receipt.png"], "near": 0, "body": 1}
+
+    seen = driver.upload("Receipt", _receipt(tmp_path))
+
+    assert (seen.persisted, seen.input_hidden) == ("unknown", True)
+
+
+def test_a_capped_file_name_is_not_the_evidence(tmp_path: Path) -> None:
+    pw, driver = _driver()
+    long_name = "r" * 100 + ".png"  # the page's names are capped at 100 characters
+    receipt = tmp_path / long_name
+    receipt.write_bytes(b"png")
+    pw.page.upload_state = {"connected": True, "files": [long_name], "near": 0, "body": 1}
+
+    assert driver.upload("Receipt", receipt).persisted == "unknown"
+
+
+def test_a_visibility_probe_refused_after_the_set_is_not_the_evidence(tmp_path: Path) -> None:
+    pw, driver = _driver()
+    pw.page.upload_hidden_after = [False, None]  # visible before the set, no answer after it
+    pw.page.upload_state = {"connected": True, "files": ["receipt.png"], "near": 0, "body": 1}
+
+    seen = driver.upload("Receipt", _receipt(tmp_path))
+
+    assert (seen.persisted, seen.input_hidden) == ("unknown", False)
+
+
+def test_a_visibility_probe_the_page_refused_does_not_make_the_input_the_evidence(
+    tmp_path: Path,
+) -> None:
+    pw, driver = _driver()
+    pw.page.upload_hidden = None  # the probe answered nothing
+    pw.page.upload_state = {"connected": True, "files": ["receipt.png"], "near": 0, "body": 1}
+
+    seen = driver.upload("Receipt", _receipt(tmp_path))
+
+    assert (seen.persisted, seen.input_hidden) == ("unknown", False)
 
 
 def test_a_read_back_that_fails_does_not_fail_the_upload(tmp_path: Path) -> None:
@@ -3197,7 +3260,7 @@ def test_a_name_the_page_already_showed_cannot_vouch_for_the_upload(tmp_path: Pa
     pw.page.upload_before = {"near": 1, "body": 1}  # another copy of the name was there already
     pw.page.upload_state = {"connected": True, "files": ["receipt.png"], "near": 1, "body": 1}
 
-    assert driver.upload("Receipt", _receipt(tmp_path)).persisted == "unknown"
+    assert driver.upload("Receipt", _receipt(tmp_path)).persisted == "input"
 
 
 def test_a_re_render_that_replaced_the_field_is_shown_when_the_name_is_on_the_page(
@@ -3792,7 +3855,7 @@ def test_upload_opens_the_window_for_the_set_files_call_and_closes_it_after() ->
         driver._uploading,  # type: ignore[attr-defined]
     )
 
-    def observe(*args: object) -> str:
+    def observe(*args: object, **kwargs: object) -> str:
         seen["during_observe"] = driver._uploading  # type: ignore[attr-defined]
         return "observed"
 
@@ -3852,7 +3915,7 @@ def test_strict_mode_waits_for_no_upload_post() -> None:
     )
     held: list[bool] = []
     driver._hold_for_upload_post = lambda: held.append(True)  # type: ignore[attr-defined]
-    driver._observe_upload = lambda *args: "observed"  # type: ignore[attr-defined]
+    driver._observe_upload = lambda *args, **kwargs: "observed"  # type: ignore[attr-defined]
 
     driver.upload("File Name", Path(__file__).resolve())
 

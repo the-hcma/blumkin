@@ -368,9 +368,11 @@ class UploadObservation:
 
     `persisted` is `shown` when the file's name appears on the page near the field, `missing`
     when the field was dropped by a re-render (or lost the file) and the name is nowhere on
-    the page, and `unknown` when the input holds the file but the page does not display it (or
-    the page could not be read). `input_hidden` flags a hidden or zero-size input, such as a
-    drop zone's, which may not be the one the form saves. `files` are the names it holds.
+    the page, `input` when a visible native input holds the file (the browser's own widget
+    shows its name, so `files` is the evidence), and `unknown` when a hidden input, a custom
+    widget's, holds it but the page does not display it (or the page could not be read).
+    `input_hidden` flags a hidden or zero-size input, such as a drop zone's, which may not be
+    the one the form saves. `files` are the names it holds.
     """
 
     persisted: str
@@ -2327,7 +2329,11 @@ class PlaywrightDriver:
                 locator = self._field(scope, label, target)
                 self._still_allowed(scope, target)
                 handle = locator.element_handle(timeout=self._timeout_ms)
-                hidden = self._probe(handle, _UPLOAD_INFO_JS) is True
+                hidden_probe = self._probe(handle, _UPLOAD_INFO_JS)
+                hidden = hidden_probe is True
+                # Only a probe that answered "not hidden" makes the input's own file list the
+                # evidence; a probe the page refused says nothing, so the result stays unknown.
+                visible = hidden_probe is False
                 before = self._probe(handle, _UPLOAD_COUNT_JS, resolved.name)
                 # Through the handle the probes read: a form that swaps the input in between
                 # would otherwise receive the file while the replaced one is observed.
@@ -2346,7 +2352,7 @@ class PlaywrightDriver:
                     raise self._action_error(
                         f"wait after uploading to the field labelled {label!r}", exc
                     ) from exc
-            return self._observe_upload(handle, resolved.name, hidden, before)
+            return self._observe_upload(handle, resolved.name, hidden, before, visible=visible)
         finally:
             self._uploading = False
 
@@ -3253,7 +3259,7 @@ class PlaywrightDriver:
         return base.nth(target.nth - 1)
 
     def _observe_upload(
-        self, handle: Any, name: str, hidden: bool, before: Any
+        self, handle: Any, name: str, hidden: bool, before: Any, *, visible: bool = False
     ) -> UploadObservation:
         """Give the page a moment to re-render, then read what it shows of the file.
 
@@ -3277,10 +3283,24 @@ class PlaywrightDriver:
         if isinstance(before, dict):
             key = "near" if state.get("connected") else "body"
             shown = _count(state.get(key)) > _count(before.get(key))
+        # An input's change handler may hide it after the file is set, so look again.
+        after = self._probe(handle, _UPLOAD_INFO_JS)
+        hidden = hidden or after is True
+        intended = " ".join(name.split()).casefold()
+        held = {" ".join(item.split()).casefold() for item in files}
+        # Names are capped, so a capped name cannot be told from a longer one with the same start.
+        capped = len(intended) >= _MAX_FILE_NAME or any(
+            len(item) >= _MAX_FILE_NAME for item in files
+        )
         if shown:
             persisted = "shown"
         elif not state.get("connected") or not files:
             persisted = "missing"
+        elif visible and after is False and not capped and intended in held:
+            # A visible native file input shows its file's name only in the browser's own
+            # widget, which no page text carries: the input's own file list, holding the file
+            # that was set, is the evidence (#941).
+            persisted = "input"
         else:
             persisted = "unknown"
         return UploadObservation(persisted, hidden, files)
@@ -4233,9 +4253,10 @@ _UPLOAD_INFO_JS = (
 )
 
 #: How often a file's name is on the page: in the input's own row (a table row, list item,
-#: fieldset or group; with none, nothing local can be said and the result stays `unknown`) and
-#: on the whole page, compared ignoring case and spacing. Run before and after the file is set;
-#: a name that is only there already cannot vouch for the upload.
+#: fieldset or group; with none, nothing local can be said of the page, and the result is
+#: `input` for a visible input that holds the file, else `unknown`) and on the whole page,
+#: compared ignoring case and spacing. Run before and after the file is set; a name that is
+#: only there already cannot vouch for the upload.
 _UPLOAD_COUNT_HEAD = (
     "(e, name) => { "
     "const norm = (t) => String(t || '').normalize('NFC').replace(/\\s+/g, ' ').toLowerCase(); "

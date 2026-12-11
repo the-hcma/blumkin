@@ -2129,6 +2129,8 @@ def _upload_warnings(seen: UploadObservation) -> list[str]:
             "the input holds the file but the page does not show its name: check the row "
             "before saving"
         )
+    # `input` (a visible native input that holds the file) needs no warning: the input's own
+    # file list is the evidence, and the browser's widget is what shows the name (#941).
     if seen.input_hidden:
         warnings.append(
             "the file input is hidden or zero-size (a drop zone's input): it may not be the "
