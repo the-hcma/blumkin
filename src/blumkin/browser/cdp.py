@@ -379,6 +379,9 @@ class UploadObservation:
     persisted: str
     input_hidden: bool = False
     files: tuple[str, ...] = ()
+    #: Whether the input holds a file of exactly the name that was set, compared on the raw
+    #: names the browser reports; `None` when the page could not be read.
+    holds_intended: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -3287,24 +3290,22 @@ class PlaywrightDriver:
         # An input's change handler may hide it after the file is set, so look again.
         after = self._probe(handle, _UPLOAD_INFO_JS)
         hidden = hidden or after is True
-        intended = " ".join(name.split()).casefold()
-        held = {" ".join(item.split()).casefold() for item in files}
-        # Names are capped, so a capped name cannot be told from a longer one with the same start.
-        capped = len(intended) >= _MAX_FILE_NAME or any(
-            len(item) >= _MAX_FILE_NAME for item in files
-        )
+        # The names the input holds, as the browser reports them, against the file's own name:
+        # the cleaned copies in `files` are for display and are never compared.
+        raw = [str(item) for item in list(state.get("files") or ())[:_MAX_FILES]]
+        holds_it = name in raw
         if shown:
             persisted = "shown"
         elif not state.get("connected") or not files:
             persisted = "missing"
-        elif visible and after is False and not capped and intended in held:
+        elif visible and after is False and holds_it:
             # A visible native file input shows its file's name only in the browser's own
             # widget, which no page text carries: the input's own file list, holding the file
             # that was set, is the evidence (#941).
             persisted = "input"
         else:
             persisted = "unknown"
-        return UploadObservation(persisted, hidden, files)
+        return UploadObservation(persisted, hidden, files, holds_it)
 
     def _probe(self, handle: Any, script: str, arg: Any = None) -> Any:
         """Evaluate a read-only script on an element; None when the page refuses."""
@@ -4251,7 +4252,10 @@ _MATCH_INFO_JS = (
 #: normal, `contain` of paint, layout, strict or content, or a `will-change` naming one of
 #: those. An ancestor on the way that scrolls on an axis (`auto` or `scroll`) can bring the box
 #: into view there, so from then on that scroller's own box stands for the input on that axis.
-#: Boxes are compared in viewport coordinates.
+#: An ancestor's `clip-path` hides its input as the input's own does. A box nothing but the
+#: viewport holds (`position: fixed`, with no transformed ancestor) is out of sight when it lies
+#: outside the viewport, since scrolling cannot reach it. Boxes are compared in viewport
+#: coordinates.
 _UPLOAD_INFO_JS = (
     "(e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e); "
     "const cut = (v) => v === 'hidden' || v === 'clip'; "
@@ -4266,6 +4270,7 @@ _UPLOAD_INFO_JS = (
     "let bx = [r.left, r.right]; let by = [r.top, r.bottom]; "
     "for (let n = e.parentElement; n && n.nodeType === 1; n = n.parentElement) "
     "{ const ns = getComputedStyle(n); if (parseFloat(ns.opacity) === 0) faded = true; "
+    "if (ns.clipPath && ns.clipPath !== 'none') clipped = true; "
     "const holds = mode === 'fixed' ? moved(ns) "
     "         : mode === 'absolute' ? ns.position !== 'static' || moved(ns) : true; "
     "if (!holds || n === document.documentElement) continue; "
@@ -4276,7 +4281,10 @@ _UPLOAD_INFO_JS = (
     "if (roll(ns.overflowY)) by = [c.top, c.bottom]; "
     "mode = ns.position; } "
     "const doc = document.documentElement.getBoundingClientRect(); "
-    "const offPage = r.right <= doc.left || r.bottom <= doc.top; "
+    "const view = document.documentElement; "
+    "const offPage = r.right <= doc.left || r.bottom <= doc.top "
+    "|| (mode === 'fixed' && (r.right <= 0 || r.bottom <= 0 "
+    "|| r.left >= view.clientWidth || r.top >= view.clientHeight)); "
     "const inputHidden = !(e.offsetWidth || e.offsetHeight || e.getClientRects().length) "
     "|| s.visibility === 'hidden' || faded || r.width <= 1 || r.height <= 1 || clipped "
     "|| offPage || (s.clipPath && s.clipPath !== 'none') "

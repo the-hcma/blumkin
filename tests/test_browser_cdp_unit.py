@@ -3145,12 +3145,50 @@ def test_an_input_hidden_after_the_file_was_set_is_not_the_evidence(tmp_path: Pa
     assert (seen.persisted, seen.input_hidden) == ("unknown", True)
 
 
-def test_a_capped_file_name_is_not_the_evidence(tmp_path: Path) -> None:
+def test_a_name_differing_only_in_spacing_is_not_the_file_that_was_set(tmp_path: Path) -> None:
     pw, driver = _driver()
-    long_name = "r" * 100 + ".png"  # the page's names are capped at 100 characters
+    receipt = tmp_path / "receipt 1.png"
+    receipt.write_bytes(b"png")
+    pw.page.upload_state = {"connected": True, "files": ["receipt  1.png"], "near": 0, "body": 1}
+
+    seen = driver.upload("Receipt", receipt)
+
+    assert (seen.persisted, seen.holds_intended) == ("unknown", False)
+
+
+def test_a_name_the_display_cleaning_alters_still_matches_on_its_raw_form(tmp_path: Path) -> None:
+    pw, driver = _driver()
+    receipt = tmp_path / "\U0001f469\u200d\U0001f4bb.png"  # a joiner the display copy drops
+    receipt.write_bytes(b"png")
+    pw.page.upload_state = {
+        "connected": True,
+        "files": [receipt.name],
+        "near": 0,
+        "body": 1,
+    }
+
+    seen = driver.upload("Receipt", receipt)
+
+    assert (seen.persisted, seen.holds_intended) == ("input", True)
+
+
+def test_a_long_file_name_is_matched_on_its_raw_form_not_the_capped_display_copy(
+    tmp_path: Path,
+) -> None:
+    pw, driver = _driver()
+    long_name = "r" * 100 + ".png"  # the display copy is capped at 100 characters
     receipt = tmp_path / long_name
     receipt.write_bytes(b"png")
     pw.page.upload_state = {"connected": True, "files": [long_name], "near": 0, "body": 1}
+
+    assert driver.upload("Receipt", receipt).persisted == "input"
+
+    pw.page.upload_state = {
+        "connected": True,
+        "files": ["r" * 100 + ".jpg"],  # the same first 100 characters, another file
+        "near": 0,
+        "body": 1,
+    }
 
     assert driver.upload("Receipt", receipt).persisted == "unknown"
 
@@ -3190,7 +3228,15 @@ def test_a_read_back_that_fails_does_not_fail_the_upload(tmp_path: Path) -> None
 def test_the_upload_probes_look_at_the_element_itself() -> None:
     from blumkin.browser.cdp import _UPLOAD_INFO_JS, _UPLOAD_STATE_JS
 
-    for needle in ("inputHidden", "getClientRects", "offsetWidth", "overflowX", "position"):
+    for needle in (
+        "inputHidden",
+        "getClientRects",
+        "offsetWidth",
+        "overflowX",
+        "position",
+        "clipPath",
+        "clientWidth",
+    ):
         assert needle in _UPLOAD_INFO_JS
     for needle in ("isConnected", "e.files", "innerText", "closest", "toLowerCase"):
         assert needle in _UPLOAD_STATE_JS

@@ -53,6 +53,9 @@ _PAGE = """
 <div style="width: 100px; height: 30px; overflow: hidden; container-type: inline-size">
   <input id="container" type="file" style="position: absolute; left: 400px; top: 0">
 </div>
+<input id="fixed-away" type="file" style="position: fixed; left: 5000px; top: 0">
+<input id="fixed-here" type="file" style="position: fixed; left: 10px; top: 10px">
+<div style="clip-path: inset(100%)"><input id="path-clipped" type="file"></div>
 <input id="wide" type="file" style="margin-left: 3000px">
 <div style="height: 3000px"></div>
 """
@@ -75,6 +78,9 @@ _PAGE = """
         ("nested-scroller", False),  # a scroller inside a clipping shell can bring it into view
         ("translated", True),  # `translate` alone makes a containing block
         ("container", True),  # so does a size container
+        ("fixed-away", True),  # the viewport holds it, and it lies outside the viewport
+        ("fixed-here", False),
+        ("path-clipped", True),  # an ancestor's clip-path hides it
         ("clipped", True),
         ("offscreen", True),
     ],

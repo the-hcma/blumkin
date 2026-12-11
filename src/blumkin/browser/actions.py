@@ -1959,7 +1959,10 @@ def upload_task(
         # are unknown (None), not a match or a miss.
         capped = len(intended) >= 100 or any(len(name) >= 100 for name in seen.files)
         unread = not seen.files and seen.persisted == "unknown"
-        payload["attached"] = None if capped or unread else intended in held
+        if seen.holds_intended is not None:  # the raw names were compared, exactly
+            payload["attached"] = seen.holds_intended
+        else:
+            payload["attached"] = None if capped or unread else intended in held
         if not private:
             payload["file"] = resolved.name
             payload["files_held"] = list(seen.files)
