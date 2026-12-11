@@ -1645,10 +1645,16 @@ def grid_task(
                     _scope_failure(str(exc), grid_role or "grid", grid_name)
                 ) from exc
             view, raw_text = found
-            # The cell texts and labels are not in the snapshot, so they are scanned too, as the
-            # page gave them: a zero-width character `_one_line` drops is itself a warning sign.
+            # The cell texts and labels are not in the snapshot, so they are scanned too: as the
+            # page gave them (a zero-width character `_one_line` drops is itself a warning sign)
+            # and as returned (a phrase that only reads as one once such a character is gone).
+            shown_text = [
+                *view["columns"],
+                *(row["label"] for row in view["rows"]),
+                *(cell["text"] for row in view["rows"] for cell in row["cells"]),
+            ]
             warning = scan_for_injection(
-                "\n".join([snapshot, *raw_text]), location="page.grid"
+                "\n".join([snapshot, *raw_text, *shown_text]), location="page.grid"
             ).to_payload()
         return {
             "action": "grid",
