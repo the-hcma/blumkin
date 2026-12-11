@@ -1633,9 +1633,29 @@ def grid_task(
         try:
             view = grid_view(snapshot, grid_role, grid_name, max_rows=max_rows)
         except LookupError as exc:
-            raise BrowserActionError(
-                _scope_failure(str(exc), grid_role or "grid", grid_name)
-            ) from exc
+            # An Oracle JET data grid (a time card) is plain divs with no grid role, so the
+            # snapshot has none: read it as `cell` does, when no other grid was asked for.
+            found = (
+                _jet_grid_view(driver, task, hosts, max_rows)
+                if within is None and frame is None
+                else None
+            )
+            if found is None:
+                raise BrowserActionError(
+                    _scope_failure(str(exc), grid_role or "grid", grid_name)
+                ) from exc
+            view, raw_text = found
+            # The cell texts and labels are not in the snapshot, so they are scanned too: as the
+            # page gave them (a zero-width character `_one_line` drops is itself a warning sign)
+            # and as returned (a phrase that only reads as one once such a character is gone).
+            shown_text = [
+                *view["columns"],
+                *(row["label"] for row in view["rows"]),
+                *(cell["text"] for row in view["rows"] for cell in row["cells"]),
+            ]
+            warning = scan_for_injection(
+                "\n".join([snapshot, *raw_text, *shown_text]), location="page.grid"
+            ).to_payload()
         return {
             "action": "grid",
             **view,
@@ -3091,6 +3111,78 @@ def _with_driver(
         return result
     finally:
         driver.close()
+
+
+def _jet_grid_view(
+    driver: GuardedDriver, task: str, hosts: Sequence[str], max_rows: int
+) -> tuple[dict[str, Any], list[str]] | None:
+    """The first Oracle JET data grid as `grid_view` lists a grid, and the raw text it read.
+
+    None when the page has no data grid. Read-only, one `cell` read per cell (nothing clicked or
+    typed); rows with no text in any cell are counted in `empty_rows`, not listed. The cell texts
+    and labels are page text; the second item is every label and text exactly as the page gave
+    it (before `_one_line` shortens it), for the injection scan.
+    """
+
+    def read(row: int, column: int) -> Any:
+        # Each read is judged on its own, before its text is used: a page that moved to another
+        # site between two reads must not have the rest of its grid read.
+        cell = driver.edit_cell(str(row), str(column), None, grid=1)
+        _require_allowed_page(driver, task, hosts, "reading the grid")
+        return cell
+
+    try:
+        first = driver.edit_cell("1", "1", None, grid=1)
+    except BrowserActionError as exc:
+        # Only a page with no data grid at all falls back to "no grid": a grid that is there but
+        # cannot be read (a refused cell, no rows drawn yet) keeps its own reason.
+        if "got 0 on the page" in str(exc):
+            return None
+        raise
+    _require_allowed_page(driver, task, hosts, "reading the grid")
+    if first.columns > MAX_ROW_COLUMNS:
+        raise BrowserActionError(
+            f"Expected a data grid of at most {MAX_ROW_COLUMNS} columns, got {first.columns}"
+        )
+    labels = [first.column_label]
+    for number in range(2, first.columns + 1):
+        labels.append(read(1, number).column_label)
+    columns = [_one_line(label) for label in labels]
+    raw = list(labels)
+    rows: list[dict[str, Any]] = []
+    empty = 0
+    truncated = False
+    for row in range(1, first.rows + 1):
+        if len(rows) >= max_rows:
+            # No row is read past the cap, so the rows left are not known to hold text:
+            # `truncated` says rows were left unread, not that text was left out.
+            truncated = True
+            break
+        cells = [read(row, number) for number in range(1, first.columns + 1)]
+        raw.extend([cells[0].row_label, *(cell.text for cell in cells)])
+        texts = [_one_line(cell.text) for cell in cells]
+        if not any(texts):
+            empty += 1
+            continue
+        rows.append(
+            {
+                "row": row,
+                "label": _one_line(cells[0].row_label),
+                "cells": [
+                    {"column": columns[i], "text": text, "fields": []}
+                    for i, text in enumerate(texts)
+                ],
+            }
+        )
+    view = {
+        "columns": columns,
+        "empty_rows": empty,
+        "grid": {"name": "Oracle JET data grid", "role": "datagrid"},
+        "matches": 1,
+        "rows": rows,
+        "truncated": truncated,
+    }
+    return view, raw
 
 
 def _write_private(path: Path, text: str) -> None:
