@@ -4239,16 +4239,26 @@ _MATCH_INFO_JS = (
     "return {role: role, name: name.trim(), visible: visible}; }"
 )
 
-#: Whether a file input is hidden, zero-size or invisible (a drop zone's input often is one:
-#: `display: none`, a 1px box, `opacity: 0` or a clip).
+#: Whether a file input is hidden, zero-size, invisible or out of sight (a drop zone's input
+#: often is one: `display: none`, a 1px box, `opacity: 0`, a clip, a box cut off by an ancestor
+#: that clips its overflow, or one placed off the page).
 _UPLOAD_INFO_JS = (
     "(e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e); "
-    "let faded = false; "
+    "let faded = false; let clipped = false; "
     "for (let n = e; n && n.nodeType === 1; n = n.parentElement) "
-    "{ if (parseFloat(getComputedStyle(n).opacity) === 0) faded = true; } "
+    "{ const ns = getComputedStyle(n); if (parseFloat(ns.opacity) === 0) faded = true; "
+    "if (n !== e && n !== document.body && n !== document.documentElement "
+    "&& (ns.overflowX !== 'visible' || ns.overflowY !== 'visible')) "
+    "{ const c = n.getBoundingClientRect(); "
+    "if (r.right <= c.left || r.left >= c.right || r.bottom <= c.top || r.top >= c.bottom) "
+    "clipped = true; } } "
+    "const offPage = r.right <= 0 || r.bottom <= 0 "
+    "|| r.left >= document.documentElement.scrollWidth "
+    "|| r.top >= document.documentElement.scrollHeight; "
     "const inputHidden = !(e.offsetWidth || e.offsetHeight || e.getClientRects().length) "
-    "|| s.visibility === 'hidden' || faded || r.width <= 1 || r.height <= 1 "
-    "|| (s.clipPath && s.clipPath !== 'none') || s.clip === 'rect(0px, 0px, 0px, 0px)'; "
+    "|| s.visibility === 'hidden' || faded || r.width <= 1 || r.height <= 1 || clipped "
+    "|| offPage || (s.clipPath && s.clipPath !== 'none') "
+    "|| s.clip === 'rect(0px, 0px, 0px, 0px)'; "
     "return inputHidden; }"
 )
 
