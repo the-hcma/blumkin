@@ -1587,9 +1587,14 @@ class PlaywrightDriver:
             if _is_timeout(exc):
                 return FieldReading("missing")
             raise self._action_error(f"read the field labelled {label!r}", exc) from exc
-        if found is None or any(len(t or "") >= _MAX_READ_BACK for t in found):
-            return FieldReading("unreadable")  # a clipped value is not the value
-        return FieldReading("read", found[0], found[1])
+        if found is None or len(found[0]) >= _MAX_READ_BACK:  # a clipped value is not the value
+            return FieldReading("unreadable")
+        # The shown text only adds a second way to match: a clipped one is left out, it does not
+        # make a readable value unreadable.
+        shown = found[1]
+        return FieldReading(
+            "read", found[0], None if shown and len(shown) >= _MAX_READ_BACK else shown
+        )
 
     def read_frame_text(
         self,
