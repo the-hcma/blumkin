@@ -932,9 +932,11 @@ prints only the outcome: `match`, `mismatch`, `missing` (no such field), `ambigu
 `--exact`, `--role` or `--nth` as for `fill`) or `unreadable` (a password or other secret field).
 The value is never printed, and the exit status is non-zero unless it is a match. With no value
 argument and no `--stdin`, the expected value is asked for at a hidden prompt. For a native
-dropdown the expected value may be the chosen option's text (what the page shows) or its value
-attribute, which on Oracle is a number; `browser read --aria` lists each dropdown with its
-`selected` text.
+dropdown the expected value may be the chosen option's label (its `<option>` text, or its `label`
+attribute when it has one; not an `aria-label`) or its value attribute, which on Oracle is a
+number. An option label of 100,000 characters or more is not compared, but the value attribute
+still is. `browser read --aria` shows which option is selected, by its accessible name, which an
+`aria-label` can make differ from the label `verify` compares.
 """
 
 BROWSER_FRAMES_EPILOG = """
