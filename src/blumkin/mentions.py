@@ -34,8 +34,8 @@ class MembersUnavailable(Exception):
     """The people a message is posted to cannot be read (a flag is off, or Graph refused).
 
     ``reason`` says why and what to do about it; the mention that needed them is then refused
-    with the directory's own error ("no people match", "matches N people" or "is not a
-    directory account"), with the reason added, never with this one.
+    with the directory's own error ("no people match" or "is not a directory
+    account"), with the reason added, never with this one.
     """
 
     def __init__(self, reason: str) -> None:
@@ -118,8 +118,9 @@ async def resolve_mentions(
     ``mass_targets`` maps ``channel`` / ``team`` to ``{"id", "name"}`` for a channel post and is
     ``None`` in a chat, where mass mentions do not exist. ``members`` reads the people the
     message is posted to (``{"id", "display_name", "email"}`` each), once (a failure
-    too) and only for a name the directory cannot settle (finds nobody, several people, or only an
-    outside contact): guests are in the team but not in the directory search.
+    too) and only for a name the directory cannot settle (finds nobody, or only an outside
+    contact; several people stay an error, settled by the exact email): guests are in the team
+    but not in the directory search.
     """
     resolved: dict[str, dict[str, Any]] = {}
     for name in mention_names(text, markdown):
@@ -181,13 +182,11 @@ async def _user_mention(
         return await _from_members(name, members, not_found)
     if found["ambiguous"]:
         listed = ", ".join(f"{p.get('display_name')} <{p.get('email')}>" for p in found["matches"])
-        return await _from_members(
-            name,
-            members,
-            ValueError(
-                f"@[{name}] matches {len(found['matches'])} people; use the exact email, as in "
-                f"@[address@example.com], of one of: {listed}"
-            ),
+        # Several directory people share the name: a member of the same name is not known to be
+        # any of them, so the exact email stays the only way to settle it.
+        raise ValueError(
+            f"@[{name}] matches {len(found['matches'])} people; use the exact email, as in "
+            f"@[address@example.com], of one of: {listed}"
         )
     person = found["person"]
     if not person.get("user_principal_name") or not person.get("id"):
@@ -212,7 +211,7 @@ async def _from_members(
 ) -> dict[str, Any]:
     """The one member ``name`` points at, or ``refusal`` when there is none to use.
 
-    The directory could not give a usable answer (nobody, several, or a contact that is not a
+    The directory could not give a usable answer (nobody, or a contact that is not a
     directory account): a guest on the team may still be that person. ``refusal`` is raised when
     the members cannot be read (with the reason added, so a typo is not reported as a scope
     problem) or hold no exact match.

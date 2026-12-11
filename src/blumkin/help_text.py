@@ -2394,16 +2394,15 @@ Composes the post locally and sends nothing. Write `@[Full Name]` or `@[person@e
 mention someone (plain `@Name` notifies nobody); the draft lists who will be notified. A guest
 (external) member of the team is not in the directory search, so with `channel_member_scopes =
 true` (TeamMember.Read.All and ChannelMember.Read.All, which may need tenant admin consent) a name
-the directory does not know, finds only as an outside contact, or finds several people for is also
-looked up, by exact name, email or guest sign-in name, among the members of the team (of the
-channel when it is private or shared); with it off the directory's answer stands, and the error
-says how to turn it on. `@[channel]` and `@[team]` notify every member and need
-`--allow-mass-mention`. The result shows the audience (team, channel, channel type, and who will
-read it) so you see the reach before `channel send --yes`. A reply needs the id of the post that
-starts the thread (`channel last --json`); Teams cannot reply to a reply. Needs
-`channel_write_scopes = true`; person mentions also need `wo1162425_scopes = true`. In a
-`--body-type markdown` body, text in backticks or a fenced code block is never read as a mention
-(in a text or HTML body backticks are ordinary text).
+the directory does not know, or finds only as an outside contact, is also looked up, by exact
+name, email or guest sign-in name, among the members of the team (of the channel when it is
+private or shared); with it off the directory's answer stands, and the error says how to turn it
+on. `@[channel]` and `@[team]` notify every member and need `--allow-mass-mention`. The result
+shows the audience (team, channel, channel type, and who will read it) so you see the reach before
+`channel send --yes`. A reply needs the id of the post that starts the thread (`channel last
+--json`); Teams cannot reply to a reply. Needs `channel_write_scopes = true`; person mentions also
+need `wo1162425_scopes = true`. In a `--body-type markdown` body, text in backticks or a fenced
+code block is never read as a mention (in a text or HTML body backticks are ordinary text).
 """
 
 CHANNEL_SEND_EPILOG = """

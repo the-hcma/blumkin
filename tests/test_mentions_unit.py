@@ -308,7 +308,7 @@ def test_a_non_directory_contact_who_is_not_on_the_team_is_still_refused(
         _draft(cfg, "hi @[Kim Outside]")
 
 
-def test_an_ambiguous_directory_name_is_settled_by_the_one_exact_team_member(
+def test_an_ambiguous_directory_name_is_never_settled_by_a_team_member_of_that_name(
     cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client = _channel_client(monkeypatch)
@@ -323,33 +323,12 @@ def test_an_ambiguous_directory_name_is_settled_by_the_one_exact_team_member(
             "person": None,
         },
     )
-    _members(client, _guest())
+    read = _members(client, _guest())
 
-    payload = _draft(cfg, "hi @[Pinheiro, Rodrigo]")
+    with pytest.raises(ValueError, match=r"matches 2 people.*a@one.test.*b@two.test"):
+        _draft(cfg, "hi @[Pinheiro, Rodrigo]")
 
-    assert [p["email"] for p in payload["notifies"]["people"]] == [
-        "Rodrigo.Pinheiro@pccairframe.com"
-    ]
-
-
-def test_an_ambiguous_name_with_the_flag_off_keeps_its_error_and_adds_the_hint(
-    cfg_without_member_scopes: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _channel_client(monkeypatch)
-    _people(
-        monkeypatch,
-        {
-            "ambiguous": True,
-            "matches": [
-                {"display_name": "Sam A", "email": "a@one.test"},
-                {"display_name": "Sam B", "email": "b@two.test"},
-            ],
-            "person": None,
-        },
-    )
-
-    with pytest.raises(ValueError, match=r"matches 2 people.*channel_member_scopes = true"):
-        _draft(cfg_without_member_scopes, "hi @[Sam]")
+    read.assert_not_awaited()  # a member of that name is not known to be any of the candidates
 
 
 def test_the_team_members_are_not_read_when_the_directory_finds_the_person(
