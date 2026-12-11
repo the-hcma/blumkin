@@ -3147,15 +3147,17 @@ def _jet_grid_view(
     empty = 0
     truncated = False
     for row in range(1, first.rows + 1):
+        if len(rows) >= max_rows:
+            # No row is read past the cap, so the rows left are not known to hold text:
+            # `truncated` says rows were left unread, not that text was left out.
+            truncated = True
+            break
         cells = [read(row, number) for number in range(1, first.columns + 1)]
         raw.extend([cells[0].row_label, *(cell.text for cell in cells)])
         texts = [_one_line(cell.text) for cell in cells]
         if not any(texts):
             empty += 1
             continue
-        if len(rows) >= max_rows:
-            truncated = True
-            break
         rows.append(
             {
                 "row": row,

@@ -7698,6 +7698,29 @@ def test_grid_data_grid_fallback_honors_max_rows(raw: _Raw) -> None:
     assert [r["row"] for r in payload["rows"]] == [1] and payload["truncated"] is True
 
 
+def test_grid_data_grid_fallback_reads_no_row_past_the_cap(raw: _Raw) -> None:
+    raw.aria_text = '- application "Time Card Period":'
+    raw.card_grid = _card_grid()
+
+    payload = _json(_run("browser", "grid", "time-sheet", "--max-rows", "1", "--json"))
+
+    assert [r["row"] for r in payload["rows"]] == [1] and payload["truncated"] is True
+    assert {call[1] for call in raw.calls if call[0] == "edit_cell"} == {"1"}
+
+
+def test_grid_data_grid_fallback_marks_blank_rows_past_the_cap_as_unread(raw: _Raw) -> None:
+    # The fixture has two rows with text and a blank third: with the cap at two, that row is
+    # left unread (so not counted), and `truncated` says rows were left, not that text was.
+    raw.aria_text = '- application "Time Card Period":'
+    raw.card_grid = _card_grid()
+
+    payload = _json(_run("browser", "grid", "time-sheet", "--max-rows", "2", "--json"))
+
+    assert [r["row"] for r in payload["rows"]] == [1, 2]
+    assert (payload["truncated"], payload["empty_rows"]) == (True, 0)
+    assert {call[1] for call in raw.calls if call[0] == "edit_cell"} == {"1", "2"}
+
+
 def test_grid_without_any_grid_still_says_none(raw: _Raw) -> None:
     raw.aria_text = '- button "Save"'
     raw.no_data_grid = True
