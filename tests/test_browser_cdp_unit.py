@@ -3190,7 +3190,7 @@ def test_a_read_back_that_fails_does_not_fail_the_upload(tmp_path: Path) -> None
 def test_the_upload_probes_look_at_the_element_itself() -> None:
     from blumkin.browser.cdp import _UPLOAD_INFO_JS, _UPLOAD_STATE_JS
 
-    for needle in ("inputHidden", "getClientRects", "offsetWidth"):
+    for needle in ("inputHidden", "getClientRects", "offsetWidth", "overflowX", "position"):
         assert needle in _UPLOAD_INFO_JS
     for needle in ("isConnected", "e.files", "innerText", "closest", "toLowerCase"):
         assert needle in _UPLOAD_STATE_JS

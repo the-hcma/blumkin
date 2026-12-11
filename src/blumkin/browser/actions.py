@@ -2133,8 +2133,8 @@ def _upload_warnings(seen: UploadObservation) -> list[str]:
     # file list is the evidence, and the browser's widget is what shows the name (#941).
     if seen.input_hidden:
         warnings.append(
-            "the file input is hidden or zero-size (a drop zone's input): it may not be the "
-            "one the form saves, so check the attachment after saving"
+            "the file input is hidden, zero-size or out of sight (a drop zone's input): it may "
+            "not be the one the form saves, so check the attachment after saving"
         )
     return warnings
 

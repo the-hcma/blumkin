@@ -372,7 +372,8 @@ class UploadObservation:
     shows its name, so `files` is the evidence), and `unknown` when a hidden input, a custom
     widget's, holds it but the page does not display it (or the page could not be read).
     `input_hidden` flags a hidden or zero-size input, such as a drop zone's, which may not be
-    the one the form saves. `files` are the names it holds.
+    the one the form saves (it also covers an input an ancestor cuts off or the page puts
+    outside the document). `files` are the names it holds.
     """
 
     persisted: str
@@ -4240,24 +4241,30 @@ _MATCH_INFO_JS = (
 )
 
 #: Whether a file input is hidden, zero-size, invisible or out of sight (a drop zone's input
-#: often is one: `display: none`, a 1px box, `opacity: 0`, a clip, a box cut off by an ancestor
-#: that clips its overflow, or one placed off the page).
+#: often is one: `display: none`, a 1px box, `opacity: 0`, a clip, a box an ancestor cuts off, or
+#: one placed outside the document). An ancestor cuts a box off only when its overflow is
+#: `hidden` or `clip` (a scrollable one can be scrolled to it) and the input sits in it: an
+#: absolutely positioned input is cut off only by an ancestor that is its containing block or
+#: lies inside it, and a fixed one by none. Boxes are compared in viewport coordinates, the
+#: document's own box included, so a scrolled page does not move an input outside it.
 _UPLOAD_INFO_JS = (
     "(e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e); "
-    "let faded = false; let clipped = false; "
+    "const out = (c) => r.right <= c.left || r.left >= c.right "
+    "|| r.bottom <= c.top || r.top >= c.bottom; "
+    "const cuts = (t) => ['hidden', 'clip'].includes(t.overflowX) "
+    "|| ['hidden', 'clip'].includes(t.overflowY); "
+    "let faded = false; let clipped = false; let loose = false; "
     "for (let n = e; n && n.nodeType === 1; n = n.parentElement) "
     "{ const ns = getComputedStyle(n); if (parseFloat(ns.opacity) === 0) faded = true; "
-    "if (n !== e && n !== document.body && n !== document.documentElement "
-    "&& (ns.overflowX !== 'visible' || ns.overflowY !== 'visible')) "
-    "{ const c = n.getBoundingClientRect(); "
-    "if (r.right <= c.left || r.left >= c.right || r.bottom <= c.top || r.top >= c.bottom) "
-    "clipped = true; } } "
-    "const offPage = r.right <= 0 || r.bottom <= 0 "
-    "|| r.left >= document.documentElement.scrollWidth "
-    "|| r.top >= document.documentElement.scrollHeight; "
+    "if (n !== e && n !== document.documentElement && cuts(ns) "
+    "&& (!loose || ns.position !== 'static') && out(n.getBoundingClientRect())) clipped = true; "
+    "if (n !== e && loose && ns.position !== 'static') loose = false; "
+    "if (ns.position === 'absolute') loose = true; "
+    "if (ns.position === 'fixed') break; } "
     "const inputHidden = !(e.offsetWidth || e.offsetHeight || e.getClientRects().length) "
     "|| s.visibility === 'hidden' || faded || r.width <= 1 || r.height <= 1 || clipped "
-    "|| offPage || (s.clipPath && s.clipPath !== 'none') "
+    "|| out(document.documentElement.getBoundingClientRect()) "
+    "|| (s.clipPath && s.clipPath !== 'none') "
     "|| s.clip === 'rect(0px, 0px, 0px, 0px)'; "
     "return inputHidden; }"
 )

@@ -18,12 +18,30 @@ _PAGE = """
 </div>
 <input id="offscreen" type="file" style="position: absolute; left: -5000px; top: 0">
 <div style="width: 200px; height: 40px; overflow: auto"><input id="scrolled" type="file"></div>
+<div style="width: 200px; height: 40px; overflow: auto">
+  <div style="height: 300px"></div><input id="scrolled-away" type="file">
+</div>
+<div style="width: 100px; height: 30px; overflow: hidden">
+  <input id="escaping" type="file" style="position: absolute; left: 400px; top: 200px">
+</div>
+<div style="width: 100px; height: 30px; overflow: hidden; position: relative">
+  <input id="held" type="file" style="position: absolute; left: 400px; top: 0">
+</div>
+<div style="height: 3000px"></div>
 """
 
 
 @pytest.mark.parametrize(
     ("element", "hidden"),
-    [("plain", False), ("scrolled", False), ("clipped", True), ("offscreen", True)],
+    [
+        ("plain", False),
+        ("scrolled", False),
+        ("scrolled-away", False),  # reachable by scrolling its container
+        ("escaping", False),  # absolute, so a non-positioned clipping ancestor does not cut it
+        ("held", True),  # absolute inside a positioned clipping ancestor, cut off by it
+        ("clipped", True),
+        ("offscreen", True),
+    ],
 )
 def test_the_visibility_probe_sees_what_an_ancestor_clips_or_the_page_leaves_out(
     element: str, hidden: bool
@@ -40,6 +58,7 @@ def test_the_visibility_probe_sees_what_an_ancestor_clips_or_the_page_leaves_out
         try:
             page = browser.new_page()
             page.set_content(_PAGE)
+            page.evaluate("window.scrollTo(0, 800)")  # a scrolled page moves boxes up
             assert page.locator(f"#{element}").evaluate(_UPLOAD_INFO_JS) is hidden
         finally:
             browser.close()

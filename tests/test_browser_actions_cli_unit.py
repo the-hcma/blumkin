@@ -3476,7 +3476,7 @@ def test_a_native_input_holding_the_file_reports_it_without_a_warning(
     [
         (UploadObservation("missing", False, ()), "set the file last"),
         (UploadObservation("unknown", False, ("r.png",)), "does not show its name"),
-        (UploadObservation("shown", True, ("r.png",)), "hidden or zero-size"),
+        (UploadObservation("shown", True, ("r.png",)), "out of sight"),
     ],
 )
 def test_upload_warns_when_the_page_does_not_plainly_show_the_file(
