@@ -789,7 +789,7 @@ class GuardedDriver:
                 )
         if not self._open:
             parts.append(
-                "the task names its controls, so it is in strict mode; to leave it, remove "
+                "the task has a control setting, so it is in strict mode; to leave it, remove "
                 "every control setting from its table in config.toml (allowed_controls, "
                 "allow_all_controls, dialog_confirm and the like) for open mode, where a "
                 "submit-type or finalizing control is still refused"

@@ -767,7 +767,8 @@ def test_the_generic_next_steps_say_it_is_open_mode_and_how_to_tighten_it(config
 
     steps = " ".join(_payload(result)["next_steps"])
     assert "open mode" in steps and "allowed_controls" in steps
-    assert "never submits" in steps or "submit" in steps
+    assert "no submit command" in steps
+    assert "block_background_writes" in steps  # background requests are not blocked by default
 
 
 def test_the_next_steps_name_a_handoff_command_that_takes_its_required_step(config: Path) -> None:

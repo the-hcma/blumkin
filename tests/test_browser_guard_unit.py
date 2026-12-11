@@ -1633,7 +1633,7 @@ def test_the_refusal_says_the_task_is_in_strict_mode_and_how_to_get_open_mode() 
         driver.click("Anything")
 
     message = str(excinfo.value)
-    assert "names its controls" in message  # why the click is refused
+    assert "has a control setting" in message  # why the click is refused
     assert "open mode" in message and "remove" in message  # and the way out
 
 

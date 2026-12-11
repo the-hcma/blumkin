@@ -117,8 +117,10 @@ TEMPLATES: dict[str, TaskTemplate] = {
     "generic": TaskTemplate(
         # No control setting at all: the task is in open mode (docs/browser-tasks.md), so any
         # ordinary link, tab, option or button of a plain web app can be clicked without
-        # declaring it. Submit-type and finalizing names stay refused in code, and every write is
-        # still swallowed while blumkin is attached, so the task never submits.
+        # declaring it. Submit-type and finalizing names stay refused in code and blumkin offers
+        # no submit command, and while it is attached a form's navigating POST is swallowed; the
+        # background-write blocking (`block_background_writes`) is off here, as in any task that
+        # does not turn it on, so a page script's own fetch or XHR is not stopped.
         allowed_controls=(),
         allowed_hosts=(),
         name="generic",
@@ -127,7 +129,8 @@ TEMPLATES: dict[str, TaskTemplate] = {
             "The task is in open mode: it declares no `allowed_controls`, so an ordinary control "
             "of your app can be clicked without listing it. Submit-type and finalizing names "
             "(`Submit`, `Send`, `Delete`, `Pay`, `Confirm` and the like) are still refused in "
-            "code, and blumkin never submits; the user makes that click.",
+            "code and blumkin has no submit command: the user makes that click. A page's own "
+            "background requests are not blocked unless you add `block_background_writes = true`.",
             "To restrict the task to a list of controls instead, add `allowed_controls = [...]` "
             "to its table in config.toml; to go back to open mode, remove every control key "
             "(`allowed_controls`, `allow_all_controls`, `dialog_confirm` and the like).",
@@ -136,7 +139,7 @@ TEMPLATES: dict[str, TaskTemplate] = {
             "Read and fill the page with `blumkin browser read`, `fill`, `select` and `upload`, "
             'and end with `blumkin browser handoff {task} --filled "..." --step "..."`.',
         ),
-        summary="Work in any web app through the task browser in open mode (never submits).",
+        summary="Work in any web app through the task browser in open mode (no submit command).",
         takes_form_url=True,
         takes_upload_dirs=True,
     ),
