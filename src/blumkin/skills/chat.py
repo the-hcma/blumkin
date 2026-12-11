@@ -62,6 +62,7 @@ from blumkin.compose_state import (
 from blumkin.config import BlumkinConfig, load_config
 from blumkin.graph import create_graph_client, failed_before_send, request_config, single_attempt
 from blumkin.mentions import (
+    MembersLoader,
     bare_at_warnings,
     finish,
     graph_mentions,
@@ -347,6 +348,7 @@ async def _compose_with_mentions(
     config: BlumkinConfig,
     mass_targets: dict[str, dict[str, Any]] | None,
     allow_mass: bool = False,
+    members: MembersLoader | None = None,
 ) -> tuple[str, str, list[dict[str, Any]], list[str]]:
     """Compose a body that may carry ``@[name]`` mentions (issue #857).
 
@@ -363,7 +365,12 @@ async def _compose_with_mentions(
         content, kind = _compose_chat_body(text, body_type, config=config)
         return content, kind, [], warnings
     resolved = await resolve_mentions(
-        text, config=config, mass_targets=mass_targets, allow_mass=allow_mass, markdown=md
+        text,
+        config=config,
+        mass_targets=mass_targets,
+        allow_mass=allow_mass,
+        markdown=md,
+        members=members,
     )
     tokenized, prefix = tokenize(text, md)
     content, kind = _compose_chat_body(tokenized, body_type, config=config)

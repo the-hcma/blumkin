@@ -41,6 +41,16 @@ def cfg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> BlumkinConfig:
     monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
     (tmp_path / "config.toml").write_text(
         '[profiles.default]\nclient_id = "abc"\nchannel_write_scopes = true\n'
+        "wo1162425_scopes = true\nchannel_member_scopes = true\n"
+    )
+    return load_config()
+
+
+@pytest.fixture
+def cfg_without_member_scopes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> BlumkinConfig:
+    monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "config.toml").write_text(
+        '[profiles.default]\nclient_id = "abc"\nchannel_write_scopes = true\n'
         "wo1162425_scopes = true\n"
     )
     return load_config()
@@ -73,7 +83,9 @@ def _channel_client(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
         )
     )
     team.incoming_channels.get = AsyncMock(return_value=SimpleNamespace(value=[]))
+    team.members.get = AsyncMock(return_value=SimpleNamespace(value=[], odata_next_link=None))
     chan = team.channels.by_channel_id.return_value
+    chan.members.get = AsyncMock(return_value=SimpleNamespace(value=[], odata_next_link=None))
     chan.messages.post = AsyncMock(
         return_value=SimpleNamespace(
             id="m1",
@@ -204,6 +216,339 @@ def test_an_unknown_name_is_not_found(cfg: BlumkinConfig, monkeypatch: pytest.Mo
     _people(monkeypatch, LookupError("no person matched 'Zed'"))
     with pytest.raises(LookupError, match="Zed"):
         _draft(cfg, "hi @[Zed]")
+
+
+def _guest(user_id: str | None = "uid-rod", **fields: Any) -> SimpleNamespace:
+    row = {
+        "id": "membership-id-not-the-account",  # the membership's own id, never the account's
+        "user_id": user_id,
+        "display_name": "Pinheiro, Rodrigo",
+        "email": "Rodrigo.Pinheiro@pccairframe.com",
+    }
+    return SimpleNamespace(**{**row, **fields})
+
+
+def _members(client: MagicMock, *rows: Any, private: bool = False) -> AsyncMock:
+    target = (
+        client.teams.by_team_id.return_value.channels.by_channel_id.return_value
+        if private
+        else client.teams.by_team_id.return_value
+    )
+    target.members.get = AsyncMock(
+        return_value=SimpleNamespace(value=list(rows), odata_next_link=None)
+    )
+    return target.members.get
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "Pinheiro, Rodrigo",
+        "rodrigo.pinheiro@pccairframe.com",
+        "rodrigo.pinheiro_pccairframe.com#EXT#@tenant.onmicrosoft.com",
+    ],
+)
+def test_a_guest_who_is_a_team_member_is_mentioned_when_the_directory_finds_nobody(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch, written: str
+) -> None:
+    # People search never returns guests (#936): the team's members are the fallback.
+    client = _channel_client(monkeypatch)
+    _people(monkeypatch, LookupError("no people match for 'x'"))
+    _members(client, _guest(), _guest("uid-other", display_name="Other", email="o@x.test"))
+
+    payload = _draft(cfg, f"hi @[{written}]")
+    asyncio.run(channel_send(draft_id=payload["draft"]["id"], config=cfg))
+
+    assert payload["notifies"]["people"] == [
+        {
+            "display_name": "Pinheiro, Rodrigo",
+            "email": "Rodrigo.Pinheiro@pccairframe.com",
+            "kind": "user",
+        }
+    ]
+    chan = client.teams.by_team_id.return_value.channels.by_channel_id.return_value
+    (mention,) = chan.messages.post.await_args.args[0].mentions
+    assert mention.mentioned.user.id == "uid-rod"
+
+
+def test_a_guest_the_directory_returns_as_a_non_directory_contact_is_found_in_the_team(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # People search often lists an outside contact with no account id or sign-in name.
+    client = _channel_client(monkeypatch)
+    contact = {
+        "ambiguous": False,
+        "matches": [],
+        "person": {
+            "display_name": "Pinheiro, Rodrigo",
+            "email": "rodrigo.pinheiro@pccairframe.com",
+        },
+    }
+    _people(monkeypatch, contact)
+    _members(client, _guest())
+
+    payload = _draft(cfg, "hi @[Pinheiro, Rodrigo]")
+
+    assert [p["email"] for p in payload["notifies"]["people"]] == [
+        "Rodrigo.Pinheiro@pccairframe.com"
+    ]
+
+
+def test_a_non_directory_contact_who_is_not_on_the_team_is_still_refused(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _channel_client(monkeypatch)
+    _people(
+        monkeypatch,
+        {"ambiguous": False, "matches": [], "person": {"display_name": "Kim Outside"}},
+    )
+    _members(client, _guest())
+
+    with pytest.raises(ValueError, match="is not a directory account"):
+        _draft(cfg, "hi @[Kim Outside]")
+
+
+def test_an_ambiguous_directory_name_is_settled_by_the_one_exact_team_member(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _channel_client(monkeypatch)
+    _people(
+        monkeypatch,
+        {
+            "ambiguous": True,
+            "matches": [
+                {"display_name": "Pinheiro, Rodrigo", "email": "a@one.test"},
+                {"display_name": "Pinheiro, Rodrigo S", "email": "b@two.test"},
+            ],
+            "person": None,
+        },
+    )
+    _members(client, _guest())
+
+    payload = _draft(cfg, "hi @[Pinheiro, Rodrigo]")
+
+    assert [p["email"] for p in payload["notifies"]["people"]] == [
+        "Rodrigo.Pinheiro@pccairframe.com"
+    ]
+
+
+def test_an_ambiguous_name_with_the_flag_off_keeps_its_error_and_adds_the_hint(
+    cfg_without_member_scopes: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _channel_client(monkeypatch)
+    _people(
+        monkeypatch,
+        {
+            "ambiguous": True,
+            "matches": [
+                {"display_name": "Sam A", "email": "a@one.test"},
+                {"display_name": "Sam B", "email": "b@two.test"},
+            ],
+            "person": None,
+        },
+    )
+
+    with pytest.raises(ValueError, match=r"matches 2 people.*channel_member_scopes = true"):
+        _draft(cfg_without_member_scopes, "hi @[Sam]")
+
+
+def test_the_team_members_are_not_read_when_the_directory_finds_the_person(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _channel_client(monkeypatch)
+    _people(monkeypatch)
+    read = _members(client, _guest())
+
+    _draft(cfg, "hi @[Sam Rivera]")
+
+    read.assert_not_awaited()
+
+
+def test_a_name_that_is_neither_in_the_directory_nor_the_team_is_still_not_found(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _channel_client(monkeypatch)
+    _people(monkeypatch, LookupError("no people match for 'Zed'"))
+    _members(client, _guest())
+
+    with pytest.raises(LookupError, match="no people match for 'Zed'"):
+        _draft(cfg, "hi @[Zed]")
+
+
+def test_with_the_member_flag_off_a_guest_is_not_looked_for_and_the_error_says_how(
+    cfg_without_member_scopes: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _channel_client(monkeypatch)
+    _people(monkeypatch, LookupError("no people match for 'Pinheiro, Rodrigo'"))
+    read = _members(client, _guest())
+
+    with pytest.raises(LookupError) as err:
+        _draft(cfg_without_member_scopes, "hi @[Pinheiro, Rodrigo]")
+
+    assert "no people match for 'Pinheiro, Rodrigo'" in str(err.value)
+    assert "channel_member_scopes = true" in str(err.value)
+    assert "admin consent" in str(err.value)
+    read.assert_not_awaited()  # no Graph call is made for a scope that was never requested
+
+
+def test_a_refused_member_read_keeps_the_no_people_match_error_and_says_why(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from msgraph.generated.models.o_data_errors.main_error import MainError
+    from msgraph.generated.models.o_data_errors.o_data_error import ODataError
+
+    client = _channel_client(monkeypatch)
+    _people(monkeypatch, LookupError("no people match for 'Zed'"))
+    client.teams.by_team_id.return_value.members.get = AsyncMock(
+        side_effect=ODataError(response_status_code=403, error=MainError(message="Forbidden"))
+    )
+
+    with pytest.raises(LookupError) as err:
+        _draft(cfg, "hi @[Zed]")
+
+    assert "no people match for 'Zed'" in str(err.value)
+    assert "HTTP 403" in str(err.value) and "TeamMember.Read.All" in str(err.value)
+
+
+def test_a_refused_member_read_is_asked_once_however_many_mentions_need_it(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from msgraph.generated.models.o_data_errors.main_error import MainError
+    from msgraph.generated.models.o_data_errors.o_data_error import ODataError
+
+    client = _channel_client(monkeypatch)
+    _people(monkeypatch, LookupError("no people match for 'Zed'"))
+    read = AsyncMock(
+        side_effect=ODataError(response_status_code=403, error=MainError(message="Forbidden"))
+    )
+    client.teams.by_team_id.return_value.members.get = read
+
+    with pytest.raises(LookupError, match="HTTP 403"):
+        _draft(cfg, "hi @[Zed] and @[Yan]")
+
+    assert read.await_count == 1
+
+
+def test_a_shared_channel_reads_all_of_its_members(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _channel_client(monkeypatch)
+    client.teams.by_team_id.return_value.channels.get = AsyncMock(
+        return_value=SimpleNamespace(
+            value=[
+                SimpleNamespace(
+                    id="c1",
+                    display_name="General",
+                    description=None,
+                    membership_type=SimpleNamespace(value="shared"),
+                )
+            ]
+        )
+    )
+    _people(monkeypatch, LookupError("no people match for 'x'"))
+    chan = client.teams.by_team_id.return_value.channels.by_channel_id.return_value
+    chan.all_members.get = AsyncMock(
+        return_value=SimpleNamespace(value=[_guest()], odata_next_link=None)
+    )
+    direct = _members(client, private=True)
+
+    payload = _draft(cfg, "hi @[Pinheiro, Rodrigo]")
+
+    assert [p["email"] for p in payload["notifies"]["people"]] == [
+        "Rodrigo.Pinheiro@pccairframe.com"
+    ]
+    direct.assert_not_awaited()  # `members` of a shared channel lists only the direct ones
+
+
+def test_members_on_a_later_page_are_found(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _channel_client(monkeypatch)
+    _people(monkeypatch, LookupError("no people match for 'x'"))
+    members = client.teams.by_team_id.return_value.members
+    members.get = AsyncMock(
+        return_value=SimpleNamespace(
+            value=[_guest("uid-a", display_name="Other", email="o@x.test")],
+            odata_next_link="https://graph/next",
+        )
+    )
+    members.with_url.return_value.get = AsyncMock(
+        return_value=SimpleNamespace(value=[_guest()], odata_next_link=None)
+    )
+
+    payload = _draft(cfg, "hi @[Pinheiro, Rodrigo]")
+
+    assert [p["email"] for p in payload["notifies"]["people"]] == [
+        "Rodrigo.Pinheiro@pccairframe.com"
+    ]
+
+
+def test_a_member_list_too_long_to_read_whole_refuses_instead_of_guessing(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A same-named guest on an unread page would make one match look unique.
+    client = _channel_client(monkeypatch)
+    _people(monkeypatch, LookupError("no people match for 'x'"))
+    members = client.teams.by_team_id.return_value.members
+    members.get = AsyncMock(
+        return_value=SimpleNamespace(value=[_guest()], odata_next_link="https://graph/next")
+    )
+    members.with_url.return_value.get = AsyncMock(
+        return_value=SimpleNamespace(value=[_guest()], odata_next_link="https://graph/next")
+    )
+
+    with pytest.raises(LookupError, match=r"no people match.*more members than can be searched"):
+        _draft(cfg, "hi @[Pinheiro, Rodrigo]")
+
+
+def test_two_team_members_with_one_display_name_fail_closed(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _channel_client(monkeypatch)
+    _people(monkeypatch, LookupError("no people match for 'x'"))
+    _members(client, _guest(), _guest("uid-two", email="rodrigo.two@other.test"))
+
+    with pytest.raises(ValueError, match=r"matches 2 members.*rodrigo.two@other.test"):
+        _draft(cfg, "hi @[Pinheiro, Rodrigo]")
+
+
+def test_a_member_without_an_account_id_cannot_be_mentioned(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _channel_client(monkeypatch)
+    _people(monkeypatch, LookupError("no people match for 'x'"))
+    _members(client, _guest(user_id=None))
+
+    with pytest.raises(LookupError, match="no people match"):
+        _draft(cfg, "hi @[Pinheiro, Rodrigo]")
+
+
+def test_a_private_channel_looks_in_its_own_members(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _channel_client(monkeypatch)
+    client.teams.by_team_id.return_value.channels.get = AsyncMock(
+        return_value=SimpleNamespace(
+            value=[
+                SimpleNamespace(
+                    id="c1",
+                    display_name="General",
+                    description=None,
+                    membership_type=SimpleNamespace(value="private"),
+                )
+            ]
+        )
+    )
+    _people(monkeypatch, LookupError("no people match for 'x'"))
+    team_read = _members(client)  # the team's members do not include the guest
+    _members(client, _guest(), private=True)
+
+    payload = _draft(cfg, "hi @[Pinheiro, Rodrigo]")
+
+    assert [p["email"] for p in payload["notifies"]["people"]] == [
+        "Rodrigo.Pinheiro@pccairframe.com"
+    ]
+    team_read.assert_not_awaited()
 
 
 def test_an_email_in_the_brackets_is_looked_up_by_email(

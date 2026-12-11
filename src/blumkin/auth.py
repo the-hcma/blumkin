@@ -114,6 +114,15 @@ CHANNEL_FILES_SCOPES = [
     "Files.ReadWrite.All",
 ]
 
+# Mentioning a guest (issue #936). Guests are not in the directory search, so `channel draft`
+# reads the members of the team (TeamMember.Read.All) or of a private or shared channel
+# (ChannelMember.Read.All). Both need tenant admin consent, so the toggle
+# (`channel_member_scopes`) is separate from the channel read scopes it implies.
+CHANNEL_MEMBER_SCOPES = [
+    "ChannelMember.Read.All",
+    "TeamMember.Read.All",
+]
+
 
 class MissingScopeError(AuthError):
     """The stored grant does not cover every scope this build requests.
@@ -149,6 +158,7 @@ WO1162425_SCOPES = [
 PERSONAL_ACCOUNT_UNSUPPORTED_SCOPES = frozenset(
     {
         "Channel.ReadBasic.All",
+        "ChannelMember.Read.All",
         "ChannelMessage.Read.All",
         "ChannelMessage.ReadWrite",
         "ChannelMessage.Send",
@@ -158,6 +168,7 @@ PERSONAL_ACCOUNT_UNSUPPORTED_SCOPES = frozenset(
         "OnlineMeetings.ReadWrite",
         "People.Read",
         "Team.ReadBasic.All",
+        "TeamMember.Read.All",
         "User.ReadBasic.All",
     }
 )
@@ -311,6 +322,8 @@ def effective_scopes(config: BlumkinConfig | None = None) -> list[str]:
         scopes.extend(CHANNEL_EDIT_SCOPES)
     if cfg.channel_files_scopes:
         scopes.extend(CHANNEL_FILES_SCOPES)
+    if cfg.channel_member_scopes:
+        scopes.extend(CHANNEL_MEMBER_SCOPES)
     if cfg.files_scopes:
         scopes.extend(FILES_SCOPES)
     if cfg.directory_scopes:
@@ -329,20 +342,26 @@ def channel_scope_report(cfg: BlumkinConfig, granted: Iterable[str]) -> dict[str
     """
     if cfg.provider is not ProviderKind.MICROSOFT or cfg.account_type == "personal":
         return {"applicable": False}
-    channel_scopes = {*CHANNEL_SCOPES, *CHANNEL_WRITE_SCOPES, *CHANNEL_EDIT_SCOPES}
+    channel_scopes = {
+        *CHANNEL_SCOPES,
+        *CHANNEL_WRITE_SCOPES,
+        *CHANNEL_EDIT_SCOPES,
+        *CHANNEL_MEMBER_SCOPES,
+    }
     requested = [s for s in effective_scopes(cfg) if s in channel_scopes]
     held = {s.casefold() for s in granted}  # scope names compare case-insensitively
     missing = [s for s in requested if s.casefold() not in held]
     if not requested:
         step = (
-            "off: set channel_scopes = true (read), channel_write_scopes = true (post) or "
-            "channel_edit_scopes = true (edit and delete your own posts)"
+            "off: set channel_scopes = true (read), channel_write_scopes = true (post), "
+            "channel_edit_scopes = true (edit and delete your own posts) or "
+            "channel_member_scopes = true (mention a guest)"
         )
     elif missing:
         step = (
-            "run `blumkin auth login` to consent; ChannelMessage.Read.All and "
-            "ChannelMessage.ReadWrite need tenant admin consent, so ask the admin first if the "
-            "sign-in is refused"
+            "run `blumkin auth login` to consent; ChannelMessage.Read.All, "
+            "ChannelMessage.ReadWrite, TeamMember.Read.All and ChannelMember.Read.All need "
+            "tenant admin consent, so ask the admin first if the sign-in is refused"
         )
     else:
         step = None
@@ -354,6 +373,7 @@ def channel_scope_report(cfg: BlumkinConfig, granted: Iterable[str]) -> dict[str
         "read_toggle": cfg.channel_scopes,
         "requested": requested,
         "edit_toggle": cfg.channel_edit_scopes,
+        "member_toggle": cfg.channel_member_scopes,
         "write_toggle": cfg.channel_write_scopes,
     }
 
@@ -438,6 +458,7 @@ def status_dict(config: BlumkinConfig | None = None) -> dict[str, Any]:
         "channel_scopes": cfg.channel_scopes,
         "channel_edit_scopes": cfg.channel_edit_scopes,
         "channel_files_scopes": cfg.channel_files_scopes,
+        "channel_member_scopes": cfg.channel_member_scopes,
         "channel_write_scopes": cfg.channel_write_scopes,
         "directory_scopes": cfg.directory_scopes,
         "config_dir": str(cfg.config_dir),
