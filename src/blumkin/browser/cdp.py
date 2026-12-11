@@ -4242,25 +4242,30 @@ _MATCH_INFO_JS = (
 
 #: Whether a file input is hidden, zero-size, invisible or out of sight (a drop zone's input
 #: often is one: `display: none`, a 1px box, `opacity: 0`, a clip, a box an ancestor cuts off, or
-#: one placed far off the document's top or left edge, where nothing can scroll to it). An
+#: one placed beyond the document's top or left edge, where nothing can scroll to it). An
 #: ancestor cuts a box off on an axis only when its overflow there is `hidden` or `clip` (a
-#: scrollable one can be scrolled to it) and the box lies wholly beyond it on that axis. An
-#: absolutely positioned input is cut off only by its containing block or an ancestor that
-#: contains that block; a clipping ancestor between the two does not cut it, and a fixed one is
-#: cut off by none. Boxes are compared in viewport coordinates.
+#: scrollable one can be scrolled to it) and the box lies wholly beyond it on that axis, and only
+#: when it is part of the box's containing-block chain: any ancestor for an in-flow box, a
+#: positioned or transformed one for an absolute box, and a transformed one for a fixed box,
+#: where "transformed" means `transform`, `filter`, `perspective`, `contain` of paint, layout,
+#: strict or content, or a `will-change` of one of those. Each containing block then continues
+#: the chain by its own position. Boxes are compared in viewport coordinates.
 _UPLOAD_INFO_JS = (
     "(e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e); "
     "const cut = (v) => v === 'hidden' || v === 'clip'; "
-    "let faded = false; let clipped = false; let loose = false; "
-    "for (let n = e; n && n.nodeType === 1; n = n.parentElement) "
+    "const moved = (t) => t.transform !== 'none' || t.filter !== 'none' "
+    "|| t.perspective !== 'none' || /paint|layout|strict|content/.test(t.contain) "
+    "|| /transform|perspective|filter/.test(t.willChange); "
+    "let faded = parseFloat(s.opacity) === 0; let clipped = false; let mode = s.position; "
+    "for (let n = e.parentElement; n && n.nodeType === 1; n = n.parentElement) "
     "{ const ns = getComputedStyle(n); if (parseFloat(ns.opacity) === 0) faded = true; "
-    "if (n !== e && n !== document.documentElement && (!loose || ns.position !== 'static')) "
-    "{ const c = n.getBoundingClientRect(); "
+    "const holds = mode === 'fixed' ? moved(ns) "
+    "         : mode === 'absolute' ? ns.position !== 'static' || moved(ns) : true; "
+    "if (!holds || n === document.documentElement) continue; "
+    "const c = n.getBoundingClientRect(); "
     "if ((cut(ns.overflowX) && (r.right <= c.left || r.left >= c.right)) "
-    "|| (cut(ns.overflowY) && (r.bottom <= c.top || r.top >= c.bottom))) clipped = true; } "
-    "if (n !== e && loose && ns.position !== 'static') loose = false; "
-    "if (ns.position === 'absolute') loose = true; "
-    "if (ns.position === 'fixed') break; } "
+    "|| (cut(ns.overflowY) && (r.bottom <= c.top || r.top >= c.bottom))) clipped = true; "
+    "mode = ns.position; } "
     "const doc = document.documentElement.getBoundingClientRect(); "
     "const offPage = r.right <= doc.left || r.bottom <= doc.top; "
     "const inputHidden = !(e.offsetWidth || e.offsetHeight || e.getClientRects().length) "
