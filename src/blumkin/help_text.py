@@ -1724,14 +1724,15 @@ itself is still on the command line (shell history, `ps`), so use `--receipt-ref
 off. The result then says `attached` (whether the page holds the intended file) and `persisted`,
 never a file name. All the folder, host, regular-file and single-link rules apply unchanged.
 
-`ok` only means the file was handed to the input. The command then waits half a second and
-reads what the page shows: `persisted` is `shown` (the file's name is on the page near the
-field), `missing` (a re-render dropped it) or `unknown` (the input holds it but the page does
-not show it), `files_held` lists the names the input holds, and `input_hidden` flags a hidden
-or zero-size input, such as a drop zone's, which may not be the one the form saves. A `warnings`
-list says what to check. On a form that re-renders after a field changes (Oracle ADF, for
-one), set the file last: fill the row's other fields first, because a later edit of the same
-row loses a file chosen earlier.
+`ok` only means the file was handed to the input. The command then waits half a second and reads
+what the page shows: `persisted` is `shown` (the file's name is on the page near the field),
+`missing` (a re-render dropped it), `input` (a visible native file input holds it, and
+`files_held` is the evidence) or `unknown` (a hidden input, a custom widget's, holds it but the
+page does not show it), `files_held` lists the names the input holds, and `input_hidden` flags a
+hidden, zero-size or out-of-sight input (cut off by an ancestor or outside the page), such as a
+drop zone's, which may not be the one the form saves. A `warnings` list says what to check. On a
+form that re-renders after a field changes (Oracle ADF, for one), set the file last: fill the
+row's other fields first, because a later edit of the same row loses a file chosen earlier.
 After the action the page is given a moment to settle (bounded, never an error) and the
 result says `settled`, `url` and `heading` (page text, untrusted; a private upload reports only
 `settled`); `--no-settle` skips that wait.

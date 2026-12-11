@@ -3459,12 +3459,24 @@ def test_upload_reports_what_the_page_shows_of_the_file(
     assert "warnings" not in payload
 
 
+def test_a_native_input_holding_the_file_reports_it_without_a_warning(
+    raw: _Raw, _config_dir: Path, tmp_path: Path
+) -> None:
+    raw.upload_result = UploadObservation("input", False, ("r.png",))
+
+    payload = _json(_run(*_upload_args(_config_dir, tmp_path)))
+
+    assert payload["persisted"] == "input" and payload["attached"] is True
+    assert payload["files_held"] == ["r.png"]
+    assert "warnings" not in payload
+
+
 @pytest.mark.parametrize(
     ("seen", "needle"),
     [
         (UploadObservation("missing", False, ()), "set the file last"),
         (UploadObservation("unknown", False, ("r.png",)), "does not show its name"),
-        (UploadObservation("shown", True, ("r.png",)), "hidden or zero-size"),
+        (UploadObservation("shown", True, ("r.png",)), "out of sight"),
     ],
 )
 def test_upload_warns_when_the_page_does_not_plainly_show_the_file(
@@ -3489,6 +3501,18 @@ def test_upload_text_output_says_what_the_page_shows_and_warns(
     assert "uploaded" in result.output
     assert "the page shows the file: missing" in result.output
     assert "warning:" in result.output
+
+
+def test_upload_text_output_for_a_native_input_says_the_input_holds_the_file(
+    raw: _Raw, _config_dir: Path, tmp_path: Path
+) -> None:
+    raw.upload_result = UploadObservation("input", False, ("r.png",))
+
+    result = CliRunner().invoke(main, _upload_args(_config_dir, tmp_path))
+
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    assert "the file input holds the file" in result.output
+    assert "warning:" not in result.output
 
 
 # --------------------------------------------------------------------------- sign-in (#616)

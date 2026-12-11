@@ -368,14 +368,20 @@ class UploadObservation:
 
     `persisted` is `shown` when the file's name appears on the page near the field, `missing`
     when the field was dropped by a re-render (or lost the file) and the name is nowhere on
-    the page, and `unknown` when the input holds the file but the page does not display it (or
-    the page could not be read). `input_hidden` flags a hidden or zero-size input, such as a
-    drop zone's, which may not be the one the form saves. `files` are the names it holds.
+    the page, `input` when a visible native input holds the file (the browser's own widget
+    shows its name, so `files` is the evidence), and `unknown` when a hidden input, a custom
+    widget's, holds it but the page does not display it (or the page could not be read).
+    `input_hidden` flags a hidden or zero-size input, such as a drop zone's, which may not be
+    the one the form saves (it also covers an input an ancestor cuts off or the page puts
+    outside the document). `files` are the names it holds.
     """
 
     persisted: str
     input_hidden: bool = False
     files: tuple[str, ...] = ()
+    #: Whether the input holds a file of exactly the name that was set, compared on the raw
+    #: names the browser reports; `None` when the page could not be read.
+    holds_intended: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2327,7 +2333,11 @@ class PlaywrightDriver:
                 locator = self._field(scope, label, target)
                 self._still_allowed(scope, target)
                 handle = locator.element_handle(timeout=self._timeout_ms)
-                hidden = self._probe(handle, _UPLOAD_INFO_JS) is True
+                hidden_probe = self._probe(handle, _UPLOAD_INFO_JS)
+                hidden = hidden_probe is True
+                # Only a probe that answered "not hidden" makes the input's own file list the
+                # evidence; a probe the page refused says nothing, so the result stays unknown.
+                visible = hidden_probe is False
                 before = self._probe(handle, _UPLOAD_COUNT_JS, resolved.name)
                 # Through the handle the probes read: a form that swaps the input in between
                 # would otherwise receive the file while the replaced one is observed.
@@ -2346,7 +2356,7 @@ class PlaywrightDriver:
                     raise self._action_error(
                         f"wait after uploading to the field labelled {label!r}", exc
                     ) from exc
-            return self._observe_upload(handle, resolved.name, hidden, before)
+            return self._observe_upload(handle, resolved.name, hidden, before, visible=visible)
         finally:
             self._uploading = False
 
@@ -3253,7 +3263,7 @@ class PlaywrightDriver:
         return base.nth(target.nth - 1)
 
     def _observe_upload(
-        self, handle: Any, name: str, hidden: bool, before: Any
+        self, handle: Any, name: str, hidden: bool, before: Any, *, visible: bool = False
     ) -> UploadObservation:
         """Give the page a moment to re-render, then read what it shows of the file.
 
@@ -3277,13 +3287,25 @@ class PlaywrightDriver:
         if isinstance(before, dict):
             key = "near" if state.get("connected") else "body"
             shown = _count(state.get(key)) > _count(before.get(key))
+        # An input's change handler may hide it after the file is set, so look again.
+        after = self._probe(handle, _UPLOAD_INFO_JS)
+        hidden = hidden or after is True
+        # The names the input holds, as the browser reports them, against the file's own name:
+        # the cleaned copies in `files` are for display and are never compared.
+        raw = [str(item) for item in list(state.get("files") or ())[:_MAX_FILES]]
+        holds_it = name in raw
         if shown:
             persisted = "shown"
         elif not state.get("connected") or not files:
             persisted = "missing"
+        elif visible and after is False and holds_it:
+            # A visible native file input shows its file's name only in the browser's own
+            # widget, which no page text carries: the input's own file list, holding the file
+            # that was set, is the evidence (#941).
+            persisted = "input"
         else:
             persisted = "unknown"
-        return UploadObservation(persisted, hidden, files)
+        return UploadObservation(persisted, hidden, files, holds_it)
 
     def _probe(self, handle: Any, script: str, arg: Any = None) -> Any:
         """Evaluate a read-only script on an element; None when the page refuses."""
@@ -4219,23 +4241,80 @@ _MATCH_INFO_JS = (
     "return {role: role, name: name.trim(), visible: visible}; }"
 )
 
-#: Whether a file input is hidden, zero-size or invisible (a drop zone's input often is one:
-#: `display: none`, a 1px box, `opacity: 0` or a clip).
+#: Whether a file input is hidden, zero-size, invisible or out of sight (a drop zone's input
+#: often is one: `display: none`, a 1px box, `opacity: 0`, a clip, a box an ancestor cuts off, or
+#: one placed beyond the document's top or left edge, where nothing can scroll to it). An
+#: ancestor cuts a box off on an axis only when its overflow there is `hidden` or `clip` and the
+#: box lies wholly beyond it on that axis, and only when it is part of the box's containing-block
+#: chain: any ancestor for an in-flow box, a positioned or transformed one for an absolute box,
+#: and a transformed one for a fixed box. "Transformed" means `transform`, `translate`,
+#: `rotate`, `scale`, `filter`, `backdrop-filter`, `perspective`, `contain` of paint, layout,
+#: strict or content, or a `will-change` naming one of
+#: those. An ancestor on the way that scrolls on an axis (`auto` or `scroll`) can bring the box
+#: into view there, so from then on that scroller's own box stands for the input on that axis;
+#: a clipping ancestor narrows the box to what it leaves, so the next one is judged against that.
+#: A `clip-path` on the input or an ancestor hides it only when it leaves nothing of the input
+#: to see, so it is asked where the page hands a click at the input's centre (a clipped-out part
+#: gets none): the input, its label, or something inside either means it is seen; with the
+#: centre outside the viewport that cannot be asked, so a clipped input there counts as out of
+#: sight (a warning to check, never a silent pass). The walk
+#: climbs out of an open shadow root to its host. A box nothing but the viewport holds
+#: (`position: fixed`, with no transformed ancestor, or an absolute one in such a box) is out
+#: of sight when the input's own box (as a scroller on the way leaves it) lies outside the
+#: viewport on any side, since scrolling cannot reach it, even when a fixed ancestor that is
+#: itself in view holds it;
+#: any other box is out of sight beyond the document's top or left edge, judged by the bounds
+#: a scroller on the way leaves it. Boxes are compared in viewport coordinates.
 _UPLOAD_INFO_JS = (
     "(e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e); "
-    "let faded = false; "
-    "for (let n = e; n && n.nodeType === 1; n = n.parentElement) "
-    "{ if (parseFloat(getComputedStyle(n).opacity) === 0) faded = true; } "
+    "const cut = (v) => v === 'hidden' || v === 'clip'; "
+    "const roll = (v) => v === 'auto' || v === 'scroll'; "
+    "const up = (n) => n.parentElement || n.getRootNode().host || null; "
+    "const moved = (t) => t.transform !== 'none' || t.translate !== 'none' "
+    "|| t.rotate !== 'none' || t.scale !== 'none' || t.filter !== 'none' "
+    "|| (t.backdropFilter && t.backdropFilter !== 'none') || t.perspective !== 'none' "
+    "|| /paint|layout|strict|content/.test(t.contain) "
+    "|| /transform|translate|rotate|scale|perspective|filter/.test(t.willChange); "
+    "let faded = parseFloat(s.opacity) === 0; let clipped = false; let mode = s.position; "
+    "let shaped = !!s.clipPath && s.clipPath !== 'none'; "
+    "let bx = [r.left, r.right]; let by = [r.top, r.bottom]; "
+    "for (let n = up(e); n && n.nodeType === 1; n = up(n)) "
+    "{ const ns = getComputedStyle(n); if (parseFloat(ns.opacity) === 0) faded = true; "
+    "if (ns.clipPath && ns.clipPath !== 'none') shaped = true; "
+    "const holds = mode === 'fixed' ? moved(ns) "
+    "         : mode === 'absolute' ? ns.position !== 'static' || moved(ns) : true; "
+    "if (!holds || n === document.documentElement) continue; "
+    "const c = n.getBoundingClientRect(); "
+    "if (cut(ns.overflowX)) { if (bx[1] <= c.left || bx[0] >= c.right) clipped = true; "
+    "else bx = [Math.max(bx[0], c.left), Math.min(bx[1], c.right)]; } "
+    "if (cut(ns.overflowY)) { if (by[1] <= c.top || by[0] >= c.bottom) clipped = true; "
+    "else by = [Math.max(by[0], c.top), Math.min(by[1], c.bottom)]; } "
+    "if (roll(ns.overflowX)) bx = [c.left, c.right]; "
+    "if (roll(ns.overflowY)) by = [c.top, c.bottom]; "
+    "mode = ns.position; } "
+    "const doc = document.documentElement; const page = doc.getBoundingClientRect(); "
+    "const offPage = mode === 'fixed' "
+    "? (bx[1] <= 0 || by[1] <= 0 "
+    "|| bx[0] >= window.innerWidth || by[0] >= window.innerHeight) "
+    "  : (bx[1] <= page.left || by[1] <= page.top); "
+    "let shapedOut = false; "
+    "if (shaped) { const x = (r.left + r.right) / 2; const y = (r.top + r.bottom) / 2; "
+    "if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) shapedOut = true; "
+    "else { const root = e.getRootNode(); "
+    "const hit = root.elementFromPoint ? root.elementFromPoint(x, y) : null; "
+    "shapedOut = !(hit && (hit === e || e.contains(hit) "
+    "|| Array.from(e.labels || []).some((l) => l.contains(hit)))); } } "
     "const inputHidden = !(e.offsetWidth || e.offsetHeight || e.getClientRects().length) "
-    "|| s.visibility === 'hidden' || faded || r.width <= 1 || r.height <= 1 "
-    "|| (s.clipPath && s.clipPath !== 'none') || s.clip === 'rect(0px, 0px, 0px, 0px)'; "
+    "|| s.visibility === 'hidden' || faded || r.width <= 1 || r.height <= 1 || clipped "
+    "|| offPage || shapedOut || s.clip === 'rect(0px, 0px, 0px, 0px)'; "
     "return inputHidden; }"
 )
 
 #: How often a file's name is on the page: in the input's own row (a table row, list item,
-#: fieldset or group; with none, nothing local can be said and the result stays `unknown`) and
-#: on the whole page, compared ignoring case and spacing. Run before and after the file is set;
-#: a name that is only there already cannot vouch for the upload.
+#: fieldset or group; with none, nothing local can be said of the page, and the result is
+#: `input` for a visible input that holds the file, else `unknown`) and on the whole page,
+#: compared ignoring case and spacing. Run before and after the file is set; a name that is
+#: only there already cannot vouch for the upload.
 _UPLOAD_COUNT_HEAD = (
     "(e, name) => { "
     "const norm = (t) => String(t || '').normalize('NFC').replace(/\\s+/g, ' ').toLowerCase(); "

@@ -1009,7 +1009,10 @@ def _field_action(
     if payload.get("heading"):
         lines.append(f"  heading (page text, untrusted): {sanitize_terminal(payload['heading'])}")
     if "persisted" in payload:  # an upload: what the page shows of the file
-        lines.append(f"  the page shows the file: {payload['persisted']}")
+        if payload["persisted"] == "input":  # a native input: its own file list is the evidence
+            lines.append("  the file input holds the file (the browser's own widget shows it)")
+        else:
+            lines.append(f"  the page shows the file: {payload['persisted']}")
         if "attached" in payload:
             lines.append(f"  the intended file is attached: {payload['attached']}")
         lines.extend(

@@ -1959,7 +1959,10 @@ def upload_task(
         # are unknown (None), not a match or a miss.
         capped = len(intended) >= 100 or any(len(name) >= 100 for name in seen.files)
         unread = not seen.files and seen.persisted == "unknown"
-        payload["attached"] = None if capped or unread else intended in held
+        if seen.holds_intended is not None:  # the raw names were compared, exactly
+            payload["attached"] = seen.holds_intended
+        else:
+            payload["attached"] = None if capped or unread else intended in held
         if not private:
             payload["file"] = resolved.name
             payload["files_held"] = list(seen.files)
@@ -2129,10 +2132,12 @@ def _upload_warnings(seen: UploadObservation) -> list[str]:
             "the input holds the file but the page does not show its name: check the row "
             "before saving"
         )
+    # `input` (a visible native input that holds the file) needs no warning: the input's own
+    # file list is the evidence, and the browser's widget is what shows the name (#941).
     if seen.input_hidden:
         warnings.append(
-            "the file input is hidden or zero-size (a drop zone's input): it may not be the "
-            "one the form saves, so check the attachment after saving"
+            "the file input is hidden, zero-size or out of sight (a drop zone's input): it may "
+            "not be the one the form saves, so check the attachment after saving"
         )
     return warnings
 
