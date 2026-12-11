@@ -2006,7 +2006,10 @@ def verify_task(
         reading = driver.read_field(label, target)
         status = reading.status
         if status == "read":
-            status = "match" if field_matches(reading.value or "", expected) else "mismatch"
+            # A native select holds an option's value attribute (a number, on Oracle) and shows
+            # its text: the field holds what was asked for when either one is it (#933).
+            held = [reading.value or "", *([reading.shown] if reading.shown is not None else [])]
+            status = "match" if any(field_matches(h, expected) for h in held) else "mismatch"
         payload = _field_payload("verify", task, label, target, None, None)
         payload["ok"] = status == "match"
         payload["status"] = status

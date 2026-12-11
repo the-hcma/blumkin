@@ -17,6 +17,9 @@ _PAGE = """
 <label>Tokens <input autocomplete="section-b current-password" value="s3cret"></label>
 <label>Cleared <textarea id=cleared>12.50</textarea></label>
 <label>Long <input id=long></label>
+<label>Type <select id=type><option value="">-</option>
+<option value="14">Ground Transportation</option>
+<option value="15">Lodging</option><option value="16" id=wide>W</option></select></label>
 <label>Twin <input value="x"></label><label>Twin <input value="y"></label>
 """
 
@@ -49,5 +52,13 @@ def test_read_field_reports_each_outcome_in_a_real_page() -> None:
             cleared = driver.read_field("Cleared")
             assert (cleared.status, cleared.value) == ("read", "")
             assert driver.read_field("Nothing here").status == "missing"
+            page.select_option("#type", label="Ground Transportation")
+            chosen = driver.read_field("Type")
+            assert (chosen.value, chosen.shown) == ("14", "Ground Transportation")
+            assert driver.read_field("Card").shown is None
+            page.evaluate("document.getElementById('wide').label = 'a'.repeat(100001)")
+            page.select_option("#type", value="16")
+            wide = driver.read_field("Type")
+            assert (wide.status, wide.value, wide.shown) == ("read", "16", None)
         finally:
             browser.close()
