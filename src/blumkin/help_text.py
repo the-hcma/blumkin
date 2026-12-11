@@ -1085,10 +1085,12 @@ Expenses flow (`Create Report`, `Create Item`, `Save and Close`, `Manage Attachm
 a finalizing name (the task still never submits).
 The generic template is for any other web app: it needs `--host`, takes `--upload-dir` and
 `--form-url`, and writes only those (`allowed_hosts`, `upload_dirs`, `form_url`), so the task is
-in open mode: an ordinary link, tab, option or button can be clicked without declaring it, while a
-finalizing name stays refused in code, and a destructive or purchasing name on a button or menu
-item. Add `allowed_controls` to its table for strict mode; remove every control setting to return
-to open mode.
+in open mode: an ordinary link, tab, option or button can be clicked without declaring it. A
+control named like a finalizing action (`Submit`, `Send`, `Pay`, `Confirm`) is refused whatever it
+is. A destructive, purchasing or bulk name (`Delete`, `Remove`, `Purchase`, `Subscribe`, `Bulk`)
+is refused only on a button or menu item, so a link, tab or option of that name can still be
+clicked. Add `allowed_controls` to its table for strict mode; remove every control setting to
+return to open mode.
 """
 
 BROWSER_LAUNCH_EPILOG = """

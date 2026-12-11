@@ -131,9 +131,10 @@ TEMPLATES: dict[str, TaskTemplate] = {
             "of your app can be clicked without listing it. A control named like a finalizing "
             "action (`Submit`, `Send`, `Pay`, `Confirm`, `Approve` and the like) is refused "
             "whatever it is. A destructive, purchasing or bulk name (`Delete`, `Remove`, "
-            "`Discard`, `Purchase`, `Subscribe` and the like) is refused only on a button or "
-            "menu item, so a link, tab or option of that name can still be clicked. Blumkin has "
-            "no submit command: the user makes that click. A page's own background requests are "
+            "`Discard`, `Purchase`, `Subscribe`, `Bulk` and the like) is refused only on a "
+            "button or menu item, so a link, tab or option of that name can still be clicked. "
+            "Blumkin has no submit command: the user makes that click. A page's own background "
+            "requests are "
             "not blocked unless you add `block_background_writes = true`.",
             "To restrict the task to a list of controls instead, add `allowed_controls = [...]` "
             "to its table in config.toml; to go back to open mode, remove every control key "
