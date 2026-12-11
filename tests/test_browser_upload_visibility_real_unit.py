@@ -68,6 +68,12 @@ _PAGE = """
       style="${id === "host-cut" ? "position: relative; left: 400px" : ""}">`;
   }
 </script>
+<div style="position: fixed; transform: translateX(0); width: 20px; height: 20px; top: 0; left: 0">
+  <input id="fixed-in-fixed" type="file" style="position: fixed; left: 5000px; top: 0">
+</div>
+<div style="position: fixed; transform: translateX(0); width: 20px; height: 20px; top: 0; left: 0">
+  <input id="fixed-in-fixed-near" type="file" style="position: fixed; left: 2px; top: 2px">
+</div>
 <input id="wide" type="file" style="margin-left: 3000px">
 <div style="height: 3000px"></div>
 """
@@ -98,6 +104,8 @@ _PAGE = """
         ("fixed-below", True),  # fixed, below the viewport
         ("host-faded-input", True),  # in a shadow root under an opacity-0 host
         ("host-cut-input", True),  # in a shadow root whose host cuts it off
+        ("fixed-in-fixed", True),  # in view ancestor, but the input is far beyond the viewport
+        ("fixed-in-fixed-near", False),
         ("clipped", True),
         ("offscreen", True),
     ],

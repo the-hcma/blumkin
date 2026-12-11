@@ -4259,7 +4259,9 @@ _MATCH_INFO_JS = (
 #: sight (a warning to check, never a silent pass). The walk
 #: climbs out of an open shadow root to its host. A box nothing but the viewport holds
 #: (`position: fixed`, with no transformed ancestor, or an absolute one in such a box) is out
-#: of sight when it lies outside the viewport on any side, since scrolling cannot reach it;
+#: of sight when the input's own box (as a scroller on the way leaves it) lies outside the
+#: viewport on any side, since scrolling cannot reach it, even when a fixed ancestor that is
+#: itself in view holds it;
 #: any other box is out of sight beyond the document's top or left edge, judged by the bounds
 #: a scroller on the way leaves it. Boxes are compared in viewport coordinates.
 _UPLOAD_INFO_JS = (
@@ -4275,7 +4277,7 @@ _UPLOAD_INFO_JS = (
     "|| /transform|translate|rotate|scale|perspective|filter/.test(t.willChange); "
     "let faded = parseFloat(s.opacity) === 0; let clipped = false; let mode = s.position; "
     "let shaped = !!s.clipPath && s.clipPath !== 'none'; "
-    "let bx = [r.left, r.right]; let by = [r.top, r.bottom]; let last = r; "
+    "let bx = [r.left, r.right]; let by = [r.top, r.bottom]; "
     "for (let n = up(e); n && n.nodeType === 1; n = up(n)) "
     "{ const ns = getComputedStyle(n); if (parseFloat(ns.opacity) === 0) faded = true; "
     "if (ns.clipPath && ns.clipPath !== 'none') shaped = true; "
@@ -4287,11 +4289,11 @@ _UPLOAD_INFO_JS = (
     "if (cut(ns.overflowY) && (by[1] <= c.top || by[0] >= c.bottom)) clipped = true; "
     "if (roll(ns.overflowX)) bx = [c.left, c.right]; "
     "if (roll(ns.overflowY)) by = [c.top, c.bottom]; "
-    "mode = ns.position; last = c; } "
+    "mode = ns.position; } "
     "const doc = document.documentElement; const page = doc.getBoundingClientRect(); "
     "const offPage = mode === 'fixed' "
-    "? (last.right <= 0 || last.bottom <= 0 "
-    "|| last.left >= window.innerWidth || last.top >= window.innerHeight) "
+    "? (bx[1] <= 0 || by[1] <= 0 "
+    "|| bx[0] >= window.innerWidth || by[0] >= window.innerHeight) "
     "  : (bx[1] <= page.left || by[1] <= page.top); "
     "let shapedOut = false; "
     "if (shaped) { const x = (r.left + r.right) / 2; const y = (r.top + r.bottom) / 2; "
