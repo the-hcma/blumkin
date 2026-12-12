@@ -12679,12 +12679,14 @@ def secret_share(
         "agent's shell, and not with the `!` prefix, which gives no real terminal): "
         f"blumkin --profile {shlex.quote(config.profile)} secret share "
         f"--vault {shlex.quote(vault)} --item {shlex.quote(item)}"
-        + "".join(
-            # Only an email-shaped value is repeated: anything else might be typed by mistake.
-            f" --to {shlex.quote(r.strip()) if op_secrets.is_email(r) else 'EMAIL'}"
-            for r in recipients
+        # Recipients are never repeated: what looks like an address could be a pasted value, and
+        # the person types the real ones themselves.
+        + " --to EMAIL" * max(1, len(recipients))
+        + (
+            f" --expires {expires}"
+            if expires in op_secrets.SHARE_DURATIONS
+            else (" --expires DURATION" if expires is not None else "")
         )
-        + (f" --expires {expires}" if expires in op_secrets.SHARE_DURATIONS else "")
         + (" --single-view" if single_view else "")
         + (" --anyone" if anyone else "")
     )
@@ -12732,7 +12734,7 @@ def secret_share(
             )
         op_secrets.confirm_share(tty, plan)
         link = op_secrets.run_sync(
-            op_secrets.create_share(config, vault, plan),
+            op_secrets.create_share(config, vault, plan, deadline=time.monotonic() + remaining),
             link=True,
             timeout=remaining,
             wrote=True,

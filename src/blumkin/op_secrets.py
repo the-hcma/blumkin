@@ -318,6 +318,7 @@ class SharePlan:
     item_id: str
     item_title: str
     max_views: int | None
+    policy_marker: str
     recipients: tuple[str, ...]
     revision: str
     single_view: bool
@@ -563,9 +564,13 @@ async def create_share(
     vault: str,
     plan: SharePlan,
     *,
+    deadline: float | None = None,
     factory: ClientFactory | None = None,
 ) -> str:
     """Create the link for exactly the plan the person confirmed, and return it.
+
+    ``deadline`` is a `time.monotonic()` instant: if it has passed by the moment the request would
+    be sent, nothing is sent (a slow item read must not start a request nobody is waiting for).
 
     The vault and item are addressed by the confirmed ids, and the policy, expiry, view limit and
     recipients are derived again: if anything differs from what was confirmed nothing is created.
@@ -630,6 +635,12 @@ async def create_share(
             expire_after=sdk.ItemShareDuration(SHARE_DURATIONS[plan.expires]),
             one_time_only=plan.single_view,
         )
+        if deadline is not None and time.monotonic() >= deadline:
+            raise SecretError(
+                KIND_FAILED,
+                "1Password did not answer in time, so no link was created.",
+                hint="Unlock the 1Password desktop app (or check the network), then retry.",
+            )
         creating = True
         link = await asyncio.wait_for(
             client.items.shares.create(full, policy, params), TIMEOUT_SECONDS
@@ -669,6 +680,8 @@ def is_email(text: str) -> bool:
     address = text.strip()
     if not 3 <= len(address) <= EMAIL_MAX_LENGTH or any(c.isspace() for c in address):
         return False
+    if "://" in address or any(c in address for c in "/\\:;,<>()[]{}\"'`"):
+        return False  # a pasted URI or connection string, not an address
     local, at, domain = address.partition("@")
     if not at or not local or "@" in domain:
         return False
@@ -1301,6 +1314,15 @@ async def _resolve_vault(client: Any, vault: str) -> tuple[str, str]:
     )
 
 
+def _policy_marker(policy: Any) -> str:
+    """A fingerprint of the whole account sharing policy, so any change while confirming (the
+    file-sharing rules included) is noticed, not only the fields the plan happens to show."""
+    dump = getattr(policy, "model_dump_json", None)
+    if callable(dump):
+        return str(dump())
+    return repr(sorted(vars(policy).items(), key=lambda item: item[0]))
+
+
 def _revision(overview: Any) -> str:
     """The item's last-change marker, so an edit made while a person confirms is noticed."""
     return str(getattr(overview, "updated_at", "") or "")
@@ -1466,6 +1488,7 @@ async def _share_prepare(
         item_id=item_id,
         item_title=item_title,
         max_views=max_views,
+        policy_marker=_policy_marker(policy),
         recipients=described,
         revision=revision,
         single_view=single_view or max_views == 1,

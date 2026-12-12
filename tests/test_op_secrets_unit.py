@@ -1859,6 +1859,7 @@ class _Policy:
         self.default_expiry = default_expiry
         self.max_views = max_views
         self.allowed_types = list(types)
+        self.files_allowed = False
 
 
 class _ShareClient(_FakeClient):
@@ -1962,7 +1963,7 @@ def test_share_creates_a_link_for_a_verified_recipient_and_prints_it_once(
     _share_env(tmp_path, monkeypatch, client, tty=tty)
     result = CliRunner().invoke(main, _share_args("--to", "alex@example.com"))
     assert result.exit_code == EXIT_SUCCESS, result.output
-    assert _LINK in result.output and "capability" in result.output
+    assert result.stdout.splitlines().count(_LINK) == 1 and "capability" in result.output
     assert _FAKE_VALUE not in result.output + " ".join(tty.shown)
     assert client.validated and all(v == ["alex@example.com"] for v in client.validated)
     params = client.shared[0]
@@ -2657,3 +2658,84 @@ def test_an_exhausted_budget_refuses_before_any_prompt(
     result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
     assert result.exit_code != EXIT_SUCCESS and client.shared == []
     assert tty.prompts == [] and tty.shown == []  # nobody was asked to confirm
+
+
+def test_the_non_tty_hint_never_repeats_a_recipient_and_keeps_only_a_valid_expiry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _ShareClient()
+    _share_env(tmp_path, monkeypatch, client, tty=None)
+    uri = "postgres://user:hunter2xyz@db.example.com/app"
+    for flags in ([], ["--json"]):
+        bad = CliRunner().invoke(main, _share_args("--to", uri, "--expires", "1H", *flags))
+        assert "hunter2xyz" not in bad.output and "alex" not in bad.output
+        assert "--to EMAIL" in bad.output or "--json" in flags
+    shown = CliRunner().invoke(main, _share_args("--to", "alex@example.com", "--expires", "1H"))
+    assert "alex@example.com" not in shown.output  # not even a well-formed address is repeated
+    assert "--expires DURATION" in shown.output and "1H" not in shown.output
+    good = CliRunner().invoke(main, _share_args("--to", "alex@example.com", "--expires", "1h"))
+    assert "--expires 1h" in good.output
+
+
+def test_a_connection_string_is_not_taken_for_a_recipient(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    uri = "postgres://user:hunter2xyz@db.example.com/app"
+    assert not op_secrets.is_email(uri)
+    with pytest.raises(op_secrets.SecretError) as caught:
+        op_secrets.check_share_request([uri], None, anyone=False)
+    assert "hunter2xyz" not in caught.value.message + (caught.value.hint or "")
+    assert op_secrets.is_email("alex.smith+tag@example.co.uk")
+
+
+@pytestmark_share
+def test_a_change_to_any_part_of_the_account_policy_stops_the_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _ShareClient()
+    _share_env(tmp_path, monkeypatch, client, tty=None)
+    tty = _FakeTty()
+
+    def answer(prompt: str) -> str:
+        client.policy.files_allowed = True  # a field the plan does not show changes
+        return "yes"
+
+    monkeypatch.setattr(
+        op_secrets,
+        "real_tty",
+        lambda **_kw: op_secrets.Tty(ask=answer, ask_hidden=lambda p: "", write=tty.shown.append),
+    )
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code != EXIT_SUCCESS and client.shared == []
+    assert "changed while you were confirming" in result.output
+
+
+@pytestmark_share
+def test_no_request_is_sent_if_the_deadline_passed_during_the_item_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _config()
+    client = _ShareClient()
+    plan = asyncio.run(
+        op_secrets.prepare_share(
+            config,
+            "Engineering",
+            "deploy key",
+            ["a@example.com"],
+            None,
+            anyone=False,
+            single_view=False,
+            factory=_factory(client),
+        )
+    )
+    with pytest.raises(op_secrets.SecretError) as caught:
+        asyncio.run(
+            op_secrets.create_share(
+                config,
+                "Engineering",
+                plan,
+                deadline=time.monotonic() - 1,
+                factory=_factory(client),
+            )
+        )
+    assert client.shared == [] and "no link was created" in caught.value.message
