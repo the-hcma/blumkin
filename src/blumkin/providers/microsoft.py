@@ -46,6 +46,14 @@ from blumkin.skills.channel import (
     team_list,
 )
 from blumkin.skills.channel_files import channel_files_list, channel_files_mkdir
+from blumkin.skills.channel_manage import (
+    channel_create,
+    channel_members_add,
+    channel_members_list,
+    channel_members_remove,
+    channel_members_set_role,
+    team_members_list,
+)
 from blumkin.skills.chat import (
     chat_attachments_download,
     chat_attachments_list,
@@ -544,6 +552,53 @@ class MicrosoftWorkspaceProvider:
         return await channel_files_mkdir(
             team=team, channel=channel, path=path, drive_id=drive_id, config=self._config
         )
+
+    async def channel_create(
+        self,
+        *,
+        team: str,
+        name: str,
+        description: str | None = None,
+        kind: str = "standard",
+        owner: str | None = None,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        return await channel_create(
+            team=team,
+            name=name,
+            description=description,
+            kind=kind,
+            owner=owner,
+            dry_run=dry_run,
+            config=self._config,
+        )
+
+    async def channel_members_list(self, *, team: str, channel: str) -> dict[str, Any]:
+        return await channel_members_list(team=team, channel=channel, config=self._config)
+
+    async def channel_members_add(
+        self, *, team: str, channel: str, user: str, role: str = "member", dry_run: bool = False
+    ) -> dict[str, Any]:
+        return await channel_members_add(
+            team=team, channel=channel, user=user, role=role, dry_run=dry_run, config=self._config
+        )
+
+    async def channel_members_remove(
+        self, *, team: str, channel: str, user: str, dry_run: bool = False
+    ) -> dict[str, Any]:
+        return await channel_members_remove(
+            team=team, channel=channel, user=user, dry_run=dry_run, config=self._config
+        )
+
+    async def channel_members_set_role(
+        self, *, team: str, channel: str, user: str, role: str, dry_run: bool = False
+    ) -> dict[str, Any]:
+        return await channel_members_set_role(
+            team=team, channel=channel, user=user, role=role, dry_run=dry_run, config=self._config
+        )
+
+    async def team_members_list(self, *, team: str) -> dict[str, Any]:
+        return await team_members_list(team=team, config=self._config)
 
     async def channel_thread(self, *, team: str, channel: str, message_id: str) -> dict[str, Any]:
         return await channel_thread(

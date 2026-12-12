@@ -62,6 +62,19 @@ CHANNEL_EDIT_SKILLS: frozenset[str] = frozenset(
 # admin consent), so it is separate from the chat-file read and OneDrive toggles.
 CHANNEL_FILES_SKILLS: frozenset[str] = frozenset({"channel.files.list", "channel.files.mkdir"})
 
+# Skills that need the Microsoft `channel_manage_scopes` opt-in (issue #942): creating a channel
+# and reading or changing its members, plus a team's own member list.
+CHANNEL_MANAGE_SKILLS: frozenset[str] = frozenset(
+    {
+        "channel.create",
+        "channel.members.add",
+        "channel.members.list",
+        "channel.members.remove",
+        "channel.members.set-role",
+        "team.members.list",
+    }
+)
+
 # Skills gated on `wo1162425_scopes` (Microsoft add-on grant). `mail.auto-reply` is
 # gated only when it is actually changing a setting - handled in the dispatch layer.
 WO1162425_SKILLS: frozenset[str] = frozenset(
@@ -86,6 +99,7 @@ PERSONAL_ACCOUNT_UNSUPPORTED_SKILLS: frozenset[str] = frozenset(
     {
         "channel.attachments",
         "channel.attachments.download",
+        "channel.create",
         "channel.delete",
         "channel.draft",
         "channel.edit",
@@ -93,6 +107,10 @@ PERSONAL_ACCOUNT_UNSUPPORTED_SKILLS: frozenset[str] = frozenset(
         "channel.files.list",
         "channel.files.mkdir",
         "channel.last",
+        "channel.members.add",
+        "channel.members.list",
+        "channel.members.remove",
+        "channel.members.set-role",
         "channel.list",
         "channel.react",
         "channel.send",
@@ -113,6 +131,7 @@ PERSONAL_ACCOUNT_UNSUPPORTED_SKILLS: frozenset[str] = frozenset(
         "meeting.transcription",
         "people.resolve",
         "team.list",
+        "team.members.list",
     }
 )
 
@@ -849,6 +868,46 @@ SKILLS: list[SkillSpec] = [
         ],
     ),
     SkillSpec(
+        id="channel.create",
+        cli=["blumkin", "channel", "create"],
+        summary=(
+            "Create a standard or private channel in a team; --dry-run shows the plan (requires "
+            "channel_manage_scopes; Microsoft only)"
+        ),
+        mutates=True,
+        notifies_others=False,
+        scopes=["Channel.Create"],
+        args=[
+            {"name": "--description", "required": False, "type": "string"},
+            {
+                "name": "--dry-run",
+                "required": False,
+                "type": "flag",
+                "note": "say what would change; change nothing",
+            },
+            {
+                "name": "--kind",
+                "required": False,
+                "type": "string",
+                "note": "standard (default) or private",
+            },
+            {"name": "--name", "required": True, "type": "string"},
+            {
+                "name": "--owner",
+                "required": False,
+                "type": "string",
+                "note": "private only: user id or UPN, default you",
+            },
+            {
+                "name": "--team",
+                "required": True,
+                "type": "string",
+                "note": "name or id of a team you belong to; refuses if several match",
+            },
+            {"name": "--yes", "required": True, "type": "flag"},
+        ],
+    ),
+    SkillSpec(
         id="channel.delete",
         cli=["blumkin", "channel", "delete"],
         summary=(
@@ -1109,6 +1168,132 @@ SKILLS: list[SkillSpec] = [
                 "type": "string",
                 "note": "name or id of a team you belong to; refuses if several match",
             },
+        ],
+    ),
+    SkillSpec(
+        id="channel.members.add",
+        cli=["blumkin", "channel", "members", "add"],
+        summary=(
+            "Add a person to a channel as member or owner; --dry-run shows the plan (requires "
+            "channel_manage_scopes; Microsoft only)"
+        ),
+        mutates=True,
+        notifies_others=True,
+        scopes=["ChannelMember.ReadWrite.All"],
+        args=[
+            {"name": "--channel", "required": True, "type": "string", "note": "name or id"},
+            {
+                "name": "--dry-run",
+                "required": False,
+                "type": "flag",
+                "note": "say what would change; change nothing",
+            },
+            {
+                "name": "--role",
+                "required": False,
+                "type": "string",
+                "note": "member (default) or owner",
+            },
+            {
+                "name": "--team",
+                "required": True,
+                "type": "string",
+                "note": "name or id of a team you belong to; refuses if several match",
+            },
+            {
+                "name": "--user",
+                "required": True,
+                "type": "string",
+                "note": "user id or sign-in name (UPN); a mail address that differs is refused",
+            },
+            {"name": "--yes", "required": True, "type": "flag"},
+        ],
+    ),
+    SkillSpec(
+        id="channel.members.list",
+        cli=["blumkin", "channel", "members", "list"],
+        summary=(
+            "List a channel's members with roles (requires channel_manage_scopes; Microsoft only; "
+            "read-only)"
+        ),
+        mutates=False,
+        notifies_others=False,
+        scopes=["ChannelMember.ReadWrite.All"],
+        args=[
+            {"name": "--channel", "required": True, "type": "string", "note": "name or id"},
+            {
+                "name": "--team",
+                "required": True,
+                "type": "string",
+                "note": "name or id of a team you belong to; refuses if several match",
+            },
+        ],
+    ),
+    SkillSpec(
+        id="channel.members.remove",
+        cli=["blumkin", "channel", "members", "remove"],
+        summary=(
+            "Remove a member from a channel; --dry-run shows the plan (requires "
+            "channel_manage_scopes; Microsoft only)"
+        ),
+        mutates=True,
+        notifies_others=True,
+        scopes=["ChannelMember.ReadWrite.All"],
+        args=[
+            {"name": "--channel", "required": True, "type": "string", "note": "name or id"},
+            {
+                "name": "--dry-run",
+                "required": False,
+                "type": "flag",
+                "note": "say what would change; change nothing",
+            },
+            {
+                "name": "--team",
+                "required": True,
+                "type": "string",
+                "note": "name or id of a team you belong to; refuses if several match",
+            },
+            {
+                "name": "--user",
+                "required": True,
+                "type": "string",
+                "note": "user id or sign-in name; the member's email also matches",
+            },
+            {"name": "--yes", "required": True, "type": "flag"},
+        ],
+    ),
+    SkillSpec(
+        id="channel.members.set-role",
+        cli=["blumkin", "channel", "members", "set-role"],
+        summary=(
+            "Make a channel member an owner or a plain member; --dry-run shows the plan (requires "
+            "channel_manage_scopes; Microsoft only)"
+        ),
+        mutates=True,
+        notifies_others=True,
+        scopes=["ChannelMember.ReadWrite.All"],
+        args=[
+            {"name": "--channel", "required": True, "type": "string", "note": "name or id"},
+            {
+                "name": "--dry-run",
+                "required": False,
+                "type": "flag",
+                "note": "say what would change; change nothing",
+            },
+            {"name": "--role", "required": True, "type": "string", "note": "member or owner"},
+            {
+                "name": "--team",
+                "required": True,
+                "type": "string",
+                "note": "name or id of a team you belong to; refuses if several match",
+            },
+            {
+                "name": "--user",
+                "required": True,
+                "type": "string",
+                "note": "user id or sign-in name; the member's email also matches",
+            },
+            {"name": "--yes", "required": True, "type": "flag"},
         ],
     ),
     SkillSpec(
@@ -2899,6 +3084,25 @@ SKILLS: list[SkillSpec] = [
         notifies_others=False,
         scopes=["Team.ReadBasic.All"],
         args=[],
+    ),
+    SkillSpec(
+        id="team.members.list",
+        cli=["blumkin", "team", "members", "list"],
+        summary=(
+            "List a team's members with roles (requires channel_manage_scopes; Microsoft only; "
+            "read-only)"
+        ),
+        mutates=False,
+        notifies_others=False,
+        scopes=["TeamMember.Read.All"],
+        args=[
+            {
+                "name": "--team",
+                "required": True,
+                "type": "string",
+                "note": "name or id of a team you belong to; refuses if several match",
+            }
+        ],
     ),
 ]
 

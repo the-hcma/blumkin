@@ -429,6 +429,39 @@ class GoogleWorkspaceProvider:
     ) -> dict[str, Any]:
         return self._channels_unsupported("channel files mkdir")
 
+    async def channel_create(
+        self,
+        *,
+        team: str,
+        name: str,
+        description: str | None = None,
+        kind: str = "standard",
+        owner: str | None = None,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        return self._channels_unsupported("channel create")
+
+    async def channel_members_list(self, *, team: str, channel: str) -> dict[str, Any]:
+        return self._channels_unsupported("channel members list")
+
+    async def channel_members_add(
+        self, *, team: str, channel: str, user: str, role: str = "member", dry_run: bool = False
+    ) -> dict[str, Any]:
+        return self._channels_unsupported("channel members add")
+
+    async def channel_members_remove(
+        self, *, team: str, channel: str, user: str, dry_run: bool = False
+    ) -> dict[str, Any]:
+        return self._channels_unsupported("channel members remove")
+
+    async def channel_members_set_role(
+        self, *, team: str, channel: str, user: str, role: str, dry_run: bool = False
+    ) -> dict[str, Any]:
+        return self._channels_unsupported("channel members set role")
+
+    async def team_members_list(self, *, team: str) -> dict[str, Any]:
+        return self._channels_unsupported("team members list")
+
     async def channel_thread(self, *, team: str, channel: str, message_id: str) -> dict[str, Any]:
         return self._channels_unsupported("channel thread")
 

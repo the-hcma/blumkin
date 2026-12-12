@@ -98,6 +98,10 @@ class BlumkinConfig:
     # (or private or shared channel) it posts to, which Graph guards with TeamMember.Read.All and
     # ChannelMember.Read.All (both need tenant admin consent). It implies the read toggle.
     channel_member_scopes: bool = False
+    # Opt-in Microsoft add-on for creating a channel and managing its members (issue #942):
+    # Channel.Create, ChannelMember.ReadWrite.All and TeamMember.Read.All, which may need tenant
+    # admin consent. It implies the read toggle.
+    channel_manage_scopes: bool = False
     # Opt-in Microsoft add-on (User.ReadBasic.All, which a user can consent to alone): lets chat
     # drafts look up a guest's directory object id, so blumkin can start chats with guest
     # accounts (issue #862). Members are still bound by UPN.
@@ -572,6 +576,7 @@ def load_config(*, profile: str | None = None) -> BlumkinConfig:
         browser=_browser_config(file_data),
         channel_edit_scopes=_channel_edit_scopes_enabled(table),
         channel_files_scopes=_channel_files_scopes_enabled(table),
+        channel_manage_scopes=_strict_bool_key(table, "channel_manage_scopes"),
         channel_member_scopes=_channel_member_scopes_enabled(table),
         channel_scopes=(
             _channel_scopes_enabled(table)
@@ -579,6 +584,7 @@ def load_config(*, profile: str | None = None) -> BlumkinConfig:
             or _channel_edit_scopes_enabled(table)
             or _channel_files_scopes_enabled(table)
             or _channel_member_scopes_enabled(table)
+            or _strict_bool_key(table, "channel_manage_scopes")
         ),
         channel_write_scopes=_channel_write_scopes_enabled(table),
         client_id=client_id,

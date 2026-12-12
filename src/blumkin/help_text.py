@@ -2550,6 +2550,93 @@ downloaded). Pass the id of a post from `channel last --json`. Use the `download
 fetch the bytes.
 """
 
+CHANNEL_CREATE_EPILOG = """
+Examples:
+
+\b
+  blumkin channel create --team "Platform" --name "Project X" --kind private --dry-run
+\b
+  blumkin channel create --team "Platform" --name "Project X" --kind private --yes
+
+Needs `channel_manage_scopes = true` (Channel.Create, ChannelMember.ReadWrite.All and
+TeamMember.Read.All, which may need tenant admin consent). A private channel is created with an
+owner (you, or --owner). With --dry-run nothing is sent to Graph that writes; without it, --yes
+is required. Add people with `channel members add`.
+"""
+
+CHANNEL_MEMBERS_EPILOG = """
+Examples:
+
+\b
+  blumkin channel members list --team "Platform" --channel "Project X"
+\b
+  blumkin channel members add --team "Platform" --channel "Project X" \\
+    --user ana@example.com --dry-run
+\b
+  blumkin channel members add --team "Platform" --channel "Project X" \\
+    --user ana@example.com --yes
+\b
+  blumkin channel members set-role --team "Platform" --channel "Project X" \\
+    --user ana@example.com --role owner --yes
+\b
+  blumkin channel members remove --team "Platform" --channel "Project X" \\
+    --user ana@example.com --yes
+\b
+  blumkin team members list --team "Platform"
+
+Every write takes --dry-run (say what would change, change nothing) and otherwise needs --yes.
+A guest has to be in the team before a private channel: `team members list` shows who is.
+Needs `channel_manage_scopes = true`.
+"""
+
+_PEOPLE = 'blumkin channel members {} --team "Platform" --channel "Project X"'
+
+
+def _members_epilog(verb: str, tail: str, note: str) -> str:
+    return f"""
+Examples:
+
+\b
+  {_PEOPLE.format(verb)} {tail}
+
+{note}
+"""
+
+
+CHANNEL_MEMBERS_LIST_EPILOG = _members_epilog(
+    "list", "--json", "Roles are owner, member or guest. Needs `channel_manage_scopes = true`."
+)
+CHANNEL_MEMBERS_ADD_EPILOG = _members_epilog(
+    "add",
+    "--user ana@example.com --dry-run",
+    "Say --yes instead of --dry-run to add. Someone already in the channel is left alone. "
+    "A guest has to be in the team first (`team members list`).",
+)
+CHANNEL_MEMBERS_REMOVE_EPILOG = _members_epilog(
+    "remove",
+    "--user ana@example.com --dry-run",
+    "Matches a user id, an email or an exact display name; several matches ask for the id.",
+)
+CHANNEL_MEMBERS_SET_ROLE_EPILOG = _members_epilog(
+    "set-role",
+    "--user ana@example.com --role owner --dry-run",
+    "Say --yes instead of --dry-run to change it. The same role again changes nothing.",
+)
+TEAM_MEMBERS_EPILOG = """
+Examples:
+
+\b
+  blumkin team members list --team "Platform"
+"""
+TEAM_MEMBERS_LIST_EPILOG = """
+Examples:
+
+\b
+  blumkin team members list --team "Platform" --json
+
+Guests are marked `guest`. Needs `channel_manage_scopes = true`.
+"""
+
 CHANNEL_FILES_EPILOG = """
 Examples:
 
