@@ -274,6 +274,7 @@ fn dispatch(request: &Value, shutdown_requested: &AtomicBool, cache: &SecretCach
         Some("keychain_set") => handle_keychain_set(request, cache),
         Some("lock") => handle_lock(request, cache),
         Some("ping") => handle_ping(),
+        Some("replace_secret") => handle_replace_secret(request, cache),
         Some("shutdown") => handle_shutdown(shutdown_requested),
         Some("status") => handle_status(cache),
         Some("unlock") => handle_unlock(request, cache),
@@ -338,6 +339,30 @@ fn handle_lock(request: &Value, cache: &SecretCache) -> Value {
         },
     }
     json!({"ok": true})
+}
+
+/// Swap the secret of a profile's live entry, with no presence check, only if it still holds the
+/// `expected` bytes (a compare-and-swap): it never creates an entry and keeps the entry's
+/// lifetime. For a client that has just written the same bytes to the keychain itself.
+fn handle_replace_secret(request: &Value, cache: &SecretCache) -> Value {
+    let profile = match non_empty_str_field(request, "profile") {
+        Ok(profile) => profile,
+        Err(response) => return response,
+    };
+    let secret = match request.get("secret").and_then(Value::as_str) {
+        Some(secret) => secret,
+        None => return invalid_request("replace_secret requires a \"secret\" string"),
+    };
+    let expected = match request.get("expected").and_then(Value::as_str) {
+        Some(expected) => expected,
+        None => return invalid_request("replace_secret requires an \"expected\" string"),
+    };
+    if cache.replace(profile, expected.as_bytes(), secret.as_bytes().to_vec()) {
+        json!({"ok": true})
+    } else {
+        // No live entry, or one that no longer holds `expected`: the caller re-reads.
+        json!({"ok": false, "error": "not_cached"})
+    }
 }
 
 fn handle_ping() -> Value {
@@ -575,6 +600,76 @@ mod tests {
 
         assert_eq!(response["ok"], false);
         assert_eq!(response["error"], "not_cached");
+    }
+
+    #[test]
+    fn dispatch_replace_secret_swaps_a_cached_entry_and_refuses_an_uncached_one() {
+        let shutdown_requested = AtomicBool::new(false);
+        let cache = SecretCache::with_verifier(
+            Duration::from_secs(60),
+            Box::new(crate::presence::tests::FakePresenceVerifier::always(Ok(()))),
+        );
+        let replace = |profile: &str| {
+            json!({
+                "cmd": "replace_secret",
+                "protocol_version": protocol::PROTOCOL_VERSION,
+                "profile": profile,
+                "expected": "old",
+                "secret": "new",
+            })
+        };
+
+        let missing = dispatch(&replace("work"), &shutdown_requested, &cache);
+        cache
+            .unlock("work", "unlock", b"old".to_vec(), None)
+            .unwrap();
+        let swapped = dispatch(&replace("work"), &shutdown_requested, &cache);
+
+        assert_eq!(missing["error"], "not_cached");
+        assert_eq!(swapped["ok"], true);
+        assert_eq!(cache.get("work").as_deref(), Some(b"new".as_slice()));
+    }
+
+    #[test]
+    fn dispatch_replace_secret_names_whichever_of_secret_and_expected_is_missing() {
+        let shutdown_requested = AtomicBool::new(false);
+        let cache = SecretCache::with_verifier(
+            Duration::from_secs(60),
+            Box::new(crate::presence::tests::FakePresenceVerifier::always(Ok(()))),
+        );
+        cache
+            .unlock("work", "unlock", b"old".to_vec(), None)
+            .unwrap();
+        let without = |field: &str| {
+            let mut request = json!({
+                "cmd": "replace_secret",
+                "protocol_version": protocol::PROTOCOL_VERSION,
+                "profile": "work",
+                "expected": "old",
+                "secret": "new",
+            });
+            request.as_object_mut().unwrap().remove(field);
+            dispatch(&request, &shutdown_requested, &cache)
+        };
+
+        let no_secret = without("secret");
+        let no_expected = without("expected");
+
+        assert_eq!(no_secret["error"], "invalid_request");
+        assert!(no_secret["message"]
+            .as_str()
+            .unwrap()
+            .contains("\"secret\""));
+        assert_eq!(no_expected["error"], "invalid_request");
+        assert!(no_expected["message"]
+            .as_str()
+            .unwrap()
+            .contains("\"expected\""));
+        assert_eq!(
+            cache.get("work").as_deref(),
+            Some(b"old".as_slice()),
+            "a refused request changed nothing"
+        );
     }
 
     #[test]

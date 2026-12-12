@@ -613,6 +613,35 @@ impl SecretCache {
             .map(|entry| SecretHandle(LockedSecret::new(entry.secret.as_slice().to_vec())))
     }
 
+    /// Swaps the secret of a profile's live entry for `secret`, only if the entry still holds
+    /// `expected`, and without a presence check.
+    ///
+    /// For a caller that has just written new bytes to the keychain (a silent token refresh) and
+    /// would otherwise leave the cache serving the old ones. It is a compare-and-swap, so it can
+    /// only *update what the caller saw*: with no live entry, or one whose bytes differ from
+    /// `expected` (another writer got in first, or a logout and a new sign-in replaced the entry),
+    /// it does nothing and says so, and the caller re-reads. It cannot put a secret in the cache
+    /// without the presence check `unlock` does. The entry keeps its original `verified_at` and
+    /// `ttl`, so a replace never renews the presence window or the secret's lifetime. A newer
+    /// generation is recorded under the same lock, so an `unlock` still waiting on its own
+    /// presence check cannot commit its older bytes over this one.
+    ///
+    /// Returns whether the entry was replaced.
+    pub fn replace(&self, profile: &str, expected: &[u8], secret: Vec<u8>) -> bool {
+        let locked_secret = LockedSecret::new(secret);
+        let mut generations = self.generations.lock().unwrap();
+        let mut entries = self.entries.lock().unwrap();
+        let Some(entry) = entries.get_mut(profile) else {
+            return false;
+        };
+        if entry.verified_at.elapsed() > entry.ttl || entry.secret.as_slice() != expected {
+            return false;
+        }
+        generations.begin(profile);
+        entry.secret = locked_secret;
+        true
+    }
+
     /// Wipes exactly one profile's cached secret, if any. Also bumps its
     /// generation *before* removing it - and holds `generations` locked
     /// across both steps - so a still-pending `unlock` for the same
@@ -1649,6 +1678,164 @@ mod tests {
 
         assert!(!cache.is_cached("work"));
         assert!(!cache.is_cached("home"));
+    }
+
+    #[test]
+    fn replace_swaps_a_live_entry_without_a_presence_check() {
+        let verifier = std::sync::Arc::new(FakePresenceVerifier::always(Ok(())));
+        let cache = SecretCache::with_verifier(Duration::from_secs(60), Box::new(verifier.clone()));
+        cache
+            .unlock("work", "unlock", b"old".to_vec(), None)
+            .unwrap();
+        let checks = verifier.reasons_seen().len();
+
+        assert!(cache.replace("work", b"old", b"new".to_vec()));
+
+        assert_eq!(cache.get("work").as_deref(), Some(b"new".as_slice()));
+        assert_eq!(
+            verifier.reasons_seen().len(),
+            checks,
+            "no presence check ran"
+        );
+    }
+
+    #[test]
+    fn replace_never_creates_an_entry() {
+        let cache = cache_with(Ok(()), Duration::from_secs(60));
+
+        assert!(!cache.replace("work", b"old", b"new".to_vec()));
+
+        assert!(!cache.is_cached("work"));
+    }
+
+    #[test]
+    fn replace_leaves_an_expired_entry_unrevived() {
+        let cache = cache_with(Ok(()), Duration::from_secs(60));
+        cache
+            .unlock(
+                "work",
+                "unlock",
+                b"old".to_vec(),
+                Some(Duration::from_millis(1)),
+            )
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+
+        assert!(!cache.replace("work", b"old", b"new".to_vec()));
+
+        assert_eq!(cache.get("work").as_deref(), None);
+    }
+
+    #[test]
+    fn replace_keeps_the_original_ttl_so_it_does_not_extend_the_entry() {
+        let cache = cache_with(Ok(()), Duration::from_secs(60));
+        cache
+            .unlock(
+                "work",
+                "unlock",
+                b"old".to_vec(),
+                Some(Duration::from_millis(400)),
+            )
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(cache.replace("work", b"old", b"new".to_vec()));
+        // Past the original deadline (400 ms from the unlock), well short of a renewed one.
+        std::thread::sleep(Duration::from_millis(350));
+
+        assert_eq!(
+            cache.get("work").as_deref(),
+            None,
+            "the replace did not renew the lifetime"
+        );
+    }
+
+    #[test]
+    fn a_replace_is_not_overwritten_by_an_unlock_still_waiting_on_its_presence_check() {
+        use crate::presence::tests::GatedPresenceVerifier;
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
+        use std::sync::Arc;
+
+        /// The first check passes at once (so the entry exists); the second is the gated one.
+        struct SecondCheckGated {
+            calls: AtomicUsize,
+            entered: Arc<AtomicBool>,
+            gated: GatedPresenceVerifier,
+        }
+
+        impl PresenceVerifier for SecondCheckGated {
+            fn verify(&self, reason: &str) -> Result<(), PresenceError> {
+                if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return Ok(());
+                }
+                self.entered.store(true, Ordering::SeqCst);
+                self.gated.verify(reason)
+            }
+        }
+
+        let entered = Arc::new(AtomicBool::new(false));
+        let (gated, release) = GatedPresenceVerifier::new();
+        let cache = Arc::new(
+            SecretCache::with_verifier(
+                Duration::from_secs(60),
+                Box::new(SecondCheckGated {
+                    calls: AtomicUsize::new(0),
+                    entered: Arc::clone(&entered),
+                    gated,
+                }),
+            )
+            // A window too short to cover the second unlock, so it really waits on a check.
+            .with_presence_window(Duration::from_millis(1)),
+        );
+        cache
+            .unlock("work", "unlock", b"first".to_vec(), None)
+            .unwrap();
+        thread::sleep(Duration::from_millis(10));
+
+        let slow_cache = Arc::clone(&cache);
+        let slow_unlock =
+            thread::spawn(move || slow_cache.unlock("work", "unlock", b"stale".to_vec(), None));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !entered.load(Ordering::SeqCst) {
+            assert!(
+                Instant::now() < deadline,
+                "the slow unlock's check never started"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+
+        assert!(cache.replace("work", b"first", b"refreshed".to_vec()));
+        release.send(()).unwrap();
+        slow_unlock.join().unwrap().unwrap();
+
+        assert_eq!(
+            cache.get("work").as_deref(),
+            Some(b"refreshed".as_slice()),
+            "the older unlock must not commit over the replaced bytes"
+        );
+    }
+
+    #[test]
+    fn replace_is_refused_when_the_entry_no_longer_holds_what_the_caller_saw() {
+        let cache = cache_with(Ok(()), Duration::from_secs(60));
+        cache.unlock("work", "unlock", b"a".to_vec(), None).unwrap();
+        // A logout and a new sign-in, or another writer: the entry is no longer what was read.
+        cache.lock("work");
+        cache.unlock("work", "unlock", b"b".to_vec(), None).unwrap();
+
+        assert!(!cache.replace("work", b"a", b"stale-refresh".to_vec()));
+
+        assert_eq!(cache.get("work").as_deref(), Some(b"b".as_slice()));
+    }
+
+    #[test]
+    fn replace_only_touches_the_named_profile() {
+        let cache = cache_with(Ok(()), Duration::from_secs(60));
+        cache.unlock("work", "unlock", b"w".to_vec(), None).unwrap();
+        cache.unlock("home", "unlock", b"h".to_vec(), None).unwrap();
+
+        assert!(cache.replace("work", b"w", b"w2".to_vec()));
+
+        assert_eq!(cache.get("home").as_deref(), Some(b"h".as_slice()));
     }
 
     #[test]
