@@ -3348,7 +3348,7 @@ when you already have the id. Default body type is text.
 Raw headers are left out by default (an automated notification carries 50-70 KB of ARC, DKIM and
 spam-filter blobs). `--headers all` returns every header, `--headers Date,Message-Id` only those
 names. A single invisible space beside whitespace or punctuation (a template's footer address)
-does not raise `injection_warning`; two or more, a bidi control, a joiner, or one inside a word
+does not raise `injection_warning`; two or more, a bidi control, a zero-width joiner or non-joiner, or one inside a word
 still do.
 
 `--body-type` only chooses how the body is shown to you: a draft stored as HTML reads as plain

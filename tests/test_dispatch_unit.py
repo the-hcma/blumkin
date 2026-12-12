@@ -1359,3 +1359,23 @@ def test_the_provider_still_returns_every_header_to_the_loop() -> None:
     assert mail._message_detail(msg, wanted="text")["headers"] == [
         {"name": "Authentication-Results", "value": "spf=pass"}
     ]
+
+
+def test_mail_get_headers_all_wins_when_named_among_others() -> None:
+    result = _run_payload(
+        "mail.get",
+        {"id": "m1", "headers": ["Date", "ALL"]},
+        provider=SimpleNamespace(mail_get=AsyncMock(return_value=_mail_get_payload())),
+    )
+    assert len(result["message"]["headers"]) == 3
+
+
+def test_the_human_mail_get_output_does_not_need_the_headers() -> None:
+    from blumkin.skills.mail import format_get_human
+
+    payload = _run_payload(
+        "mail.get",
+        {"id": "m1"},
+        provider=SimpleNamespace(mail_get=AsyncMock(return_value=_mail_get_payload())),
+    )
+    assert format_get_human(payload)[0].startswith("s")

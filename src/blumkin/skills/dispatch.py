@@ -817,7 +817,7 @@ def _postprocess_items(
 def _choose_headers(payload: dict[str, Any], wanted: list[str]) -> dict[str, Any]:
     """`mail get` returns no raw headers unless asked: they run 50-70 KB of ARC and DKIM blobs.
 
-    `--headers all` keeps every one; `--headers Date,Message-Id` keeps those names (any case).
+    `--headers all` (alone or among other names) keeps every one; `--headers Date,Message-Id` keeps those names (any case).
     The loop and `mail export` call the provider directly and still get them all.
     """
     message = payload.get("message")
@@ -826,7 +826,7 @@ def _choose_headers(payload: dict[str, Any], wanted: list[str]) -> dict[str, Any
     kept = message["headers"]
     if not wanted:
         kept = None
-    elif [name.casefold() for name in wanted] != ["all"]:
+    elif "all" not in {name.casefold() for name in wanted}:
         names = {name.casefold() for name in wanted}
         kept = [h for h in kept if str(h.get("name", "")).casefold() in names]
     narrowed = {key: value for key, value in message.items() if key != "headers"}
