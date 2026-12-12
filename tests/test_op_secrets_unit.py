@@ -1674,3 +1674,55 @@ def test_the_sdk_exit_finalizer_cannot_write_to_stdout(
     hooks[-1]()  # what runs at exit: stdout stays clean, the notice goes to stderr
     captured = capsys.readouterr()
     assert captured.out == "" and "did not shut down cleanly" in captured.err
+
+
+@pytest.mark.parametrize("tty", [True, False])
+def test_a_value_typed_as_a_category_is_never_echoed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tty: bool
+) -> None:
+    _write_config(tmp_path, monkeypatch, _ALLOW)
+    monkeypatch.setattr(op_secrets, "real_tty", lambda: _FakeTty().tty() if tty else None)
+    for flags in (["--json"], []):
+        result = CliRunner().invoke(main, _put_args("--category", "hunter2xyz", *flags))
+        assert "hunter2xyz" not in result.output
+        assert result.exit_code != 0
+
+
+def test_ctrl_c_during_a_write_keeps_the_check_before_retrying_warning() -> None:
+    import threading as _t
+
+    started = _t.Event()
+
+    async def slow() -> None:
+        started.set()
+        await asyncio.sleep(5)
+
+    real_join = _t.Thread.join
+
+    def interrupted(self: Any, timeout: float | None = None) -> None:
+        if self.name == "blumkin-onepassword":
+            raise KeyboardInterrupt
+        real_join(self, timeout)
+
+    import pytest as _p
+
+    with _p.MonkeyPatch.context() as mp:
+        mp.setattr(_t.Thread, "join", interrupted)
+        with pytest.raises(op_secrets.SecretError) as caught:
+            op_secrets.run_sync(slow(), wrote=True)
+        assert caught.value.kind == op_secrets.KIND_ABORTED
+        assert "secret list" in (caught.value.hint or "")
+        with pytest.raises(KeyboardInterrupt):
+            op_secrets.run_sync(slow())
+
+
+def test_the_masker_covers_urlencode_with_a_safe_slash_and_a_space() -> None:
+    from urllib.parse import urlencode
+
+    value = "pa ss/word&x"
+    for safe in ("", "/"):
+        printed = urlencode({"k": value}, safe=safe).split("=", 1)[1]
+        masker = op_secrets.Masker([value])
+        out = masker.feed(printed.encode()) + masker.finish()
+        assert out == b"[masked]", (safe, printed)
+    assert "ss" not in op_secrets._scrubbed("err " + urlencode({"k": value}, safe="/"), [value])

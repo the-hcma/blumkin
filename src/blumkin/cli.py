@@ -12434,10 +12434,11 @@ def secret_list(ctx: click.Context, vault: str, as_json_flag: bool) -> None:
 )
 @click.option(
     "--category",
-    type=click.Choice(sorted(op_secrets.CATEGORIES)),
+    # Not click.Choice: its error would echo a rejected value, which may be a secret typed by
+    # mistake. `check_put_request` refuses an unknown category with fixed text instead.
     default=op_secrets.DEFAULT_CATEGORY,
     show_default=True,
-    help="1Password item category.",
+    help=f"1Password item category: {', '.join(sorted(op_secrets.CATEGORIES))}.",
 )
 @click.option(
     "--stdin",
@@ -12493,7 +12494,7 @@ def secret_put(
         )
         + (
             f" --category {shlex.quote(category)}"
-            if category != op_secrets.DEFAULT_CATEGORY
+            if category != op_secrets.DEFAULT_CATEGORY and category in op_secrets.CATEGORIES
             else ""
         )
     )

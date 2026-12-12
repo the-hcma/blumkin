@@ -320,7 +320,11 @@ def check_put_request(title: str, names: Sequence[str], category: str) -> list[s
     if not title.strip():
         raise SecretError(KIND_USAGE, "--title must not be empty.")
     if category not in CATEGORIES:
-        raise SecretError(KIND_USAGE, f"--category must be one of {', '.join(sorted(CATEGORIES))}.")
+        raise SecretError(
+            KIND_USAGE,
+            "--category is not a known category (its text is not shown, in case it is a "
+            f"value); use one of {', '.join(sorted(CATEGORIES))}.",
+        )
     if not names:
         raise SecretError(KIND_USAGE, "At least one field is needed.")
     for name in names:
@@ -727,7 +731,20 @@ def run_sync(awaitable: Awaitable[_T], *, wrote: bool = False) -> _T:
 
     thread = threading.Thread(target=_work, name="blumkin-onepassword", daemon=True)
     thread.start()
-    thread.join(HARD_TIMEOUT_SECONDS)
+    try:
+        thread.join(HARD_TIMEOUT_SECONDS)
+    except KeyboardInterrupt:
+        if wrote:
+            # The worker may still create the item: the same unknown outcome as a timeout.
+            raise SecretError(
+                KIND_ABORTED,
+                "Interrupted, so the item may or may not have been created.",
+                hint=(
+                    "Run `blumkin secret list --vault <vault>` and look for the title before "
+                    "retrying: a retry could create a duplicate."
+                ),
+            ) from None
+        raise
     if not outcome:
         raise _classify(TimeoutError(), scrub=(), wrote=wrote)
     succeeded, payload = outcome[0]
@@ -1018,8 +1035,9 @@ def _variants(value: str) -> set[bytes]:
         quote(value, safe=""),
         quote(value),
         quote_plus(value),
-        quote_plus(value, safe=""),
+        quote_plus(value, safe="/"),  # urlencode(..., safe='/'): `+` for a space, `/` as is
     }
+    percent.add(quote_plus(value))
     percent |= {re.sub(r"%[0-9A-F]{2}", lambda m: m.group(0).lower(), form) for form in percent}
     return {
         value.encode(),
