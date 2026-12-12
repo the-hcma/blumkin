@@ -458,6 +458,8 @@ The server speaks the MCP handshake protocol (`initialize`) only (issue #563). A
 
 `blumkin mcp status` shows where blumkin is registered and with which command.
 
+Cursor is no longer a client (it is deprecated in favour of Grok), so `mcp install`, `mcp status` and `uninstall` do not touch it. An entry an earlier blumkin wrote to `~/.cursor/mcp.json` or `.cursor/mcp.json` stays there; delete the `blumkin` key under `mcpServers` by hand if you want it gone.
+
 ### Register it by hand
 
 If you'd rather not run the installer:

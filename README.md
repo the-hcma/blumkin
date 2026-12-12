@@ -68,7 +68,7 @@ blumkin upgrade
 
 Detects how `blumkin` is installed and acts to match: `pipx upgrade blumkin` for a pipx app, `uv tool upgrade blumkin` for a uv tool, and for an editable `-e <path>` install (or a bare source checkout) the `git pull --ff-only` plus `--force` reinstall a package upgrade cannot do — printed to run yourself, or run for you with `blumkin upgrade --yes`. `from:` / `to:` are the on-disk `blumkin --version` before and after; an unmanaged install is reported, not touched.
 
-`blumkin uninstall` tears blumkin down in independent categories, each with its own confirm: `--agent`, `--mcp` (or one client at a time with `--mcp-claude`, `--mcp-copilot`, `--mcp-grok`), `--package`, `--config` and `--keyring`. `--dry-run` lists what would be removed and removes nothing, and `--yes` only skips the prompts, it never implies removing everything.
+`blumkin uninstall` tears blumkin down in independent categories, each with its own confirm: `--agent`, `--mcp` (or one client at a time with `--mcp-claude`, `--mcp-copilot`, `--mcp-grok`), `--package`, `--config` and `--keyring`. (A Cursor registration written by an earlier version is not touched: delete the `blumkin` entry from `~/.cursor/mcp.json` by hand.) `--dry-run` lists what would be removed and removes nothing, and `--yes` only skips the prompts, it never implies removing everything.
 
 ### From a clone (developing blumkin)
 
