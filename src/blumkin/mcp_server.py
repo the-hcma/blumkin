@@ -232,7 +232,8 @@ def build_server(
                 )
             return _profiles_list_result(profiles, pinned_name=profile)
         if tool_id not in names:
-            return error_result(LookupError(f"unknown tool: {params.name}"))
+            # Not reworded: it must keep the name the client sent, not the one it should send.
+            return _error_result(LookupError(f"unknown tool: {params.name}"))
         args: dict[str, Any] = dict(params.arguments or {})
         # Per-call account selection (issue #227): a pinned server ignores it, a
         # multi-account server requires it, a single-account server may omit it.

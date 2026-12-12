@@ -288,6 +288,7 @@ def test_underscore_names_dispatch_to_the_same_skill() -> None:
     assert run.await_args.args[0] == "mail.inbox"  # the skill id, not the renamed tool
     assert dotted.is_error is True  # this server only lists the underscore names
     assert dotted.structured_content["error"] == "not_found"
+    assert "mail.inbox" in dotted.structured_content["message"]  # the name it sent, unchanged
 
 
 def test_underscore_names_word_instructions_and_errors_with_the_names_the_client_calls() -> None:
