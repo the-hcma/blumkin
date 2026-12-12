@@ -3340,9 +3340,16 @@ Examples:
 \b
   blumkin mail get --id AAMk... --json
   blumkin mail get --id AAMk... --body-type html
+  blumkin mail get --id AAMk... --headers Date,Message-Id --json
 
 Fetches one message in full. Prefer this over listing and filtering client-side
 when you already have the id. Default body type is text.
+
+Raw headers are left out by default (an automated notification carries 50-70 KB of ARC, DKIM and
+spam-filter blobs). `--headers all` returns every header, `--headers Date,Message-Id` only those
+names. A single invisible space beside whitespace or punctuation (a template's footer address)
+does not raise `injection_warning`; two or more, a bidi control, a joiner, or one inside a word
+still do.
 
 `--body-type` only chooses how the body is shown to you: a draft stored as HTML reads as plain
 text under the default, exactly like a draft stored as text. To see whether a draft really

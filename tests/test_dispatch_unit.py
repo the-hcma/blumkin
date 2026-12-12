@@ -1303,3 +1303,59 @@ def test_a_send_by_message_id_clears_the_cooldown_record_of_its_draft(
 
     prov.mail_send_draft.assert_awaited_once()
     assert seconds_since_composed(cfg, "r-draft") is None
+
+
+def _mail_get_payload() -> dict[str, Any]:
+    return {
+        "message": {
+            "id": "m1",
+            "subject": "s",
+            "headers": [
+                {"name": "Date", "value": "d"},
+                {"name": "Message-Id", "value": "<m@x>"},
+                {"name": "ARC-Seal", "value": "x" * 100},
+            ],
+        }
+    }
+
+
+def test_mail_get_leaves_raw_headers_out_by_default() -> None:
+    result = _run_payload(
+        "mail.get",
+        {"id": "m1"},
+        provider=SimpleNamespace(mail_get=AsyncMock(return_value=_mail_get_payload())),
+    )
+    assert "headers" not in result["message"]
+    assert result["message"]["subject"] == "s"
+
+
+def test_mail_get_headers_all_keeps_every_header() -> None:
+    result = _run_payload(
+        "mail.get",
+        {"id": "m1", "headers": ["all"]},
+        provider=SimpleNamespace(mail_get=AsyncMock(return_value=_mail_get_payload())),
+    )
+    assert len(result["message"]["headers"]) == 3
+
+
+def test_mail_get_headers_by_name_keeps_only_those_in_any_case() -> None:
+    result = _run_payload(
+        "mail.get",
+        {"id": "m1", "headers": ["date,MESSAGE-ID"]},
+        provider=SimpleNamespace(mail_get=AsyncMock(return_value=_mail_get_payload())),
+    )
+    assert [h["name"] for h in result["message"]["headers"]] == ["Date", "Message-Id"]
+
+
+def test_the_provider_still_returns_every_header_to_the_loop() -> None:
+    from blumkin.skills import mail
+
+    msg = SimpleNamespace(
+        body=None, body_preview=None, cc_recipients=[], conversation_id=None,
+        created_date_time=None, from_=None, has_attachments=False, id="m1", is_read=True,
+        received_date_time=None, sent_date_time=None, subject="s", to_recipients=[],
+        internet_message_headers=[SimpleNamespace(name="Authentication-Results", value="spf=pass")],
+    )  # fmt: skip
+    assert mail._message_detail(msg, wanted="text")["headers"] == [
+        {"name": "Authentication-Results", "value": "spf=pass"}
+    ]

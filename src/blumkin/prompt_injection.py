@@ -63,6 +63,9 @@ _ZERO_WIDTH_CHARS = (
     "\u2066\u2067\u2068\u2069"  # bidi isolates
 )
 
+# The invisible spaces a template leaves behind; a lone one is not reported in mail.
+_LONE_OK_CHARS = frozenset("\u200b\u2060\ufeff")
+
 # Markdown links: flag when the visible label looks like a domain/URL that
 # does not match the actual href domain, or when the href uses a
 # script-executing scheme.
@@ -142,15 +145,18 @@ def format_injection_warning_banner(warning: dict[str, Any] | None) -> list[str]
 def scan_mail_message(*, subject: str | None, body: str | None) -> dict[str, Any] | None:
     """Scan a mail message's subject + body for prompt injection.
 
+    A lone invisible space beside whitespace or punctuation (a template's footer address line)
+    is not reported; see `_is_lone_benign_invisible`.
+
     Shared by every mail provider (`skills/mail.py` for Microsoft Graph,
     `providers/google/mail.py` for Gmail) so `mail get` carries the same
     `injection_warning` payload shape regardless of provider.
     """
     findings: list[InjectionFinding] = []
     if subject:
-        findings.extend(scan_for_injection(subject, location="subject").findings)
+        findings.extend(_mail_findings(subject, location="subject"))
     if body:
-        findings.extend(scan_for_injection(body, location="body").findings)
+        findings.extend(_mail_findings(body, location="body"))
     return InjectionScanResult(matched=bool(findings), findings=findings).to_payload()
 
 
@@ -173,6 +179,22 @@ def scan_for_injection(text: str, *, location: str) -> InjectionScanResult:
     return InjectionScanResult(matched=bool(findings), findings=findings)
 
 
+def _is_lone_benign_invisible(text: str) -> bool:
+    """One invisible space (ZWSP, word joiner, BOM) not between two letters or digits.
+
+    Templates drop a single one next to a postal address or a footer line. Two or more, a bidi
+    control, a joiner or non-joiner, or one that splits a word (`Ig\u200bnore`) can hide a
+    payload, so those still count.
+    """
+    marks = [index for index, char in enumerate(text) if char in _ZERO_WIDTH_CHARS]
+    if len(marks) != 1 or text[marks[0]] not in _LONE_OK_CHARS:
+        return False
+    index = marks[0]
+    before = text[index - 1] if index > 0 else ""
+    after = text[index + 1] if index + 1 < len(text) else ""
+    return not (before.isalnum() and after.isalnum())
+
+
 def _label_domain_mismatches_host(label_domain: str, url: str) -> bool:
     try:
         host = (urlsplit(url).hostname or "").lower()
@@ -187,6 +209,13 @@ def _label_domain_mismatches_host(label_domain: str, url: str) -> bool:
     host = host.removeprefix("www.")
     label_domain = label_domain.removeprefix("www.")
     return host != label_domain and not host.endswith(f".{label_domain}")
+
+
+def _mail_findings(text: str, *, location: str) -> list[InjectionFinding]:
+    """The findings for one mail field, without a lone benign invisible space."""
+    if _is_lone_benign_invisible(text):
+        text = "".join(char for char in text if char not in _ZERO_WIDTH_CHARS)
+    return scan_for_injection(text, location=location).findings
 
 
 def _scan_base64_near_trigger(text: str, *, location: str) -> list[InjectionFinding]:

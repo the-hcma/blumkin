@@ -10149,12 +10149,23 @@ def mail_folders_cmd(ctx: click.Context, as_json_flag: bool) -> None:
     type=click.Choice(["html", "text"]),
     help="Body format to request from Graph; html keeps the markup.",
 )
+@click.option(
+    "--headers",
+    "headers",
+    multiple=True,
+    default=(),
+    help=(
+        "Include raw headers: `all`, or names such as Date,Message-Id (repeatable or "
+        "comma-separated). Off by default: they run 50-70 KB."
+    ),
+)
 @click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
 @click.pass_context
 def mail_get_cmd(
     ctx: click.Context,
     message_id: str,
     body_type: str,
+    headers: tuple[str, ...],
     as_json_flag: bool,
 ) -> None:
     """Read one message in full: participants, timestamps, body, attachments.
@@ -10164,7 +10175,7 @@ def mail_get_cmd(
     _dispatch(
         ctx,
         "mail.get",
-        {"id": message_id, "body_type": body_type},
+        {"id": message_id, "body_type": body_type, "headers": list(headers)},
         human=format_mail_get_human,
         as_json_flag=as_json_flag,
     )
