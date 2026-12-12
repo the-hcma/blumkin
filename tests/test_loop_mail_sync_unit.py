@@ -433,10 +433,10 @@ def test_a_token_saved_before_the_sync_shape_changed_starts_over(
 
     setup = _setup(tmp_path)
     box = _Mailbox()
-    monkeypatch.setattr(mail_poll, "_SYNC_SHAPE", mail_poll._SYNC_SHAPE - 1)
-    _poll(setup, box)
+    with monkeypatch.context() as older:
+        older.setattr(mail_poll, "_SYNC_SHAPE", mail_poll._SYNC_SHAPE - 1)
+        _poll(setup, box)
     box.sync_calls.clear()
-    monkeypatch.undo()
 
     _poll(setup, box)
 
