@@ -456,26 +456,6 @@ def format_get_human(payload: dict[str, Any]) -> list[str]:
     return lines
 
 
-def _requested_fields_line(item: dict[str, Any], fields: Sequence[str]) -> str:
-    """One bullet with only the `--fields` the caller asked for; a list shows its addresses."""
-    parts = [f"{name}: {_field_text(item.get(name))}" for name in fields]
-    return "  • " + "; ".join(parts)
-
-
-def _field_text(value: Any) -> str:
-    if isinstance(value, list):
-        shown = [
-            str(entry.get("email") or entry.get("name") or "")
-            if isinstance(entry, dict)
-            else str(entry)
-            for entry in value
-        ]
-        return sanitize_terminal(", ".join(part for part in shown if part)) or "-"
-    if value is None or value == "":
-        return "-"
-    return sanitize_terminal(str(value))
-
-
 def format_inbox_human(payload: dict[str, Any]) -> list[str]:
     # Mirror format_list_human: a search has no sort, so say so rather than looking newest-first.
     orderby = payload.get("orderby")
@@ -2379,6 +2359,20 @@ def _draft_summary(created: Any, *, source: str, kind: str) -> dict[str, Any]:
     }
 
 
+def _field_text(value: Any) -> str:
+    if isinstance(value, list):
+        shown = [
+            str(entry.get("email") or entry.get("name") or "")
+            if isinstance(entry, dict)
+            else str(entry)
+            for entry in value
+        ]
+        return sanitize_terminal(", ".join(part for part in shown if part)) or "-"
+    if value is None or value == "":
+        return "-"
+    return sanitize_terminal(str(value))
+
+
 def _filter_notes(payload: dict[str, Any]) -> list[str]:
     """One line naming the active filters, so a short result set explains itself."""
     filters = payload.get("filters") or {}
@@ -2990,6 +2984,12 @@ def _recipient_field(provided: list[str] | None, graph_recipients: Any) -> str |
         str(person["email"]) for person in _participants(graph_recipients) if person.get("email")
     ]
     return _join_addresses(addresses) or None
+
+
+def _requested_fields_line(item: dict[str, Any], fields: Sequence[str]) -> str:
+    """One bullet with only the `--fields` the caller asked for; a list shows its addresses."""
+    parts = [f"{name}: {_field_text(item.get(name))}" for name in fields]
+    return "  • " + "; ".join(parts)
 
 
 def _recipient_models(

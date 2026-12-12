@@ -423,3 +423,21 @@ def test_a_token_that_cannot_be_saved_does_not_stop_the_other_profiles(
     assert result.enqueued == 2
     text = " ".join(r.getMessage() for r in caplog.records)
     assert "not saved" in text and "OSError" in text and "token-1" not in text
+
+
+def test_a_token_saved_before_the_sync_shape_changed_starts_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A saved delta link keeps its old `$select`, so a new request shape needs a new token."""
+    from blumkin.loop import mail_poll
+
+    setup = _setup(tmp_path)
+    box = _Mailbox()
+    monkeypatch.setattr(mail_poll, "_SYNC_SHAPE", mail_poll._SYNC_SHAPE - 1)
+    _poll(setup, box)
+    box.sync_calls.clear()
+    monkeypatch.undo()
+
+    _poll(setup, box)
+
+    assert box.sync_calls[0]["state"] is None
