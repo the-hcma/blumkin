@@ -72,13 +72,6 @@ def test_desired_entry_copilot_carries_stdio_and_tools() -> None:
     }
 
 
-def test_detect_reads_which(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(mi.shutil, "which", lambda name: "/x" if name == "claude" else None)
-    assert mi.detect() == {"claude"}
-    monkeypatch.setattr(mi.shutil, "which", lambda name: "/x")
-    assert mi.detect() == {"claude", "copilot", "grok"}
-
-
 def test_detect_knows_nothing_of_cursor(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # Cursor is deprecated in favour of Grok: neither its binaries nor a ~/.cursor directory
     # count as a client, and it is not one `mcp install` can register with.
@@ -88,6 +81,13 @@ def test_detect_knows_nothing_of_cursor(home: Path, monkeypatch: pytest.MonkeyPa
     )
     assert mi.detect() == set()
     assert "cursor" not in mi.CLIENTS
+
+
+def test_detect_reads_which(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mi.shutil, "which", lambda name: "/x" if name == "claude" else None)
+    assert mi.detect() == {"claude"}
+    monkeypatch.setattr(mi.shutil, "which", lambda name: "/x")
+    assert mi.detect() == {"claude", "copilot", "grok"}
 
 
 def test_config_path_matrix(home: Path) -> None:
@@ -225,19 +225,6 @@ def test_build_plan_updates_a_copilot_entry_missing_type(home: Path, all_clients
     assert plan.action == "update"
 
 
-def test_grok_config_paths_and_entry_shape(home: Path) -> None:
-    cwd = Path("/repo")
-    assert mi.config_path("grok", "user", cwd) == home / ".grok" / "config.toml"
-    assert mi.config_path("grok", "project", cwd) == cwd / ".grok" / "config.toml"
-    assert mi.desired_entry("grok", "blumkin", mi.ServeSpec(read_only=True)) == {
-        "command": "blumkin",
-        "args": ["mcp", "serve", "--read-only", "--tool-names", "underscore"],
-    }
-    # Every other client keeps the dotted ids.
-    assert "--tool-names" not in mi.desired_entry("claude", "blumkin", mi.ServeSpec())["args"]
-    assert "--tool-names" not in mi.desired_entry("copilot", "blumkin", mi.ServeSpec())["args"]
-
-
 @pytest.mark.parametrize("scope", ["user", "project"])
 def test_grok_add_goes_through_grok_mcp_add_with_the_scope(
     home: Path, all_clients: None, fake_subprocess: list[list[str]], scope: mi.Scope
@@ -256,13 +243,96 @@ def test_grok_add_goes_through_grok_mcp_add_with_the_scope(
     ]  # fmt: skip
 
 
-def _write_grok_entry(path: Path, command: str, args: list[str]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    quoted = ", ".join(json.dumps(a) for a in args)
-    path.write_text(
-        '[other]\nkeep = "me"\n\n[mcp_servers.blumkin]\n'
-        f"command = {json.dumps(command)}\nargs = [{quoted}]\n"
+def test_grok_add_that_times_out_restores_the_previous_entry(
+    home: Path, all_clients: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_grok_entry(home / ".grok" / "config.toml", "/old/blumkin", ["mcp", "serve"])
+    calls: list[list[str]] = []
+
+    def _run(cmd: list[str], **_kw: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(list(cmd))
+        if cmd[:3] == ["grok", "mcp", "add"] and "--tool-names" in cmd:
+            raise subprocess.TimeoutExpired(cmd, 30)
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(mi.subprocess, "run", _run)
+    (plan,) = mi.build_plan(
+        clients=["grok"], scope="user", binary="blumkin", serve=mi.ServeSpec(), cwd=home
     )
+    with pytest.raises(mi.McpInstallError, match="timed out"):
+        mi.apply_plan(plan, binary="blumkin")
+    assert calls[-1][:6] == ["grok", "mcp", "add", "--scope", "user", "blumkin"]
+    assert "/old/blumkin" in calls[-1]  # the old entry was put back
+
+
+def test_grok_add_that_times_out_says_when_the_restore_failed_too(
+    home: Path, all_clients: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_grok_entry(home / ".grok" / "config.toml", "/old/blumkin", ["mcp", "serve"])
+
+    def _run(cmd: list[str], **_kw: Any) -> subprocess.CompletedProcess[str]:
+        if cmd[:3] == ["grok", "mcp", "add"]:
+            raise subprocess.TimeoutExpired(cmd, 30)
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(mi.subprocess, "run", _run)
+    (plan,) = mi.build_plan(
+        clients=["grok"], scope="user", binary="blumkin", serve=mi.ServeSpec(), cwd=home
+    )
+    with pytest.raises(mi.McpInstallError, match="could NOT be restored"):
+        mi.apply_plan(plan, binary="blumkin")
+
+
+def test_grok_config_paths_and_entry_shape(home: Path) -> None:
+    cwd = Path("/repo")
+    assert mi.config_path("grok", "user", cwd) == home / ".grok" / "config.toml"
+    assert mi.config_path("grok", "project", cwd) == cwd / ".grok" / "config.toml"
+    assert mi.desired_entry("grok", "blumkin", mi.ServeSpec(read_only=True)) == {
+        "command": "blumkin",
+        "args": ["mcp", "serve", "--read-only", "--tool-names", "underscore"],
+    }
+    # Every other client keeps the dotted ids.
+    assert "--tool-names" not in mi.desired_entry("claude", "blumkin", mi.ServeSpec())["args"]
+    assert "--tool-names" not in mi.desired_entry("copilot", "blumkin", mi.ServeSpec())["args"]
+
+
+def test_grok_entry_with_settings_blumkin_cannot_recreate_is_not_replaced(
+    home: Path, all_clients: None, fake_subprocess: list[list[str]]
+) -> None:
+    path = home / ".grok" / "config.toml"
+    path.parent.mkdir()
+    path.write_text(
+        '[mcp_servers.blumkin]\ncommand = "/old/blumkin"\nargs = ["mcp", "serve"]\n'
+        "startup_timeout_sec = 120\n"
+    )
+    (plan,) = mi.build_plan(
+        clients=["grok"], scope="user", binary="blumkin", serve=mi.ServeSpec(), cwd=home
+    )
+    with pytest.raises(mi.McpInstallError, match="startup_timeout_sec"):
+        mi.apply_plan(plan, binary="blumkin")
+    assert fake_subprocess == []  # nothing was removed
+
+
+def test_grok_entry_with_the_enabled_flag_grok_writes_itself_is_replaced(
+    home: Path, all_clients: None, fake_subprocess: list[list[str]]
+) -> None:
+    path = home / ".grok" / "config.toml"
+    path.parent.mkdir()
+    path.write_text(
+        '[mcp_servers.blumkin]\ncommand = "blumkin"\nargs = ["mcp", "serve"]\nenabled = true\n'
+    )
+    (plan,) = mi.build_plan(
+        clients=["grok"], scope="user", binary="blumkin", serve=mi.ServeSpec(), cwd=home
+    )
+    assert mi.apply_plan(plan, binary="blumkin") == "updated"
+    assert fake_subprocess[0][:3] == ["grok", "mcp", "remove"]
+
+    path.write_text(path.read_text().replace("enabled = true", "enabled = false"))
+    (plan,) = mi.build_plan(
+        clients=["grok"], scope="user", binary="blumkin", serve=mi.ServeSpec(), cwd=home
+    )
+    with pytest.raises(mi.McpInstallError, match="enabled"):
+        mi.apply_plan(plan, binary="blumkin")  # a disabled entry would come back enabled
 
 
 def test_grok_entry_with_the_same_command_and_args_is_left_unchanged(
@@ -292,6 +362,26 @@ def test_grok_entry_without_the_tool_names_flag_is_updated_by_remove_then_add(
     assert mi.apply_plan(plan, binary="blumkin") == "updated"
     assert fake_subprocess[0] == ["grok", "mcp", "remove", "--scope", "user", "blumkin"]
     assert fake_subprocess[1][:6] == ["grok", "mcp", "add", "--scope", "user", "blumkin"]
+
+
+def test_grok_failed_add_never_prints_the_environment_values(
+    home: Path, all_clients: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_grok_entry(home / ".grok" / "config.toml", "blumkin", ["mcp", "serve"], env_secret=True)
+
+    def _run(cmd: list[str], **_kw: Any) -> subprocess.CompletedProcess[str]:
+        failing = cmd[:3] == ["grok", "mcp", "add"] and "--tool-names" in cmd
+        return subprocess.CompletedProcess(cmd, 1 if failing else 0, stdout="", stderr="boom")
+
+    monkeypatch.setattr(mi.subprocess, "run", _run)
+    (plan,) = mi.build_plan(
+        clients=["grok"], scope="user", binary="blumkin", serve=mi.ServeSpec(), cwd=home
+    )
+    with pytest.raises(mi.McpInstallError) as raised:
+        mi.apply_plan(plan, binary="blumkin")
+    shown = f"{raised.value} {raised.value.hint}"
+    assert "s3cret-value" not in shown
+    assert "API_TOKEN=***" in shown
 
 
 def test_grok_failed_add_restores_the_previous_entry(
@@ -375,6 +465,27 @@ def test_grok_remove_without_the_grok_binary_never_edits_the_toml_as_json(
         mi.remove_entry("grok", "user", home)
     assert path.read_text() == before
     assert fake_subprocess == []
+
+
+def test_grok_update_keeps_the_existing_environment(
+    home: Path, all_clients: None, fake_subprocess: list[list[str]]
+) -> None:
+    path = home / ".grok" / "config.toml"
+    path.parent.mkdir()
+    path.write_text(
+        '[mcp_servers.blumkin]\ncommand = "blumkin"\nargs = ["mcp", "serve"]\n'
+        '[mcp_servers.blumkin.env]\nBLUMKIN_CONFIG_DIR = "/tmp/cfg"\n'
+    )
+    (plan,) = mi.build_plan(
+        clients=["grok"], scope="user", binary="blumkin", serve=mi.ServeSpec(), cwd=home
+    )
+    assert plan.action == "update"
+    assert mi.apply_plan(plan, binary="blumkin") == "updated"
+    add = fake_subprocess[-1]
+    assert add[:6] == ["grok", "mcp", "add", "--scope", "user", "blumkin"]
+    sep = add.index("--")
+    assert add[6:sep] == ["-e", "BLUMKIN_CONFIG_DIR=/tmp/cfg"]
+    assert add[sep:] == ["--", "blumkin", "mcp", "serve", "--tool-names", "underscore"]
 
 
 def test_apply_cli_fresh_add_does_not_remove_first(
@@ -865,6 +976,18 @@ def _tty(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli, "_stdio_is_tty", lambda: True)
 
 
+def _write_grok_entry(
+    path: Path, command: str, args: list[str], *, env_secret: bool = False
+) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    quoted = ", ".join(json.dumps(a) for a in args)
+    env = '[mcp_servers.blumkin.env]\nAPI_TOKEN = "s3cret-value"\n' if env_secret else ""
+    path.write_text(
+        '[other]\nkeep = "me"\n\n[mcp_servers.blumkin]\n'
+        f"command = {json.dumps(command)}\nargs = [{quoted}]\n{env}"
+    )
+
+
 def test_cli_install_interactive_decline_skips_without_writing(
     home: Path, all_clients: None, fake_subprocess: list[list[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1100,41 +1223,3 @@ def test_a_dev_run_registers_the_launcher_not_a_blumkin_on_path(
     assert mi.resolve_binary() == (str(launcher), False)
     monkeypatch.setenv("BLUMKIN_DEV_LAUNCHER", str(tmp_path / "missing"))
     assert mi.resolve_binary() == ("blumkin", True)
-
-
-def test_grok_entry_with_settings_blumkin_cannot_recreate_is_not_replaced(
-    home: Path, all_clients: None, fake_subprocess: list[list[str]]
-) -> None:
-    path = home / ".grok" / "config.toml"
-    path.parent.mkdir()
-    path.write_text(
-        '[mcp_servers.blumkin]\ncommand = "/old/blumkin"\nargs = ["mcp", "serve"]\n'
-        "startup_timeout_sec = 120\n"
-    )
-    (plan,) = mi.build_plan(
-        clients=["grok"], scope="user", binary="blumkin", serve=mi.ServeSpec(), cwd=home
-    )
-    with pytest.raises(mi.McpInstallError, match="startup_timeout_sec"):
-        mi.apply_plan(plan, binary="blumkin")
-    assert fake_subprocess == []  # nothing was removed
-
-
-def test_grok_update_keeps_the_existing_environment(
-    home: Path, all_clients: None, fake_subprocess: list[list[str]]
-) -> None:
-    path = home / ".grok" / "config.toml"
-    path.parent.mkdir()
-    path.write_text(
-        '[mcp_servers.blumkin]\ncommand = "blumkin"\nargs = ["mcp", "serve"]\n'
-        '[mcp_servers.blumkin.env]\nBLUMKIN_CONFIG_DIR = "/tmp/cfg"\n'
-    )
-    (plan,) = mi.build_plan(
-        clients=["grok"], scope="user", binary="blumkin", serve=mi.ServeSpec(), cwd=home
-    )
-    assert plan.action == "update"
-    assert mi.apply_plan(plan, binary="blumkin") == "updated"
-    add = fake_subprocess[-1]
-    assert add[:6] == ["grok", "mcp", "add", "--scope", "user", "blumkin"]
-    sep = add.index("--")
-    assert add[6:sep] == ["-e", "BLUMKIN_CONFIG_DIR=/tmp/cfg"]
-    assert add[sep:] == ["--", "blumkin", "mcp", "serve", "--tool-names", "underscore"]

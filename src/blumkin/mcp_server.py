@@ -67,9 +67,8 @@ _CONFIRM_SKILLS = frozenset({"mail.auto-reply", "meeting.transcription", "tasks.
 # A synthetic read-only tool (not a catalog skill) so an agent can enumerate the
 # accounts this server can act as without shell access - issue #227.
 _PROFILES_LIST_TOOL = "profiles.list"
-# `--tool-names underscore`: Grok skips any tool whose name is not ASCII letters, digits,
-# underscores and hyphens, so a dotted id is offered with its dots turned into underscores.
-TOOL_NAME_STYLES = ("dotted", "underscore")
+# `--tool-names underscore` (see `tool_wire_name`): Grok skips any tool whose name is not ASCII
+# letters, digits, underscores and hyphens, so a dotted id is offered with underscores instead.
 _JSON_TYPE = {
     "string": "string",
     "path": "string",
@@ -82,23 +81,6 @@ _JSON_TYPE = {
     "int": "integer",
     "flag": "boolean",
 }
-
-
-def _rename_ids(text: str, ids: list[str], style: str) -> str:
-    """``text`` with each tool id in it written the way a client of this ``style`` calls it."""
-    if style == "dotted" or not text:
-        return text
-    pattern = "|".join(re.escape(i) for i in sorted(ids, key=len, reverse=True))
-    return re.sub(
-        rf"(?<![\w.@-])(?:{pattern})(?![\w@-]|\.[\w-])",
-        lambda m: tool_wire_name(m.group(), style),
-        text,
-    )
-
-
-def tool_wire_name(tool_id: str, style: str = "dotted") -> str:
-    """The name a client sees for ``tool_id``: the id itself, or with underscores for dots."""
-    return tool_id.replace(".", "_") if style == "underscore" else tool_id
 
 
 def build_tools(
@@ -132,24 +114,6 @@ def build_tools(
     if _selected(_PROFILES_LIST_TOOL, only):
         tools.append(_profiles_list_tool())
     return tools
-
-
-def _client_tool(tool: types.Tool, style: str, rewrite: Callable[[str], str]) -> types.Tool:
-    """``tool`` as a client of this ``style`` sees it: renamed, its text renamed to match."""
-    if style == "dotted":
-        return tool
-    schema = json.loads(json.dumps(tool.input_schema))
-    for key, spec in schema.get("properties", {}).items():
-        # `profile` lists the accounts: data, not tool references.
-        if key != "profile" and isinstance(spec.get("description"), str):
-            spec["description"] = rewrite(spec["description"])
-    return tool.model_copy(
-        update={
-            "name": tool_wire_name(tool.name, style),
-            "description": rewrite(tool.description or ""),
-            "input_schema": schema,
-        }
-    )
 
 
 def build_server(
@@ -339,11 +303,36 @@ async def serve_streams(server: Server, read_stream: Any, write_stream: Any) -> 
         await write_stream.aclose()
 
 
+def tool_wire_name(tool_id: str, style: str = "dotted") -> str:
+    """The name a client sees for ``tool_id``: the id itself, or with underscores for dots."""
+    return tool_id.replace(".", "_") if style == "underscore" else tool_id
+
+
 def _annotations(skill: dict[str, Any]) -> types.ToolAnnotations:
     return types.ToolAnnotations(
         read_only_hint=not skill["mutates"],
         destructive_hint=skill["notifies_others"],
         open_world_hint=True,
+    )
+
+
+def _client_tool(tool: types.Tool, style: str, rewrite: Callable[[str], str]) -> types.Tool:
+    """``tool`` as a client of this ``style`` sees it: renamed, its text renamed to match."""
+    if style == "dotted":
+        return tool
+    schema = json.loads(json.dumps(tool.input_schema))
+    for key, spec in schema.get("properties", {}).items():
+        if key == "profile":  # lists the accounts: data, not tool references
+            continue
+        for node in (spec, spec.get("items")):  # a repeatable argument keeps its note in `items`
+            if isinstance(node, dict) and isinstance(node.get("description"), str):
+                node["description"] = rewrite(node["description"])
+    return tool.model_copy(
+        update={
+            "name": tool_wire_name(tool.name, style),
+            "description": rewrite(tool.description or ""),
+            "input_schema": schema,
+        }
     )
 
 
@@ -509,6 +498,18 @@ def _profiles_list_tool() -> types.Tool:
             read_only_hint=True, destructive_hint=False, open_world_hint=True
         ),
         _meta=None,
+    )
+
+
+def _rename_ids(text: str, ids: list[str], style: str) -> str:
+    """``text`` with each tool id in it written the way a client of this ``style`` calls it."""
+    if style == "dotted" or not text:
+        return text
+    pattern = "|".join(re.escape(i) for i in sorted(ids, key=len, reverse=True))
+    return re.sub(
+        rf"(?<![\w.@-])(?:{pattern})(?![\w@-]|\.[\w-])",
+        lambda m: tool_wire_name(m.group(), style),
+        text,
     )
 
 

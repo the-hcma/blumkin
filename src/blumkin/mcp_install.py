@@ -28,15 +28,15 @@ Scope = Literal["user", "project"]
 Action = Literal["add", "update", "unchanged"]
 
 CLIENTS: tuple[str, ...] = ("claude", "copilot", "grok")
+# Grok admits a tool only when its name is ASCII letters, digits, underscores and hyphens, and
+# skips a dotted id (`mail.inbox`) one tool at a time. Its entry starts the server with this
+# flag, so Grok sees `mail_inbox` while every other client keeps the dotted ids.
+GROK_TOOL_NAMES_ARGS = ("--tool-names", "underscore")
 _LABELS = {
     "claude": "Claude Code",
     "copilot": "GitHub Copilot CLI",
     "grok": "Grok",
 }
-# Grok admits a tool only when its name is ASCII letters, digits, underscores and hyphens, and
-# skips a dotted id (`mail.inbox`) one tool at a time. Its entry starts the server with this
-# flag, so Grok sees `mail_inbox` while every other client keeps the dotted ids.
-GROK_TOOL_NAMES_ARGS = ("--tool-names", "underscore")
 _SUBPROCESS_TIMEOUT = 30
 
 
@@ -201,6 +201,17 @@ def resolve_binary() -> tuple[str, bool]:
     return str(running_command_path()), False
 
 
+def toml_parses(path: Path) -> bool:
+    """Whether ``path`` is absent or a readable TOML file (a malformed one is not "absent")."""
+    if not path.is_file():
+        return True
+    try:
+        tomllib.loads(path.read_text("utf-8"))
+    except OSError, ValueError:
+        return False
+    return True
+
+
 # --------------------------------------------------------------------------- planning
 
 
@@ -239,6 +250,16 @@ def _load_json(path: Path | None) -> dict[str, Any]:
     return loaded if isinstance(loaded, dict) else {}
 
 
+def _load_toml(path: Path | None) -> dict[str, Any]:
+    """Lenient TOML read for planning, like :func:`_load_json`."""
+    if path is None or not path.is_file():
+        return {}
+    try:
+        return tomllib.loads(path.read_text("utf-8"))
+    except OSError, ValueError:
+        return {}
+
+
 def _read_config(path: Path) -> dict[str, Any]:
     if not path.is_file():
         return {}
@@ -262,16 +283,6 @@ def _read_config(path: Path) -> dict[str, Any]:
             hint='Expected `{ "mcpServers": { ... } }`. Fix or remove it, then retry.',
         )
     return loaded
-
-
-def _load_toml(path: Path | None) -> dict[str, Any]:
-    """Lenient TOML read for planning, like :func:`_load_json`."""
-    if path is None or not path.is_file():
-        return {}
-    try:
-        return tomllib.loads(path.read_text("utf-8"))
-    except OSError, ValueError:
-        return {}
 
 
 def current_entry(client: str, scope: Scope, cwd: Path) -> dict[str, Any] | None:
@@ -359,11 +370,30 @@ def _run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
         return subprocess.run(  # noqa: S603 - fixed argv, no shell
             cmd, capture_output=True, text=True, timeout=_SUBPROCESS_TIMEOUT, check=False
         )
-    except (OSError, subprocess.SubprocessError) as exc:
+    except subprocess.TimeoutExpired as exc:
+        # Not `str(exc)`: it spells out the whole command, environment values included.
         raise McpInstallError(
-            f"could not run `{cmd[0]} {cmd[1]}`: {exc}",
-            hint=f"Run `{' '.join(cmd)}` yourself to see the error.",
+            f"could not run `{cmd[0]} {cmd[1]}`: timed out after {exc.timeout:g}s",
+            hint=f"Run `{_shown(cmd)}` yourself to see the error.",
         ) from exc
+    except (OSError, subprocess.SubprocessError) as exc:
+        reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else type(exc).__name__
+        raise McpInstallError(
+            f"could not run `{cmd[0]} {cmd[1]}`: {reason}",
+            hint=f"Run `{_shown(cmd)}` yourself to see the error.",
+        ) from exc
+
+
+def _shown(cmd: list[str]) -> str:
+    """``cmd`` for an error message, with the value of every ``-e KEY=value`` hidden."""
+    out: list[str] = []
+    hide = False
+    for part in cmd:
+        if hide and "=" in part:
+            part = f"{part.partition('=')[0]}=***"
+        hide = part in ("-e", "--env")
+        out.append(part)
+    return " ".join(out)
 
 
 def _last_line(proc: subprocess.CompletedProcess[str]) -> str:
@@ -413,7 +443,10 @@ def _restore_previous(plan: ClientPlan) -> bool:
             str(old.get("command", "")),
             [str(a) for a in old.get("args") or []],
         )
-        return _run(_with_grok_env(argv, old.get("env"))).returncode == 0
+        try:
+            return _run(_with_grok_env(argv, old.get("env"))).returncode == 0
+        except McpInstallError:
+            return False
     if plan.client == "claude":  # add-json puts the exact object back (type / env / ...)
         proc = _run(["claude", "mcp", "add-json", "-s", plan.scope, "blumkin", json.dumps(old)])
     else:
@@ -437,7 +470,10 @@ def _apply_cli(plan: ClientPlan, binary: str) -> str:
     if plan.client == "grok" and plan.current is not None:
         # `grok mcp add` can put back the command, args and env only. Replacing an entry that
         # carries anything else (a startup timeout, say) would lose it if the add failed.
-        extra = sorted(set(plan.current) - {"command", "args", "env"})
+        # (`enabled = true` is what `grok mcp add` writes itself, so it is put back as it was.)
+        extra = sorted(set(plan.current) - {"command", "args", "env", "enabled"})
+        if plan.current.get("enabled", True) is not True:
+            extra.append("enabled")
         if extra:
             raise McpInstallError(
                 f"{plan.label}: the existing entry has settings blumkin cannot re-create "
@@ -460,7 +496,15 @@ def _apply_cli(plan: ClientPlan, binary: str) -> str:
         # An update keeps the entry's environment (BLUMKIN_CONFIG_DIR, say): it decides which
         # accounts the server sees.
         add = _with_grok_env(add, plan.current.get("env"))
-    proc = _run(add)
+    try:
+        proc = _run(add)
+    except McpInstallError as exc:  # timed out or could not start, after the old entry was removed
+        if replacing and not _restore_previous(plan):
+            raise McpInstallError(
+                f"{exc}; the previous registration was removed and could NOT be restored",
+                hint="Re-run `blumkin mcp install` to re-register blumkin with this client.",
+            ) from exc
+        raise
     if proc.returncode != 0:
         message = f"{plan.label}: `{plan.client} mcp add` failed"
         if _last_line(proc):
@@ -470,7 +514,7 @@ def _apply_cli(plan: ClientPlan, binary: str) -> str:
                 message + "; the previous registration was removed and could NOT be restored",
                 hint="Re-run `blumkin mcp install` to re-register blumkin with this client.",
             )
-        raise McpInstallError(message, hint=f"Run `{' '.join(add)}` to see the error.")
+        raise McpInstallError(message, hint=f"Run `{_shown(add)}` to see the error.")
     return "added" if plan.action == "add" else "updated"
 
 
@@ -532,17 +576,6 @@ def _apply_file(plan: ClientPlan) -> str:
             hint=f"Check that {target.parent} is writable and {target} is a regular file you own.",
         ) from exc
     return "added" if plan.action == "add" else "updated"
-
-
-def toml_parses(path: Path) -> bool:
-    """Whether ``path`` is absent or a readable TOML file (a malformed one is not "absent")."""
-    if not path.is_file():
-        return True
-    try:
-        tomllib.loads(path.read_text("utf-8"))
-    except OSError, ValueError:
-        return False
-    return True
 
 
 def remove_entry(client: str, scope: Scope, cwd: Path) -> Literal["removed", "absent"]:

@@ -295,6 +295,40 @@ def test_cli_uninstall_mcp_specific_flags_target_each_client(monkeypatch) -> Non
     assert calls == ["mcp:copilot:user"]
 
 
+def test_cli_uninstall_mcp_failure_sets_ok_false_and_exit_other(monkeypatch) -> None:
+    def _remove_mcp(client: str, scope: un.Scope, *, cwd: Path | None = None) -> un.Outcome:
+        return un.Outcome(
+            category="mcp",
+            client=client,
+            detail="boom",
+            label=f"{client}:{scope}",
+            outcome="failed",
+            scope=scope,
+        )
+
+    monkeypatch.setattr(un, "build_plan", lambda cwd=None: _plan())
+    monkeypatch.setattr(un, "remove_agent", lambda: _outcome("agent", "agent", "removed"))
+    monkeypatch.setattr(un, "remove_mcp", _remove_mcp)
+    monkeypatch.setattr(
+        un,
+        "remove_package",
+        lambda install: _outcome("package", "package", "removed"),
+    )
+    monkeypatch.setattr(un, "remove_config", lambda: _outcome("config", "config", "removed"))
+    monkeypatch.setattr(
+        un,
+        "remove_keyring",
+        lambda profiles, **kwargs: _outcome("keyring", "keyring", "removed"),
+    )
+
+    result = _invoke(["uninstall", "--mcp-grok", "--yes", "--json"])
+
+    assert result.exit_code == EXIT_OTHER
+    payload = json.loads(result.output)
+    assert payload["ok"] is False
+    assert payload["categories"]["mcp"][0]["outcome"] == "failed"
+
+
 def test_cli_uninstall_mcp_grok_flag_targets_grok(monkeypatch) -> None:
     calls = _wire(monkeypatch)
     plan = _plan()
@@ -334,40 +368,6 @@ def test_cli_uninstall_mcp_grok_flag_targets_grok(monkeypatch) -> None:
 
     assert result.exit_code == EXIT_SUCCESS, result.output
     assert calls == ["mcp:grok:user"]
-
-
-def test_cli_uninstall_mcp_failure_sets_ok_false_and_exit_other(monkeypatch) -> None:
-    def _remove_mcp(client: str, scope: un.Scope, *, cwd: Path | None = None) -> un.Outcome:
-        return un.Outcome(
-            category="mcp",
-            client=client,
-            detail="boom",
-            label=f"{client}:{scope}",
-            outcome="failed",
-            scope=scope,
-        )
-
-    monkeypatch.setattr(un, "build_plan", lambda cwd=None: _plan())
-    monkeypatch.setattr(un, "remove_agent", lambda: _outcome("agent", "agent", "removed"))
-    monkeypatch.setattr(un, "remove_mcp", _remove_mcp)
-    monkeypatch.setattr(
-        un,
-        "remove_package",
-        lambda install: _outcome("package", "package", "removed"),
-    )
-    monkeypatch.setattr(un, "remove_config", lambda: _outcome("config", "config", "removed"))
-    monkeypatch.setattr(
-        un,
-        "remove_keyring",
-        lambda profiles, **kwargs: _outcome("keyring", "keyring", "removed"),
-    )
-
-    result = _invoke(["uninstall", "--mcp-grok", "--yes", "--json"])
-
-    assert result.exit_code == EXIT_OTHER
-    payload = json.loads(result.output)
-    assert payload["ok"] is False
-    assert payload["categories"]["mcp"][0]["outcome"] == "failed"
 
 
 def test_cli_uninstall_passes_keyring_probe_error_to_remove_keyring(monkeypatch) -> None:
