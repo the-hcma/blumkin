@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -547,13 +548,25 @@ def format_view_human(payload: dict[str, Any]) -> list[str]:
 def parse_local_datetime(raw: str, tz: ZoneInfo) -> datetime:
     """Parse ``YYYY-MM-DD`` or ``YYYY-MM-DDTHH:MM[:SS]`` in ``tz`` (no Z → local)."""
     text = raw.strip()
-    if text.endswith("Z"):
-        return datetime.fromisoformat(text.replace("Z", "+00:00")).astimezone(tz)
-    if "T" in text:
-        dt = datetime.fromisoformat(text)
-    else:
-        day = date.fromisoformat(text)
-        dt = datetime(day.year, day.month, day.day)
+    # A space between the date and the time reads naturally (`2026-12-10 10:00`).
+    spaced = re.fullmatch(r"(\d{4}-\d{2}-\d{2})\s+(\d{1,2}:\d{2}(?::\d{2})?)(Z?)", text)
+    if spaced:
+        day_part, clock, zulu = spaced.groups()
+        hour, _, rest = clock.partition(":")
+        text = f"{day_part}T{int(hour):02d}:{rest}{zulu}"
+    try:
+        if text.endswith("Z"):
+            return datetime.fromisoformat(text.replace("Z", "+00:00")).astimezone(tz)
+        if "T" in text:
+            dt = datetime.fromisoformat(text)
+        else:
+            day = date.fromisoformat(text)
+            dt = datetime(day.year, day.month, day.day)
+    except ValueError:
+        raise ValueError(
+            "Expected a date or time as YYYY-MM-DD, 'YYYY-MM-DD HH:MM', YYYY-MM-DDTHH:MM[:SS] "
+            f"or a UTC time ending in Z, got {raw!r}"
+        ) from None
     if dt.tzinfo is None:
         return dt.replace(tzinfo=tz)
     return dt.astimezone(tz)

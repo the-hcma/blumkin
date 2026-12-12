@@ -1,0 +1,104 @@
+"""`mail search` polish: a forgiving --since, honest --fields text, full to/cc (#934)."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from blumkin.skills import mail
+from blumkin.skills.calendar import parse_local_datetime
+from blumkin.skills.dispatch import _filter_fields
+
+_NY = ZoneInfo("America/New_York")
+
+
+def test_a_space_between_date_and_time_is_accepted() -> None:
+    assert parse_local_datetime("2026-12-10 10:00", _NY) == datetime(
+        2026, 12, 10, 10, 0, tzinfo=_NY
+    )
+    assert parse_local_datetime("2026-12-10 9:05:30", _NY) == datetime(
+        2026, 12, 10, 9, 5, 30, tzinfo=_NY
+    )
+
+
+def test_the_other_forms_still_parse() -> None:
+    assert parse_local_datetime("2026-12-10", _NY) == datetime(2026, 12, 10, tzinfo=_NY)
+    assert parse_local_datetime("2026-12-10T10:00", _NY) == datetime(2026, 12, 10, 10, tzinfo=_NY)
+    assert parse_local_datetime("2026-12-10T15:00:00Z", _NY).hour == 10
+
+
+def test_a_bad_value_lists_the_accepted_forms() -> None:
+    with pytest.raises(ValueError) as caught:
+        parse_local_datetime("tomorrow-ish", _NY)
+    text = str(caught.value)
+    assert "YYYY-MM-DD" in text and "HH:MM" in text and "'tomorrow-ish'" in text
+    assert "isoformat" not in text
+
+
+def _address(address: str, name: str | None = None) -> SimpleNamespace:
+    return SimpleNamespace(email_address=SimpleNamespace(address=address, name=name))
+
+
+def _message(**overrides: object) -> SimpleNamespace:
+    base = {
+        "body": None,
+        "body_preview": "p",
+        "cc_recipients": [_address("cc1@example.com", "Cc One"), _address("cc2@example.com")],
+        "conversation_id": "c1",
+        "created_date_time": None,
+        "from_": _address("from@example.com", "From"),
+        "has_attachments": False,
+        "id": "m1",
+        "importance": None,
+        "is_read": True,
+        "parent_folder_id": None,
+        "received_date_time": None,
+        "sent_date_time": None,
+        "subject": "s",
+        "to_recipients": [_address("to1@example.com", "To One"), _address("to2@example.com")],
+    }
+    return SimpleNamespace(**{**base, **overrides})
+
+
+def test_every_to_and_cc_recipient_is_offered() -> None:
+    item = mail._message_to_dict(_message())
+    assert [p["email"] for p in item["to"]] == ["to1@example.com", "to2@example.com"]
+    assert [p["email"] for p in item["cc"]] == ["cc1@example.com", "cc2@example.com"]
+    assert item["to_email"] == "to1@example.com"
+
+
+def test_to_and_cc_survive_fields_narrowing() -> None:
+    items = [mail._message_to_dict(_message())]
+    narrowed = _filter_fields({"items": items}, ["id", "to", "cc"])
+    assert set(narrowed["items"][0]) == {"id", "to", "cc"}
+    assert narrowed["fields"] == ["id", "to", "cc"]
+
+
+@pytest.mark.parametrize(
+    "formatter", [mail.format_search_human, mail.format_list_human, mail.format_inbox_human]
+)
+def test_text_output_prints_only_the_requested_fields(formatter) -> None:
+    payload = {
+        "fields": ["id", "to"],
+        "folder": "inbox",
+        "items": [{"id": "m1", "to": [{"email": "a@example.com", "name": None}]}],
+        "query": "q",
+        "top": 5,
+    }
+    text = "\n".join(formatter(payload))
+    assert "id: m1; to: a@example.com" in text
+    for placeholder in ("(no date)", "(unknown)", "(no subject)", "[?]"):
+        assert placeholder not in text
+
+
+def test_without_fields_the_usual_line_is_unchanged() -> None:
+    payload = {
+        "items": [
+            {"from_name": "Ann", "received": "2026-12-10T10:00:00", "subject": "Hi", "folder": "F"}
+        ],
+        "query": "q",
+    }
+    assert mail.format_search_human(payload)[1] == "  • 2026-12-10T10:00:00 — Ann: Hi  [F]"

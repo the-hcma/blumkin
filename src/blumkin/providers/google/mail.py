@@ -1017,6 +1017,8 @@ def _message_to_dict(msg: dict[str, Any]) -> dict[str, Any]:
         "sent": sent,
         "subject": _decode_header_value(headers.get("subject")),
         "to_email": to_addrs[0]["email"] if to_addrs else None,
+        "to": to_addrs,
+        "cc": _parse_address_list(headers.get("cc")),
         # metadata format has no MIME parts, so meeting detection is unavailable
         # here — same limitation Graph's list endpoints have for `linked_event_id`.
         "is_meeting_message": None,
