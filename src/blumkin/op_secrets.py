@@ -306,7 +306,7 @@ def check_put_request(title: str, names: Sequence[str], category: str) -> list[s
         if _FIELD_NAME.match(name) is None:
             raise SecretError(
                 KIND_USAGE,
-                f"Field name {name!r} is not allowed.",
+                "A field name is not allowed (its text is not shown, in case it is a value).",
                 hint="Start with a letter; then letters, digits, space, '.', '_' or '-'.",
             )
     ids = [_field_id(name, category, index) for index, name in enumerate(names)]
@@ -396,7 +396,11 @@ def copy_reference(
     parse_reference(reference)
     label = reference.strip().split("?")[0].rstrip("/").rsplit("/", 1)[-1]
     values = run_sync(resolve_references(config, {"VALUE": reference}, factory=factory))
-    count = board.write_concealed(values.pop("VALUE"))
+    try:
+        count = board.write_concealed(values.pop("VALUE"))
+    except KeyboardInterrupt:
+        values.clear()
+        raise _interrupted(_cleared_now(board, None)) from None
     values.clear()
     if count == WRITE_NOT_STARTED:
         raise SecretError(
@@ -413,6 +417,8 @@ def copy_reference(
         )
     try:
         board.clear_if_unchanged(count, wait=False, seconds=clear_after)
+    except KeyboardInterrupt:
+        raise _interrupted(_cleared_now(board, count)) from None
     except OSError, subprocess.SubprocessError:
         cleared = _cleared_now(board, count)
         raise SecretError(
@@ -433,6 +439,11 @@ def disable_core_dumps() -> None:
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     except OSError, ValueError:
         pass
+
+
+def is_field_name(name: str) -> bool:
+    """Whether ``name`` is an allowed field label (so it is safe to repeat in a hint)."""
+    return _FIELD_NAME.match(name) is not None
 
 
 def is_macos() -> bool:
@@ -823,6 +834,19 @@ def _field_id(name: str, category: str, index: int) -> str:
     return slug or f"field_{index}"
 
 
+def _interrupted(cleared: bool) -> SecretError:
+    """The error for Ctrl-C during `copy`: says whether the clipboard was cleared."""
+    return SecretError(
+        KIND_ABORTED,
+        "Interrupted while copying: "
+        + (
+            "the clipboard was cleared."
+            if cleared
+            else "the clipboard may still hold the secret, so clear it yourself now."
+        ),
+    )
+
+
 def _pump(
     source: BinaryIO, sink: BinaryIO, masker: Masker, cutoff: threading.Event | None = None
 ) -> None:
@@ -866,15 +890,25 @@ async def _resolve_vault(client: Any, vault: str) -> tuple[str, str]:
     """The id and title of the vault named by title or id; not found when none matches."""
     overviews = await asyncio.wait_for(client.vaults.list(), TIMEOUT_SECONDS)
     for overview in overviews:
-        if vault in {str(overview.id), str(overview.title)}:
+        if str(overview.id) == vault:
             return str(overview.id), str(overview.title)
+    matches = [overview for overview in overviews if str(overview.title) == vault]
+    if len(matches) > 1:
+        ids = ", ".join(sorted(str(overview.id) for overview in matches))
+        raise SecretError(
+            KIND_USAGE,
+            f"{len(matches)} visible vaults are titled {vault!r}, so nothing was written to any.",
+            hint=f"Use the vault id instead: {ids}.",
+        )
+    if matches:
+        return str(matches[0].id), str(matches[0].title)
     raise SecretError(KIND_NOT_FOUND, f"No 1Password vault {vault!r} is visible to this sign-in.")
 
 
 def _scrubbed(text: str, secrets: Sequence[str]) -> str:
-    for secret in sorted({value for value in secrets if value}, key=len, reverse=True):
-        text = text.replace(secret, "[redacted]")
-    return text
+    """``text`` with every value, its encoded forms and overlaps of values masked together."""
+    masker = Masker(secrets)
+    return (masker.feed(text.encode()) + masker.finish()).decode(errors="replace")
 
 
 def _sdk_types() -> Any:

@@ -12627,6 +12627,7 @@ def secret_copy(ctx: click.Context, reference: str, clear_after: int) -> None:
 def secret_list(ctx: click.Context, vault: str, as_json_flag: bool) -> None:
     """List the titles, ids and categories of the items in one vault (never values)."""
     as_json = _as_json(ctx, as_json_flag)
+    op_secrets.disable_core_dumps()
     config = _load_config()
     try:
         items = op_secrets.run_sync(op_secrets.list_items(config, vault))
@@ -12707,7 +12708,11 @@ def secret_put(
         "themselves in their own terminal window (not through the agent's shell): "
         f"blumkin secret put --vault {shlex.quote(vault)} "
         f"--title {shlex.quote(title)}"
-        + "".join(f" --field {shlex.quote(name)}" for name in field_names)
+        + "".join(
+            # Only a valid label is repeated: an invalid one may be a value typed by mistake.
+            f" --field {shlex.quote(name) if op_secrets.is_field_name(name) else 'FIELD'}"
+            for name in field_names
+        )
         + (
             f" --category {shlex.quote(category)}"
             if category != op_secrets.DEFAULT_CATEGORY

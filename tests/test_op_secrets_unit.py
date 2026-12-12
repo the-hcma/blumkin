@@ -227,7 +227,7 @@ def test_the_service_account_token_is_passed_to_the_sdk_and_redacted_on_failure(
         op_secrets.run_sync(op_secrets._connect(_config(account="")))
     assert seen["auth"] == _FAKE_TOKEN
     assert _FAKE_TOKEN not in caught.value.message
-    assert "[redacted]" in caught.value.message
+    assert "[masked]" in caught.value.message
 
 
 def test_the_desktop_account_is_passed_to_the_sdk_without_a_token(
@@ -705,7 +705,7 @@ def test_put_failure_text_never_carries_the_value_even_for_overlapping_values() 
             )
         )
     assert _FAKE_VALUE not in caught.value.message
-    assert "[redacted]" in caught.value.message
+    assert "[masked]" in caught.value.message
 
 
 def test_a_put_that_times_out_says_the_item_may_exist(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1497,3 +1497,81 @@ def test_a_background_process_holding_the_pipe_does_not_keep_run_waiting(
     assert status == 0
     assert b"parent done" in out
     assert time.monotonic() - started < 3.5
+
+
+def test_two_vaults_with_one_title_are_refused_and_an_id_still_works() -> None:
+    class _Client:
+        class vaults:
+            @staticmethod
+            async def list() -> list[Any]:
+                return [_Obj(id="id-1", title="Shared"), _Obj(id="id-2", title="Shared")]
+
+    with pytest.raises(op_secrets.SecretError) as caught:
+        asyncio.run(op_secrets._resolve_vault(_Client(), "Shared"))
+    assert "id-1" in (caught.value.hint or "") and "id-2" in (caught.value.hint or "")
+    assert asyncio.run(op_secrets._resolve_vault(_Client(), "id-2")) == ("id-2", "Shared")
+
+
+def test_error_text_masks_encoded_and_overlapping_values() -> None:
+    text = 'bad {"k": "pa\\"ss"} and abcd then bcde'
+    out = op_secrets._scrubbed(text, ['pa"ss', "abcd", "bcde"])
+    assert out.replace("[masked]", "") == 'bad {"k": ""} and  then '
+    assert "abcd" not in out and "bcde" not in out and "bcd" not in out
+    assert 'pa\\"ss' not in out
+
+
+def test_secret_list_disables_core_dumps_before_authenticating(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_config(tmp_path, monkeypatch, _ALLOW)
+    order: list[str] = []
+    monkeypatch.setattr(op_secrets, "disable_core_dumps", lambda: order.append("dumps"))
+
+    async def connect(_config: BlumkinConfig) -> _FakeClient:
+        order.append("auth")
+        return _FakeClient()
+
+    monkeypatch.setattr(op_secrets, "_connect", connect)
+    CliRunner().invoke(main, ["secret", "list", "--vault", "Engineering"])
+    assert order[:2] == ["dumps", "auth"]
+
+
+@pytest.mark.parametrize("tty", [True, False])
+def test_a_value_typed_as_a_field_name_is_never_echoed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tty: bool
+) -> None:
+    _write_config(tmp_path, monkeypatch, _ALLOW)
+    monkeypatch.setattr(op_secrets, "real_tty", lambda: _FakeTty().tty() if tty else None)
+    for flags in (["--json"], []):
+        result = CliRunner().invoke(main, _put_args("--field", "password=hunter2xyz", *flags))
+        assert "hunter2xyz" not in result.output
+
+
+def test_ctrl_c_during_the_clipboard_write_clears_or_warns() -> None:
+    class _Board(_FakePasteboard):
+        def write_concealed(self, value: str) -> int:
+            super().write_concealed(value)
+            raise KeyboardInterrupt
+
+    board = _Board()
+    with pytest.raises(op_secrets.SecretError) as caught:
+        op_secrets.copy_reference(
+            _config(), "op://V/item/f", board, factory=_factory(_FakeClient())
+        )
+    assert caught.value.kind == op_secrets.KIND_ABORTED
+    assert board.cleared_now and board.content is None
+
+
+def test_ctrl_c_while_scheduling_the_clear_helper_clears_the_clipboard() -> None:
+    class _Board(_FakePasteboard):
+        def clear_if_unchanged(self, count: int | None, *, wait: bool, seconds: float = 0) -> None:
+            if not wait:
+                raise KeyboardInterrupt
+            super().clear_if_unchanged(count, wait=wait, seconds=seconds)
+
+    board = _Board()
+    with pytest.raises(op_secrets.SecretError):
+        op_secrets.copy_reference(
+            _config(), "op://V/item/f", board, factory=_factory(_FakeClient())
+        )
+    assert board.cleared_now and board.content is None
