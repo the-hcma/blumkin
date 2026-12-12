@@ -759,27 +759,40 @@ class GuardedDriver:
         )
 
     def _declared_hint(self) -> str:
-        """The task's declared control names and patterns, for a refusal that lists them."""
+        """The task's declared control names and patterns, for a refusal that lists them.
+
+        A task that is not in open mode chose its controls, even when it named a control key
+        with nothing in it, so the note says it is strict and how to leave that.
+        """
+        parts: list[str] = []
         if not self._declared and not self._confirm_names:
             if self._allow_all:
-                return (
-                    " (the task declares no controls; with allow_all_controls a button, a menu"
-                    " item or a destructive name such as Delete still needs declaring)"
+                parts.append(
+                    "the task declares no controls; with allow_all_controls a button, a menu"
+                    " item or a destructive name such as Delete still needs declaring"
                 )
-            return " (the task declares no controls)"
-        shown = ", ".join(repr(name) for name in self._declared[:_HINT_NAMES])
-        more = (
-            f" and {len(self._declared) - _HINT_NAMES} more"
-            if len(self._declared) > _HINT_NAMES
-            else ""
-        )
-        parts = []
-        if self._declared:
-            star = "; a `*` stands for any text" if self._patterns else ""
-            parts.append(f"declared: {shown}{more}{star}")
-        if self._confirm_names:
+            else:
+                parts.append("the task declares no controls")
+        else:
+            shown = ", ".join(repr(name) for name in self._declared[:_HINT_NAMES])
+            more = (
+                f" and {len(self._declared) - _HINT_NAMES} more"
+                if len(self._declared) > _HINT_NAMES
+                else ""
+            )
+            if self._declared:
+                star = "; a `*` stands for any text" if self._patterns else ""
+                parts.append(f"declared: {shown}{more}{star}")
+            if self._confirm_names:
+                parts.append(
+                    "dialog confirms: " + ", ".join(repr(name) for name in self._confirm_names)
+                )
+        if not self._open:
             parts.append(
-                "dialog confirms: " + ", ".join(repr(name) for name in self._confirm_names)
+                "the task has a control setting, so it is in strict mode; to leave it, remove "
+                "every control setting from its table in config.toml (allowed_controls, "
+                "allow_all_controls, dialog_confirm and the like) for open mode, where a "
+                "submit-type or finalizing control is still refused"
             )
         return f" ({'; '.join(parts)})"
 

@@ -712,6 +712,66 @@ def test_every_templates_table_passes_the_real_config_validation(name: str) -> N
     validate_browser_task_table(name, parsed["browser"]["tasks"][name])
 
 
+def test_the_generic_template_writes_only_hosts_upload_folders_and_the_form_url(
+    config: Path, tmp_path: Path
+) -> None:
+    result = _run(
+        "--template",
+        "generic",
+        "--host",
+        "example.com",
+        "--upload-dir",
+        str(tmp_path),
+        "--form-url",
+        "https://example.com/start",
+    )
+
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    table = tomllib.loads(_payload(result)["table"])["browser"]["tasks"]["generic"]
+    assert table == {
+        "allowed_hosts": ["example.com"],
+        "form_url": "https://example.com/start",
+        "upload_dirs": [str(tmp_path)],
+    }
+
+
+def test_a_generic_task_declares_no_control_setting_so_it_is_in_open_mode(
+    config: Path,
+) -> None:
+    result = _run("--template", "generic", "--host", "example.com", "--yes")
+
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    policy = load_browser_setup().browser.tasks["generic"]
+    assert policy.control_keys_declared is False  # open mode: nothing to declare per control
+    assert policy.allowed_controls == () and policy.allow_all_controls is False
+
+
+def test_the_generic_template_needs_a_host_so_uploads_have_a_site(config: Path) -> None:
+    result = _run("--template", "generic")
+
+    assert result.exit_code == EXIT_USAGE
+    assert "--host" in _payload(result)["message"]
+    assert list_profiles(config) == []
+
+
+def test_the_generic_template_takes_a_task_name_of_its_own(config: Path) -> None:
+    result = _run("engage", "--template", "generic", "--host", "example.com")
+
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    assert _payload(result)["task"] == "engage"
+    assert "[browser.tasks.engage]" in _payload(result)["table"]
+
+
+def test_the_generic_next_steps_say_it_is_open_mode_and_how_to_tighten_it(config: Path) -> None:
+    result = _run("--template", "generic", "--host", "example.com")
+
+    steps = " ".join(_payload(result)["next_steps"])
+    assert "open mode" in steps and "allowed_controls" in steps
+    assert "no submit command" in steps
+    assert "only on a button or menu item" in steps  # the destructive limit is stated
+    assert "block_background_writes" in steps  # background requests are not blocked by default
+
+
 def test_the_next_steps_name_a_handoff_command_that_takes_its_required_step(config: Path) -> None:
     for name in ("expense-report", "time-sheet"):
         result = _run("--template", name, "--host", "erp.example.com")

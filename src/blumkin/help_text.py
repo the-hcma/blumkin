@@ -1061,6 +1061,8 @@ Examples:
     --form-url https://erp.example.com/expenses --upload-dir ~/Documents/receipts --yes
   blumkin browser init-task --template time-sheet --host erp.example.com \\
     --form-url https://erp.example.com/timecards --sign-in-host idp.example.com --yes
+  blumkin browser init-task engage --template generic --host example.com \\
+    --form-url https://example.com/start --yes
 
 Creates the task's browser profile (empty; your sign-in lives there later) and prints the
 `[browser.tasks.TASK]` table the template starts from: the hosts the site uses, including the
@@ -1070,17 +1072,25 @@ to it (the file is created with mode 0600 when it does not exist). A table of th
 already exists is never changed, and a config.toml that is not valid TOML, or is a symlink or
 not a regular file, is left alone. The profile is created either way. TASK defaults to the
 template name. The Teams template's `*.sharepoint.com` covers every organization's SharePoint:
-narrow it to your tenant's host. Templates: expense-report, teams-transcript, time-sheet. The
-time-sheet template needs `--host` too, takes `--form-url` and `--sign-in-host` (it writes
+narrow it to your tenant's host. Templates: expense-report, generic, teams-transcript, time-sheet.
+The time-sheet template needs `--host` too, takes `--form-url` and `--sign-in-host` (it writes
 `sign_in_account = true`, so `blumkin browser sign-in` can click your work account's tile, and
 `sign_in_hosts` for an identity provider that is not built in), declares `Copy Previous Time Card`
 and `Save` and keeps `Submit` and `Clear Time Card` refused (`extra_deny_names`); the project,
-task, hours and period stay in your own task definition. The expense-report
-template needs `--host` (the site's host differs per organization) and fills in the controls of
-the Oracle Fusion Expenses flow (`Create Report`, `Create Item`, `Save and Close`, `Manage
-Attachments`, `Add Row`, `Save`, `Actions for * Report`, `Open`), `OK` as a dialog confirm and
-`~/Documents/receipts-archive` as the upload folder (`--upload-dir` replaces it); none of them
-is a finalizing name (the task still never submits).
+task, hours and period stay in your own task definition. The expense-report template needs
+`--host` (the site's host differs per organization) and fills in the controls of the Oracle Fusion
+Expenses flow (`Create Report`, `Create Item`, `Save and Close`, `Manage Attachments`, `Add Row`,
+`Save`, `Actions for * Report`, `Open`), `OK` as a dialog confirm and
+`~/Documents/receipts-archive` as the upload folder (`--upload-dir` replaces it); none of them is
+a finalizing name (the task still never submits).
+The generic template is for any other web app: it needs `--host`, takes `--upload-dir` and
+`--form-url`, and writes only those (`allowed_hosts`, `upload_dirs`, `form_url`), so the task is
+in open mode: an ordinary link, tab, option or button can be clicked without declaring it. A
+control named like a finalizing action (`Submit`, `Send`, `Pay`, `Confirm`) is refused whatever it
+is. A destructive, purchasing or bulk name (`Delete`, `Remove`, `Purchase`, `Subscribe`, `Bulk`)
+is refused only on a button or menu item, so a link, tab or option of that name can still be
+clicked. Add `allowed_controls` to its table for strict mode; remove every control setting to
+return to open mode.
 """
 
 BROWSER_LAUNCH_EPILOG = """
