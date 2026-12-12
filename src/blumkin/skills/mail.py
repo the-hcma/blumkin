@@ -2986,12 +2986,6 @@ def _recipient_field(provided: list[str] | None, graph_recipients: Any) -> str |
     return _join_addresses(addresses) or None
 
 
-def _requested_fields_line(item: dict[str, Any], fields: Sequence[str]) -> str:
-    """One bullet with only the `--fields` the caller asked for; a list shows its addresses."""
-    parts = [f"{name}: {_field_text(item.get(name))}" for name in fields]
-    return "  • " + "; ".join(parts)
-
-
 def _recipient_models(
     addresses: Sequence[str],
     *,
@@ -3038,6 +3032,12 @@ def _read_attachment(path: str) -> tuple[str, bytes]:
             f"({len(raw)} bytes >= {_MAX_ATTACHMENT_BYTES}): {path}"
         )
     return sanitize_attachment_filename(source.name), raw
+
+
+def _requested_fields_line(item: dict[str, Any], fields: Sequence[str]) -> str:
+    """One bullet with only the `--fields` the caller asked for; a list shows its addresses."""
+    parts = [f"{name}: {_field_text(item.get(name))}" for name in fields]
+    return "  • " + "; ".join(parts)
 
 
 def _resolve_comment(
