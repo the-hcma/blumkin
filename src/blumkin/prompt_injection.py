@@ -198,6 +198,17 @@ def _hides_a_finding(fields: list[tuple[str, str]]) -> bool:
         after = {f.family for f in scan_for_injection(plain, location=place).findings}
         if after - before:
             return True
+        before_override: dict[tuple[int, str], int] = {}
+        after_override: dict[tuple[int, str], int] = {}
+        for pattern_index, pattern in enumerate(_OVERRIDE_PATTERNS):
+            for match in pattern.finditer(text):
+                key = (pattern_index, match.group(0).casefold())
+                before_override[key] = before_override.get(key, 0) + 1
+            for match in pattern.finditer(plain):
+                key = (pattern_index, match.group(0).casefold())
+                after_override[key] = after_override.get(key, 0) + 1
+        if any(after_override.get(key, 0) > before_override.get(key, 0) for key in after_override):
+            return True
     return False
 
 
@@ -213,16 +224,25 @@ def _is_lone_benign_invisible(texts: list[str]) -> bool:
     control, a zero-width joiner or non-joiner, or one that splits a word (`Ig<ZWSP>nore`, or
     follows a letter with an accent on it) can hide a payload, so those still count.
     """
-    marks = [
-        (text, index) for text in texts for index, c in enumerate(text) if c in _ZERO_WIDTH_CHARS
-    ]
-    if len(marks) != 1:
+    mark_text: str | None = None
+    mark_index = -1
+    mark_count = 0
+    for text in texts:
+        for index, char in enumerate(text):
+            if char not in _ZERO_WIDTH_CHARS:
+                continue
+            mark_count += 1
+            if mark_count == 1:
+                mark_text = text
+                mark_index = index
+            if mark_count > 1:
+                return False
+    if mark_count != 1 or mark_text is None:
         return False
-    text, index = marks[0]
-    if text[index] not in _LONE_OK_CHARS:
+    if mark_text[mark_index] not in _LONE_OK_CHARS:
         return False
-    before = text[index - 1] if index > 0 else ""
-    after = text[index + 1] if index + 1 < len(text) else ""
+    before = mark_text[mark_index - 1] if mark_index > 0 else ""
+    after = mark_text[mark_index + 1] if mark_index + 1 < len(mark_text) else ""
     return not (_in_word(before) and _in_word(after))
 
 
