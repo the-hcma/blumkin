@@ -40,7 +40,7 @@ def test_installed_extras_ride_along(monkeypatch) -> None:
 
 def test_source_checkout_syncs_the_extra(tmp_path: Path) -> None:
     cmd = extras.install_command(("ocr",), _install(METHOD_SOURCE_CHECKOUT, tmp_path))
-    assert cmd == f"uv sync --project {tmp_path} --extra ocr"
+    assert shlex.split(cmd) == ["uv", "sync", "--project", str(tmp_path), "--extra", "ocr"]
 
 
 def test_a_checkout_path_with_a_quote_stays_one_argument() -> None:
@@ -96,7 +96,7 @@ def test_report_lists_each_extra_with_what_it_unlocks(monkeypatch) -> None:
     assert set(rows) == {"ocr", "xlsx"}
     assert rows["ocr"]["installed"] is False
     assert rows["ocr"]["missing_modules"] == ["pytesseract"]
-    assert rows["ocr"]["missing_binaries"] == ["tesseract", "pdftoppm"]
+    assert rows["ocr"]["missing_binaries"] == ["tesseract", "pdfinfo", "pdftoppm"]
     assert rows["xlsx"]["installed"] is True
     assert all(row["unlocks"] for row in rows.values())
 

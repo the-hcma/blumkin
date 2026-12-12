@@ -37,7 +37,7 @@ class Extra:
 
 EXTRAS: tuple[Extra, ...] = (
     Extra(
-        binaries=("tesseract", "pdftoppm"),
+        binaries=("tesseract", "pdfinfo", "pdftoppm"),
         modules=("pytesseract", "pdf2image", "PIL"),
         name="ocr",
         unlocks="reading a scanned PDF and a photo of a receipt (also needs tesseract and poppler)",
