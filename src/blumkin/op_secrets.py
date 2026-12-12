@@ -30,9 +30,11 @@ import json
 import os
 import re
 import resource
+import select
 import subprocess
 import sys
 import threading
+import time
 import warnings
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -62,6 +64,7 @@ DEFAULT_CATEGORY = "password"
 DEFAULT_FIELD = "password"
 ENV_TOKEN = "OP_SERVICE_ACCOUNT_TOKEN"
 HARD_TIMEOUT_SECONDS = 90.0
+HELPER_ACK_SECONDS = 5.0
 INTEGRATION_NAME = "blumkin"
 KIND_ABORTED = "aborted"
 KIND_AUTH = "auth"
@@ -77,6 +80,9 @@ MODE_NONE = "none"
 MODE_SERVICE_ACCOUNT = "service_account"
 OSASCRIPT = "/usr/bin/osascript"
 PASTEBOARD_GENERAL = "general"
+TERMINATE_GRACE_SECONDS = 5.0
+WRITE_NOT_STARTED = -2
+WRITE_UNKNOWN = -1
 PASTEBOARD_MARKERS = ("org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType")
 
 
@@ -114,18 +120,30 @@ class MacPasteboard:
         if wait:
             subprocess.run(command, capture_output=True, check=True, env=_tool_env(), timeout=30)
             return
-        subprocess.Popen(
-            command,
+        helper = subprocess.Popen(
+            [*command, "ack"],
             close_fds=True,
             env=_tool_env(),
             start_new_session=True,
             stderr=subprocess.DEVNULL,
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
         )
+        assert helper.stdout is not None
+        ready, _, _ = select.select([helper.stdout], [], [], HELPER_ACK_SECONDS)
+        acknowledged = bool(ready) and helper.stdout.readline().strip() == b"ready"
+        helper.stdout.close()
+        if not acknowledged:
+            helper.kill()
+            helper.wait()
+            raise subprocess.SubprocessError("the clipboard helper did not start")
 
     def write_concealed(self, value: str) -> int:
-        """Replace the pasteboard with ``value`` marked concealed and transient; the new count."""
+        """Replace the pasteboard with ``value`` marked concealed and transient; the new count.
+
+        Returns ``WRITE_NOT_STARTED`` when the tool could not be launched (the pasteboard is
+        untouched) and ``WRITE_UNKNOWN`` when it ran but the outcome cannot be confirmed.
+        """
         try:
             done = subprocess.run(
                 [OSASCRIPT, "-l", "JavaScript", "-e", _WRITE_SCRIPT, self._name],
@@ -135,9 +153,11 @@ class MacPasteboard:
                 input=value.encode(),
                 timeout=30,
             )
-            return int(done.stdout.strip()) if done.returncode == 0 else -1
-        except OSError, ValueError, subprocess.TimeoutExpired:
-            return -1
+            return int(done.stdout.strip()) if done.returncode == 0 else WRITE_UNKNOWN
+        except OSError:
+            return WRITE_NOT_STARTED
+        except ValueError, subprocess.TimeoutExpired:
+            return WRITE_UNKNOWN
 
 
 class Masker:
@@ -157,6 +177,7 @@ class Masker:
         for value in values:
             patterns.update(_variants(value))
         self._buffer = b""
+        self._skip = 0
         self._patterns = tuple(sorted((p for p in patterns if p), key=len, reverse=True))
 
     def __repr__(self) -> str:
@@ -170,19 +191,30 @@ class Masker:
             return out
         buffer = self._buffer
         spans = self._spans(buffer)
+        skip = self._skip
         cut = len(buffer) - self._tail_hold(buffer)
+        forced = False
         for start, end in spans:
             if start < cut < end:
                 # A run of overlapping matches that never ends would grow the buffer without
                 # bound: past the limit, mask the whole run so far and move on.
-                cut = end if len(buffer) - start > MAX_HELD_BYTES else start
-        self._buffer = buffer[cut:]
-        return _render(buffer, spans, cut)
+                if len(buffer) - start > MAX_HELD_BYTES:
+                    cut, forced = end, True
+                else:
+                    cut = start
+        if forced:
+            # Keep the end of the run (already shown masked) as matching context only, so a
+            # value that began inside it and finishes in a later chunk is still masked.
+            keep = min(cut, max(len(p) for p in self._patterns) - 1)
+            self._buffer, self._skip = buffer[cut - keep :], keep
+        else:
+            self._buffer, self._skip = buffer[cut:], max(0, skip - cut)
+        return _render(buffer, spans, cut, skip)
 
     def finish(self) -> bytes:
         """The held-back end of the stream, masked, once the child is done."""
-        buffer, self._buffer = self._buffer, b""
-        return _render(buffer, self._spans(buffer), len(buffer))
+        buffer, skip, self._buffer, self._skip = self._buffer, self._skip, b"", 0
+        return _render(buffer, self._spans(buffer), len(buffer), skip)
 
     def _spans(self, buffer: bytes) -> list[tuple[int, int]]:
         found: list[tuple[int, int]] = []
@@ -289,6 +321,13 @@ def check_put_request(title: str, names: Sequence[str], category: str) -> list[s
 
 def check_vault_allowed(config: BlumkinConfig, vault: str) -> None:
     """Refuse a write to a vault the profile does not list (deny by default, exact match)."""
+    if config.onepassword_vaults_error:
+        raise SecretError(
+            KIND_USAGE,
+            f"Writing is refused: {config.onepassword_vaults_error}",
+            hint="Fix `onepassword_vaults` in config.toml, for example "
+            '`onepassword_vaults = ["Engineering"]`.',
+        )
     if not config.onepassword_vaults:
         raise SecretError(
             KIND_USAGE,
@@ -359,6 +398,11 @@ def copy_reference(
     values = run_sync(resolve_references(config, {"VALUE": reference}, factory=factory))
     count = board.write_concealed(values.pop("VALUE"))
     values.clear()
+    if count == WRITE_NOT_STARTED:
+        raise SecretError(
+            KIND_FAILED,
+            "Could not start the tool that writes the clipboard, so nothing was copied.",
+        )
     if count < 0:
         # The write may have happened before it failed or timed out: clear whatever is there now.
         cleared = _cleared_now(board, None)
@@ -373,8 +417,12 @@ def copy_reference(
         cleared = _cleared_now(board, count)
         raise SecretError(
             KIND_FAILED,
-            "Could not start the helper that clears the clipboard, so "
-            + ("it was cleared at once." if cleared else "clear the clipboard yourself now."),
+            "The helper that clears the clipboard did not confirm it started, so "
+            + (
+                "the clipboard was cleared at once."
+                if cleared
+                else "clear the clipboard yourself now."
+            ),
         ) from None
     return label
 
@@ -574,9 +622,14 @@ def run_child(
     finally:
         environment.clear()
     assert child.stdout is not None and child.stderr is not None
+    cutoff = threading.Event()
     pumps = [
-        threading.Thread(target=_pump, args=(child.stdout, stdout, Masker(values)), daemon=True),
-        threading.Thread(target=_pump, args=(child.stderr, stderr, Masker(values)), daemon=True),
+        threading.Thread(
+            target=_pump, args=(child.stdout, stdout, Masker(values), cutoff), daemon=True
+        ),
+        threading.Thread(
+            target=_pump, args=(child.stderr, stderr, Masker(values), cutoff), daemon=True
+        ),
     ]
     values.clear()
     for pump in pumps:
@@ -585,14 +638,20 @@ def run_child(
         status = child.wait()
     except KeyboardInterrupt:
         child.terminate()
-        status = child.wait()
+        try:
+            status = child.wait(TERMINATE_GRACE_SECONDS)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            status = child.wait()
     # A descendant that keeps the pipe open must not keep us here: give the readers a short grace
     # to drain what the command wrote, then return its exit status (the readers are daemons).
+    deadline = time.monotonic() + PUMP_GRACE_SECONDS
     try:
         for pump in pumps:
-            pump.join(PUMP_GRACE_SECONDS)
+            pump.join(max(0.0, deadline - time.monotonic()))
     except KeyboardInterrupt:
         pass
+    cutoff.set()
     return status if status >= 0 else 128 - status
 
 
@@ -630,6 +689,9 @@ _CLEAR_SCRIPT = """
 ObjC.import('AppKit');
 ObjC.import('Foundation');
 function run(argv) {
+  if (argv[3] === 'ack') {
+    $.NSFileHandle.fileHandleWithStandardOutput.writeData($('ready\\n').dataUsingEncoding($.NSUTF8StringEncoding));
+  }
   $.NSThread.sleepForTimeInterval(Number(argv[2]));
   var pb = argv[0] === 'general' ? $.NSPasteboard.generalPasteboard
                                  : $.NSPasteboard.pasteboardWithName(argv[0]);
@@ -651,9 +713,11 @@ function run(argv) {
   var data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
   var text = $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding);
   pb.clearContents;
-  pb.setStringForType(text, 'public.utf8-plain-text');
-  pb.setDataForType($.NSData.data, 'org.nspasteboard.ConcealedType');
-  pb.setDataForType($.NSData.data, 'org.nspasteboard.TransientType');
+  if (!pb.setStringForType(text, 'public.utf8-plain-text')) throw new Error('text not written');
+  if (!pb.setDataForType($.NSData.data, 'org.nspasteboard.ConcealedType'))
+    throw new Error('concealed marker not written');
+  if (!pb.setDataForType($.NSData.data, 'org.nspasteboard.TransientType'))
+    throw new Error('transient marker not written');
   return String(pb.changeCount);
 }
 """
@@ -759,13 +823,15 @@ def _field_id(name: str, category: str, index: int) -> str:
     return slug or f"field_{index}"
 
 
-def _pump(source: BinaryIO, sink: BinaryIO, masker: Masker) -> None:
+def _pump(
+    source: BinaryIO, sink: BinaryIO, masker: Masker, cutoff: threading.Event | None = None
+) -> None:
     """Copy a child's stream to ``sink`` through ``masker``, flushing as it goes."""
     open_sink = True
 
     def emit(data: bytes) -> None:
         nonlocal open_sink
-        if data and open_sink:
+        if data and open_sink and not (cutoff is not None and cutoff.is_set()):
             try:
                 sink.write(data)
                 sink.flush()
@@ -777,14 +843,19 @@ def _pump(source: BinaryIO, sink: BinaryIO, masker: Masker) -> None:
     emit(masker.finish())
 
 
-def _render(buffer: bytes, spans: Sequence[tuple[int, int]], cut: int) -> bytes:
-    """``buffer[:cut]`` with each span that ends at or before ``cut`` replaced by the mask."""
+def _render(buffer: bytes, spans: Sequence[tuple[int, int]], cut: int, skip: int = 0) -> bytes:
+    """``buffer[skip:cut]`` with each span that ends at or before ``cut`` replaced by the mask.
+
+    The first ``skip`` bytes were already shown (masked); they only serve as matching context.
+    """
     out = bytearray()
-    position = 0
+    position = skip
     for start, end in spans:
         if end > cut:
             break
-        out += buffer[position:start]
+        if end <= skip:
+            continue
+        out += buffer[position : max(start, position)]
         out += MASK
         position = end
     out += buffer[position:cut]

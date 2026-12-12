@@ -12595,7 +12595,7 @@ def secret_copy(ctx: click.Context, reference: str, clear_after: int) -> None:
                 "cannot run it, and an agent must never read the clipboard either.",
                 hint=(
                     "Ask the user to run this themselves in their own terminal window (not "
-                    f"through the agent's shell): blumkin secret copy {shlex.quote(reference)}"
+                    "through the agent's shell): blumkin secret copy op://VAULT/ITEM/FIELD"
                 ),
             )
         if not op_secrets.is_macos():
@@ -12782,6 +12782,16 @@ def secret_run(ctx: click.Context, env_specs: tuple[str, ...], command: tuple[st
     terminal or an agent. Exits with the command's own status.
     """
     as_json = _as_json(ctx, False)
+    if as_json:
+        # The command's own output is plain text: never mix it into machine-readable stdout.
+        _secret_fail(
+            op_secrets.SecretError(
+                op_secrets.KIND_USAGE,
+                "`secret run` streams the command's own output, so it has no --json form.",
+                hint="Run it without --json.",
+            ),
+            as_json=True,
+        )
     op_secrets.disable_core_dumps()
     config = _load_config()
     try:

@@ -26,7 +26,6 @@ from blumkin.config import (
     BlumkinConfig,
     MailSignatureConfig,
     PreferencesConfig,
-    ProviderConfigError,
     load_config,
 )
 from blumkin.exit_codes import EXIT_AUTH, EXIT_NOT_FOUND, EXIT_OTHER, EXIT_SUCCESS, EXIT_USAGE
@@ -174,12 +173,16 @@ def test_config_defaults_to_no_vault_allowed(
     assert config.onepassword_vaults == ()
 
 
-def test_config_rejects_a_vault_list_that_is_not_strings(
+def test_a_malformed_vault_list_does_not_break_loading_but_refuses_writes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _write_config(tmp_path, monkeypatch, "onepassword_vaults = [1]\n")
-    with pytest.raises(ProviderConfigError):
-        load_config()
+    config = load_config()  # reads and doctor must keep working
+    assert config.onepassword_vaults == ()
+    with pytest.raises(op_secrets.SecretError) as caught:
+        op_secrets.check_vault_allowed(config, "Engineering")
+    assert caught.value.kind == op_secrets.KIND_USAGE
+    assert "onepassword_vaults" in caught.value.message
 
 
 # --- auth --------------------------------------------------------------------------------------
@@ -920,7 +923,10 @@ def test_blumkin_starts_without_importing_the_sdk() -> None:
 class _FakePasteboard:
     """A pasteboard in memory: a change count, and a helper that runs when the test says so."""
 
-    def __init__(self, *, fail_write: bool = False, fail_helper: bool = False) -> None:
+    def __init__(
+        self, *, fail_write: bool = False, fail_helper: bool = False, not_started: bool = False
+    ) -> None:
+        self.not_started = not_started
         self.content: str | None = None
         self.count = 0
         self.fail_helper = fail_helper
@@ -950,8 +956,10 @@ class _FakePasteboard:
             self.content = None
 
     def write_concealed(self, value: str) -> int:
+        if self.not_started:
+            return op_secrets.WRITE_NOT_STARTED
         if self.fail_write:
-            return -1
+            return op_secrets.WRITE_UNKNOWN
         self.content, self.count, self.concealed = value, self.count + 1, True
         return self.count
 
@@ -973,7 +981,7 @@ def test_secret_copy_refuses_a_non_tty_and_tells_the_agent_to_ask_the_user(
     result = CliRunner().invoke(main, ["secret", "copy", "op://V/item/password"])
     assert result.exit_code == EXIT_USAGE
     assert "person at a terminal" in result.output
-    assert "blumkin secret copy op://V/item/password" in result.output
+    assert "blumkin secret copy op://VAULT/ITEM/FIELD" in result.output
     assert client.resolved == []
     assert board.content is None
 
@@ -1083,6 +1091,119 @@ def test_a_failed_clipboard_write_copies_nothing_and_says_nothing_about_the_valu
     assert board.cleared_now and board.content is None  # cleared because the write is uncertain
 
 
+def test_a_write_tool_that_never_started_leaves_the_clipboard_alone() -> None:
+    board = _FakePasteboard(not_started=True)
+    board.content = "what the user had copied before"
+    with pytest.raises(op_secrets.SecretError) as caught:
+        op_secrets.copy_reference(
+            _config(), "op://V/item/f", board, factory=_factory(_FakeClient())
+        )
+    assert caught.value.kind == op_secrets.KIND_FAILED
+    assert not board.cleared_now
+    assert board.content == "what the user had copied before"
+
+
+def test_secret_run_has_no_json_form_and_resolves_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_config(tmp_path, monkeypatch, _ALLOW)
+    called: list[str] = []
+    monkeypatch.setattr(
+        op_secrets, "resolve_references", lambda *a, **k: called.append("resolve") or None
+    )
+    result = CliRunner().invoke(
+        main, ["--json", "secret", "run", "--env", "T=op://V/i/f", "--", "echo", "ready"]
+    )
+    assert result.exit_code == EXIT_USAGE
+    assert not called
+    assert "ready" not in result.stdout
+
+
+def test_the_copy_refusal_hint_never_echoes_the_argument(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_config(tmp_path, monkeypatch, _ALLOW)
+    monkeypatch.setattr(op_secrets, "real_tty", lambda: None)
+    result = CliRunner().invoke(main, ["secret", "copy", "hunter2-not-a-reference"])
+    assert "hunter2" not in result.output
+    assert "op://VAULT/ITEM/FIELD" in result.output
+
+
+def test_the_masker_keeps_matching_across_a_forced_flush() -> None:
+    masker = op_secrets.Masker(["aa", "aXYZ"])
+    out = masker.feed(b"a" * (op_secrets.MAX_HELD_BYTES + 1)) + masker.feed(b"a")
+    out += masker.feed(b"XYZ") + masker.finish()
+    assert b"XYZ" not in out
+    assert out.replace(b"[masked]", b"") == b""
+
+
+def test_the_pumps_share_one_deadline_and_write_nothing_after_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(op_secrets, "PUMP_GRACE_SECONDS", 0.5)
+    out, err = io.BytesIO(), io.BytesIO()
+    started = time.monotonic()
+    status = op_secrets.run_child(
+        ["sh", "-c", "(sleep 3; echo late; echo late >&2) & echo early; exit 0"],
+        {"T": _FAKE_VALUE},
+        base_env=dict(os.environ),
+        stdout=out,
+        stderr=err,
+    )
+    assert status == 0
+    assert time.monotonic() - started < 2.0  # one 0.5 s deadline, not 0.5 s per stream
+    assert b"early" in out.getvalue()
+    time.sleep(0.2)
+    assert b"late" not in out.getvalue() + err.getvalue()
+
+
+def test_a_child_that_ignores_sigterm_is_killed_after_a_bounded_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(op_secrets, "TERMINATE_GRACE_SECONDS", 0.3)
+    real_wait = subprocess.Popen.wait
+    calls = {"n": 0}
+
+    def interrupting_wait(self: Any, timeout: float | None = None) -> int:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise KeyboardInterrupt
+        return real_wait(self, timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "wait", interrupting_wait)
+    started = time.monotonic()
+    status = op_secrets.run_child(
+        ["sh", "-c", "trap '' TERM; while :; do sleep 0.1; done"],
+        {"T": _FAKE_VALUE},
+        base_env=dict(os.environ),
+        stdout=io.BytesIO(),
+        stderr=io.BytesIO(),
+    )
+    assert time.monotonic() - started < 5.0
+    assert status != 0
+
+
+def test_the_clearing_helper_must_acknowledge_before_expiry_is_promised(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _Silent:
+        stdout = io.BytesIO(b"")  # closes without ever saying ready
+
+        def kill(self) -> None: ...
+        def wait(self) -> int:
+            return 0
+
+    monkeypatch.setattr(op_secrets.subprocess, "Popen", lambda *a, **k: _Silent())
+    monkeypatch.setattr(op_secrets.select, "select", lambda r, w, x, t: (r, [], []))
+    with pytest.raises(subprocess.SubprocessError):
+        op_secrets.MacPasteboard("t").clear_if_unchanged(1, wait=False, seconds=30)
+
+
+def test_a_pasteboard_setter_that_returns_false_fails_the_write() -> None:
+    script = op_secrets._WRITE_SCRIPT
+    assert script.count("throw new Error") == 3
+
+
 def test_if_the_clearing_helper_cannot_start_the_clipboard_is_cleared_at_once() -> None:
     board = _FakePasteboard(fail_helper=True)
     with pytest.raises(op_secrets.SecretError) as caught:
@@ -1105,8 +1226,14 @@ def test_the_value_goes_to_the_pasteboard_tool_on_stdin_and_never_in_its_argumen
         seen["run"] = (command, kwargs)
         return subprocess.CompletedProcess(command, 0, stdout=b"7\n", stderr=b"")
 
+    class _Helper:
+        stdout = io.BytesIO(b"ready\n")
+
     def fake_popen(command: list[str], **kwargs: Any) -> Any:
         seen["popen"] = (command, kwargs)
+        return _Helper()
+
+    monkeypatch.setattr(op_secrets.select, "select", lambda r, w, x, t: (r, [], []))
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
@@ -1117,7 +1244,7 @@ def test_the_value_goes_to_the_pasteboard_tool_on_stdin_and_never_in_its_argumen
     popen_command, popen_kwargs = seen["popen"]
     assert run_kwargs["input"] == _FAKE_VALUE.encode()
     assert not any(_FAKE_VALUE in part for part in run_command + popen_command)
-    assert popen_command[-3:] == ["name", "7", "30"]
+    assert popen_command[-4:] == ["name", "7", "30", "ack"]
     assert popen_kwargs["start_new_session"] is True
 
 
