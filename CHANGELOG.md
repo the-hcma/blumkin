@@ -1,5 +1,38 @@
 # Changelog
 
+## [1.20.0](https://github.com/the-hcma/blumkin/compare/blumkin-v1.19.0...blumkin-v1.20.0) (2026-12-12)
+
+
+### Features
+
+* **browser:** a generic init-task template for a plain web app, and a refusal that names strict mode ([#946](https://github.com/the-hcma/blumkin/issues/946)) ([4c7f239](https://github.com/the-hcma/blumkin/commit/4c7f2390509c7eb13f11e2b419dcfad961f5dcc5))
+* **browser:** browser grid reads an Oracle JET data grid ([#937](https://github.com/the-hcma/blumkin/issues/937)) ([f2daabe](https://github.com/the-hcma/blumkin/commit/f2daabe701660dad3f7bb0c6b02a0623dc3ddcfb))
+* **browser:** card reports an Oracle time card's status, period, tot… ([#929](https://github.com/the-hcma/blumkin/issues/929)) ([374e042](https://github.com/the-hcma/blumkin/commit/374e0427c4e203ca4e27c885972b03b37de3fb1c))
+* **browser:** read a whole grid row with cell, --quiet, clearer scre… ([#921](https://github.com/the-hcma/blumkin/issues/921)) ([65c7477](https://github.com/the-hcma/blumkin/commit/65c74779154b01974b6126350adfb59c0f3a26c4))
+* **browser:** recognize the Conditional Access block page and say ho… ([#919](https://github.com/the-hcma/blumkin/issues/919)) ([57f66b8](https://github.com/the-hcma/blumkin/commit/57f66b8563a9dffe89570cdcd225b980686a2cdd))
+* **browser:** tasks of one account can share one signed-in browser p… ([#926](https://github.com/the-hcma/blumkin/issues/926)) ([973946f](https://github.com/the-hcma/blumkin/commit/973946fc0d1a5d6863683499ff83511739bafaab))
+* **calendar:** view --only leave lists your own leave and all-day en… ([#923](https://github.com/the-hcma/blumkin/issues/923)) ([2d13a55](https://github.com/the-hcma/blumkin/commit/2d13a557e2e827bfa4552576848bc106634f8582))
+* **channel:** create a channel and manage its members, behind channe… ([#954](https://github.com/the-hcma/blumkin/issues/954)) ([6975cf7](https://github.com/the-hcma/blumkin/commit/6975cf7ab660be9341dc503f8e2ac2fc93654747))
+* **channel:** mention a guest who is a member of the team, behind channel_member_scopes ([#936](https://github.com/the-hcma/blumkin/issues/936)) ([#943](https://github.com/the-hcma/blumkin/issues/943)) ([fdff10b](https://github.com/the-hcma/blumkin/commit/fdff10b2bd7fcd1d42296312c054f5b5183543aa))
+* **chat,channel:** react with done, eyes, party or thanks, still a f… ([#927](https://github.com/the-hcma/blumkin/issues/927)) ([7f86314](https://github.com/the-hcma/blumkin/commit/7f86314d6f16e65d0adf313b561516781da84cb8))
+* **mail:** build every message in one effective font, refuse a body … ([#928](https://github.com/the-hcma/blumkin/issues/928)) ([1e8d5fd](https://github.com/the-hcma/blumkin/commit/1e8d5fdfda97166da8c2c34361ba062649e2ec41))
+* **tasks:** update a prompt in part, report the canonical path ([#914](https://github.com/the-hcma/blumkin/issues/914)) ([#922](https://github.com/the-hcma/blumkin/issues/922)) ([c96db50](https://github.com/the-hcma/blumkin/commit/c96db500978c07e631f7be284992461655007265))
+
+
+### Bug Fixes
+
+* **agent:** the cached token bundle follows a silent refresh, through… ([#955](https://github.com/the-hcma/blumkin/issues/955)) ([c62993b](https://github.com/the-hcma/blumkin/commit/c62993b6c113bee9fee7658e40fdfb60de62fde8))
+* **auth:** an unreadable keychain is not reported as a missing client id ([#947](https://github.com/the-hcma/blumkin/issues/947)) ([#953](https://github.com/the-hcma/blumkin/issues/953)) ([87606f5](https://github.com/the-hcma/blumkin/commit/87606f5dc2894cb0a53ce3758fb3af2295aff25e))
+* **browser:** a native file input's own file list is the upload evidence ([#944](https://github.com/the-hcma/blumkin/issues/944)) ([85f7a49](https://github.com/the-hcma/blumkin/commit/85f7a49d27c8137c7909d9e9ea40e3f6c32a17f0))
+* **browser:** raise only a window that shows the task browser's own p… ([#924](https://github.com/the-hcma/blumkin/issues/924)) ([3bb6f8e](https://github.com/the-hcma/blumkin/commit/3bb6f8e1136c0d46d752e183b85af5bc3070cd8f))
+* **browser:** settle a progressing sign-in, say what a refused sign-i… ([#920](https://github.com/the-hcma/blumkin/issues/920)) ([300859e](https://github.com/the-hcma/blumkin/commit/300859eb00df2d81a0f2b80a9c9cd6ec9ecb9407))
+* **browser:** verify matches the text a native select shows, not only… ([#939](https://github.com/the-hcma/blumkin/issues/939)) ([47478ac](https://github.com/the-hcma/blumkin/commit/47478aca36fddaa85d43d7729c2ea49c54020008))
+* **doctor:** omit account_type for Google profiles, warn only about s… ([#909](https://github.com/the-hcma/blumkin/issues/909)) ([c525937](https://github.com/the-hcma/blumkin/commit/c525937e8718d396ce30399892a0e1ee8f6ce911))
+* **mail:** a forgiving --since, --fields text without placeholders, f… ([#950](https://github.com/the-hcma/blumkin/issues/950)) ([4bd7cab](https://github.com/the-hcma/blumkin/commit/4bd7cabba04666e8d6ca77108184816b08863559))
+* **mail:** mail get leaves raw headers out unless asked; one stray ze… ([#951](https://github.com/the-hcma/blumkin/issues/951)) ([3b8aa5a](https://github.com/the-hcma/blumkin/commit/3b8aa5aeeca719e472f69f5820dab78ca42e00d3))
+* **receipts:** bundle pdf text extraction, name the install command f… ([#948](https://github.com/the-hcma/blumkin/issues/948)) ([b6bc335](https://github.com/the-hcma/blumkin/commit/b6bc335b2f28a301fe934636045c07d6b03a71bb))
+* **receipts:** rehome without a ledger instance says to begin it; the expense-report template begins the ledger first ([#931](https://github.com/the-hcma/blumkin/issues/931)) ([#949](https://github.com/the-hcma/blumkin/issues/949)) ([711c35f](https://github.com/the-hcma/blumkin/commit/711c35f430ba3260f91d5f4ee70df39f0301226f))
+
 ## [1.19.0](https://github.com/the-hcma/blumkin/compare/blumkin-v1.18.0...blumkin-v1.19.0) (2026-12-08)
 
 
