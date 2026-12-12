@@ -446,6 +446,9 @@ def format_get_human(payload: dict[str, Any]) -> list[str]:
     for item in msg.get("attachments") or []:
         name = sanitize_terminal(str(item.get("name") or item.get("id") or ""))
         lines.append(f"  attachment: {name!r} ({item.get('size')} bytes) id={item.get('id')}")
+    for header in msg.get("headers") or []:
+        label = sanitize_terminal(str(header.get("name") or ""))
+        lines.append(f"  header: {label}: {sanitize_terminal(str(header.get('value') or ''))}")
     lines.append("")
     warning_lines = format_injection_warning_banner(msg.get("injection_warning"))
     lines.extend(warning_lines)

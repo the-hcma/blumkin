@@ -257,6 +257,8 @@ _ARG_PARAM: dict[tuple[str, str], str | None] = {
     ("mail.list", "--fields"): None,
     ("mail.search", "--fields"): None,
     ("mail.thread", "--fields"): None,
+    # --headers: read by the dispatch layer, which trims the message; never a provider argument.
+    ("mail.get", "--headers"): None,
 }
 
 # (skill id, catalog arg name) -> a coercion the dispatch layer applies on top of the
@@ -302,6 +304,7 @@ _ARG_COERCE: dict[tuple[str, str], str] = {
     ("mail.list", "--fields"): "list",
     ("mail.search", "--fields"): "list",
     ("mail.thread", "--fields"): "list",
+    ("mail.get", "--headers"): "list",
 }
 
 
@@ -2214,6 +2217,16 @@ SKILLS: list[SkillSpec] = [
                 "type": "enum",
                 "values": ["html", "text"],
                 "note": "body format requested from Graph; defaults to text",
+            },
+            {
+                "name": "--headers",
+                "required": False,
+                "type": "string",
+                "multiple": True,
+                "note": (
+                    "raw headers are left out unless asked: `all`, or names such as "
+                    "Date,Message-Id (repeatable or comma-separated); they run 50-70 KB"
+                ),
             },
         ],
     ),

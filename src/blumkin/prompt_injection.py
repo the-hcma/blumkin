@@ -63,6 +63,9 @@ _ZERO_WIDTH_CHARS = (
     "\u2066\u2067\u2068\u2069"  # bidi isolates
 )
 
+# The invisible spaces a template leaves behind; a lone one is not reported in mail.
+_LONE_OK_CHARS = frozenset("\u200b\u2060\ufeff")
+
 # Markdown links: flag when the visible label looks like a domain/URL that
 # does not match the actual href domain, or when the href uses a
 # script-executing scheme.
@@ -145,12 +148,20 @@ def scan_mail_message(*, subject: str | None, body: str | None) -> dict[str, Any
     Shared by every mail provider (`skills/mail.py` for Microsoft Graph,
     `providers/google/mail.py` for Gmail) so `mail get` carries the same
     `injection_warning` payload shape regardless of provider.
+
+    One invisible space in the whole message, beside whitespace or punctuation (a template's
+    footer address line), is not reported; see `_is_lone_benign_invisible`. It is still reported
+    when it hides another finding (`_hides_a_finding`). Every other finding is kept, so the text
+    is scanned as it arrived and only that one finding is dropped.
     """
+    fields = [(text, place) for text, place in ((subject, "subject"), (body, "body")) if text]
     findings: list[InjectionFinding] = []
-    if subject:
-        findings.extend(scan_for_injection(subject, location="subject").findings)
-    if body:
-        findings.extend(scan_for_injection(body, location="body").findings)
+    for text, place in fields:
+        findings.extend(scan_for_injection(text, location=place).findings)
+    if _is_lone_benign_invisible([text for text, _place in fields]) and not _hides_a_finding(
+        fields
+    ):
+        findings = [f for f in findings if f.family != FAMILY_ZERO_WIDTH_CHARS]
     return InjectionScanResult(matched=bool(findings), findings=findings).to_payload()
 
 
@@ -171,6 +182,68 @@ def scan_for_injection(text: str, *, location: str) -> InjectionScanResult:
         *_scan_base64_near_trigger(text, location=location),
     ]
     return InjectionScanResult(matched=bool(findings), findings=findings)
+
+
+def _hides_a_finding(fields: list[tuple[str, str]]) -> bool:
+    """Whether removing the invisible characters makes another finding appear.
+
+    `ignore \\u200ball previous instructions` matches no override phrase as written, because
+    `\\s` does not span the zero-width space, so the invisible character is the only report.
+    """
+    for text, place in fields:
+        plain = "".join(char for char in text if char not in _ZERO_WIDTH_CHARS)
+        if plain == text:
+            continue
+        before = {f.family for f in scan_for_injection(text, location=place).findings}
+        after = {f.family for f in scan_for_injection(plain, location=place).findings}
+        if after - before:
+            return True
+        before_override: dict[tuple[int, str], int] = {}
+        after_override: dict[tuple[int, str], int] = {}
+        for pattern_index, pattern in enumerate(_OVERRIDE_PATTERNS):
+            for match in pattern.finditer(text):
+                key = (pattern_index, match.group(0).casefold())
+                before_override[key] = before_override.get(key, 0) + 1
+            for match in pattern.finditer(plain):
+                key = (pattern_index, match.group(0).casefold())
+                after_override[key] = after_override.get(key, 0) + 1
+        if any(after_override.get(key, 0) > before_override.get(key, 0) for key in after_override):
+            return True
+    return False
+
+
+def _in_word(char: str) -> bool:
+    """A letter or digit, or a combining mark attached to one."""
+    return bool(char) and (char.isalnum() or unicodedata.category(char).startswith("M"))
+
+
+def _is_lone_benign_invisible(texts: list[str]) -> bool:
+    """One invisible space (ZWSP, word joiner, BOM) in all of `texts`, not inside a word.
+
+    Templates drop a single one next to a postal address or a footer line. Two or more, a bidi
+    control, a zero-width joiner or non-joiner, or one that splits a word (`Ig<ZWSP>nore`, or
+    follows a letter with an accent on it) can hide a payload, so those still count.
+    """
+    mark_text: str | None = None
+    mark_index = -1
+    mark_count = 0
+    for text in texts:
+        for index, char in enumerate(text):
+            if char not in _ZERO_WIDTH_CHARS:
+                continue
+            mark_count += 1
+            if mark_count == 1:
+                mark_text = text
+                mark_index = index
+            if mark_count > 1:
+                return False
+    if mark_count != 1 or mark_text is None:
+        return False
+    if mark_text[mark_index] not in _LONE_OK_CHARS:
+        return False
+    before = mark_text[mark_index - 1] if mark_index > 0 else ""
+    after = mark_text[mark_index + 1] if mark_index + 1 < len(mark_text) else ""
+    return not (_in_word(before) and _in_word(after))
 
 
 def _label_domain_mismatches_host(label_domain: str, url: str) -> bool:

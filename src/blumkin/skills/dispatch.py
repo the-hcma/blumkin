@@ -741,6 +741,8 @@ async def run_skill(
         payload = {**payload, "booking_checks": booking}
     _apply_compose_state(skill_id, arguments, payload, config)
     _apply_read_state(skill_id, arguments, payload, config)
+    if skill_id == "mail.get":
+        payload = _choose_headers(payload, _as_list(arguments.get("headers")))
     return _postprocess_items(skill_id, payload, arguments)
 
 
@@ -810,6 +812,28 @@ def _postprocess_items(
     if fields:
         payload = _filter_fields(payload, fields)
     return payload
+
+
+def _choose_headers(payload: dict[str, Any], wanted: list[str]) -> dict[str, Any]:
+    """`mail get` returns no raw headers unless asked: they run 50-70 KB of ARC and DKIM blobs.
+
+    `--headers all` (alone or among other names) keeps every one; `--headers Date,Message-Id`
+    keeps those names (any case).
+    The loop and `mail export` call the provider directly and still get them all.
+    """
+    message = payload.get("message")
+    if not isinstance(message, dict) or "headers" not in message:
+        return payload
+    kept = message["headers"]
+    if not wanted:
+        kept = None
+    elif "all" not in {name.casefold() for name in wanted}:
+        names = {name.casefold() for name in wanted}
+        kept = [h for h in kept if str(h.get("name", "")).casefold() in names]
+    narrowed = {key: value for key, value in message.items() if key != "headers"}
+    if kept is not None:
+        narrowed["headers"] = kept
+    return {**payload, "message": narrowed}
 
 
 def _truncate_body_previews(payload: dict[str, Any]) -> dict[str, Any]:
