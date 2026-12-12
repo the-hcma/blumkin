@@ -610,18 +610,9 @@ async def create_share(
                 client.items.get(plan.vault_id, plan.item_id), TIMEOUT_SECONDS
             )
         except Exception as exc:
-            # Decoding the item can fail before any value is known to scrub: show no SDK text.
-            if (
-                isinstance(exc, TimeoutError)
-                or type(exc).__name__ in _SESSION_ERRORS
-                or _is_transport_error(exc)
-            ):
-                raise _share_error(exc, []) from None
-            raise SecretError(
-                KIND_FAILED,
-                "1Password could not read the item to share it (details are not shown, in case "
-                "they hold item data).",
-            ) from None
+            # Decoding the item can fail before any value is known to scrub, and an error that
+            # merely looks like a connection problem can still quote one: never show SDK text.
+            raise _item_read_error(exc) from None
         scrub = [
             str(f.value) for f in (getattr(full, "fields", None) or []) if getattr(f, "value", None)
         ]
@@ -821,12 +812,17 @@ async def put_secret(
     )
 
 
-def real_tty() -> Tty | None:
-    """The person at this terminal, or ``None`` unless stdin, stdout and stderr are all terminals.
+def real_tty(*, needs_stderr: bool = True) -> Tty | None:
+    """The person at this terminal, or ``None`` when stdin or stdout is not a real terminal.
 
-    The plan and the prompts are written to stderr, so it must be visible to the person too.
+    By default stderr must be a terminal too, because the plan and the prompts are written
+    there (`put`, `share`). A command that never prompts (`copy`, or the check that the terminal
+    is still there after a link was made) passes ``needs_stderr=False`` and leaves stderr free
+    to be redirected.
     """
-    if not (sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty()):
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return None
+    if needs_stderr and not sys.stderr.isatty():
         return None
 
     def ask_hidden(prompt: str) -> str:
@@ -1477,6 +1473,30 @@ async def _share_prepare(
         vault_title=vault_title,
     )
     return plan, policy, valid
+
+
+def _item_read_error(exc: Exception) -> SecretError:
+    """A failure reading the full item as a fixed message: no SDK text, so no value can leak."""
+    if isinstance(exc, TimeoutError):
+        return _share_error(TimeoutError(), [])
+    if type(exc).__name__ in _SESSION_ERRORS:
+        # Known SDK session/rate-limit types: classified by name, their text is never used.
+        stand_in = type(type(exc).__name__, (Exception,), {})()
+        return _classify(stand_in, scrub=())
+    if _is_transport_error(exc):
+        return SecretError(
+            KIND_FAILED,
+            "The connection to 1Password dropped while reading the item.",
+            hint=(
+                "Make sure the 1Password desktop app is running and unlocked and that Settings > "
+                "Developer > Integrate with other apps is on, then retry."
+            ),
+        )
+    return SecretError(
+        KIND_FAILED,
+        "1Password could not read the item to share it (details are not shown, in case they "
+        "hold item data).",
+    )
 
 
 def _is_transport_error(exc: Exception) -> bool:

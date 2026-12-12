@@ -12397,7 +12397,7 @@ def secret_copy(ctx: click.Context, reference: str, clear_after: int) -> None:
     op_secrets.disable_core_dumps()
     config = _load_config()
     try:
-        if op_secrets.real_tty() is None:
+        if op_secrets.real_tty(needs_stderr=False) is None:
             raise op_secrets.SecretError(
                 op_secrets.KIND_HUMAN_REQUIRED,
                 "Copying a secret to the clipboard is for a person at a terminal, so an agent "
@@ -12721,16 +12721,24 @@ def secret_share(
             )
         )
         # One SDK time budget across both phases; the time spent at the prompt is not counted.
-        spent = time.monotonic() - started
+        remaining = op_secrets.HARD_TIMEOUT_SECONDS - (time.monotonic() - started)
+        if remaining <= 0:
+            # Checked before the prompt, so nobody confirms for nothing. Nothing was started, so
+            # no link can exist: this is a plain timeout.
+            raise op_secrets.SecretError(
+                op_secrets.KIND_FAILED,
+                "1Password did not answer in time, so no link was created.",
+                hint="Unlock the 1Password desktop app (or check the network), then retry.",
+            )
         op_secrets.confirm_share(tty, plan)
         link = op_secrets.run_sync(
             op_secrets.create_share(config, vault, plan),
             link=True,
-            timeout=max(5.0, op_secrets.HARD_TIMEOUT_SECONDS - spent),
+            timeout=remaining,
             wrote=True,
         )
         shared = plan
-        if op_secrets.real_tty() is None:
+        if op_secrets.real_tty(needs_stderr=False) is None:
             # The terminal went away while the link was being made: never print it elsewhere.
             raise op_secrets.SecretError(
                 op_secrets.KIND_FAILED,

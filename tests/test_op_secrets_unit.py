@@ -759,7 +759,7 @@ def test_secret_put_refuses_stdin_an_argument_and_a_file_even_at_a_terminal(
     _write_config(tmp_path, monkeypatch, _ALLOW)
     client = _FakeClient()
     _patch_client(monkeypatch, client)
-    monkeypatch.setattr(op_secrets, "real_tty", lambda: _FakeTty().tty())
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: _FakeTty().tty())
     result = CliRunner().invoke(main, _put_args("--json", *extra))
     assert result.exit_code == EXIT_USAGE
     assert json.loads(result.output)["error"] == "human_required"
@@ -774,7 +774,7 @@ def test_secret_put_at_a_terminal_confirms_then_creates_and_prints_no_value(
     client = _FakeClient()
     _patch_client(monkeypatch, client)
     script = _FakeTty()
-    monkeypatch.setattr(op_secrets, "real_tty", lambda: script.tty())
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: script.tty())
     result = CliRunner().invoke(main, _put_args("--json"))
     assert result.exit_code == EXIT_SUCCESS, result.output
     assert _FAKE_VALUE not in result.output
@@ -790,7 +790,7 @@ def test_secret_put_declined_at_the_terminal_writes_nothing(
     client = _FakeClient()
     _patch_client(monkeypatch, client)
     script = _FakeTty(answer="no")
-    monkeypatch.setattr(op_secrets, "real_tty", lambda: script.tty())
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: script.tty())
     result = CliRunner().invoke(main, _put_args("--json"))
     assert result.exit_code == EXIT_OTHER
     assert json.loads(result.output)["error"] == "aborted"
@@ -805,7 +805,7 @@ def test_secret_put_refuses_an_unlisted_vault_before_asking_for_anything(
     client = _FakeClient()
     _patch_client(monkeypatch, client)
     script = _FakeTty()
-    monkeypatch.setattr(op_secrets, "real_tty", lambda: script.tty())
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: script.tty())
     result = CliRunner().invoke(main, _put_args("--json"))
     assert result.exit_code == EXIT_USAGE
     assert script.prompts == []
@@ -971,7 +971,7 @@ class _FakePasteboard:
 
 
 def _as_person(monkeypatch: pytest.MonkeyPatch, board: _FakePasteboard, *, macos: bool = True):
-    monkeypatch.setattr(op_secrets, "real_tty", lambda: _FakeTty().tty())
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: _FakeTty().tty())
     monkeypatch.setattr(op_secrets, "is_macos", lambda: macos)
     monkeypatch.setattr(op_secrets, "MacPasteboard", lambda *a, **k: board)
 
@@ -1130,7 +1130,7 @@ def test_the_copy_refusal_hint_never_echoes_the_argument(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _write_config(tmp_path, monkeypatch, _ALLOW)
-    monkeypatch.setattr(op_secrets, "real_tty", lambda: None)
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: None)
     result = CliRunner().invoke(main, ["secret", "copy", "hunter2-not-a-reference"])
     assert "hunter2" not in result.output
     assert "op://VAULT/ITEM/FIELD" in result.output
@@ -1554,7 +1554,7 @@ def test_a_value_typed_as_a_field_name_is_never_echoed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tty: bool
 ) -> None:
     _write_config(tmp_path, monkeypatch, _ALLOW)
-    monkeypatch.setattr(op_secrets, "real_tty", lambda: _FakeTty().tty() if tty else None)
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: _FakeTty().tty() if tty else None)
     for flags in (["--json"], []):
         result = CliRunner().invoke(main, _put_args("--field", "password=hunter2xyz", *flags))
         assert "hunter2xyz" not in result.output
@@ -1688,7 +1688,7 @@ def test_a_value_typed_as_a_category_is_never_echoed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tty: bool
 ) -> None:
     _write_config(tmp_path, monkeypatch, _ALLOW)
-    monkeypatch.setattr(op_secrets, "real_tty", lambda: _FakeTty().tty() if tty else None)
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: _FakeTty().tty() if tty else None)
     for flags in (["--json"], []):
         result = CliRunner().invoke(main, _put_args("--category", "hunter2xyz", *flags))
         assert "hunter2xyz" not in result.output
@@ -1818,7 +1818,7 @@ def test_put_to_an_ambiguous_vault_title_shows_no_prompt_and_writes_nothing(
     client.vaults = _TwoVaults()  # type: ignore[assignment]
     _patch_client(monkeypatch, client)
     script = _FakeTty()
-    monkeypatch.setattr(op_secrets, "real_tty", lambda: script.tty())
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: script.tty())
     result = CliRunner().invoke(main, _put_args("--json"))
     assert result.exit_code == EXIT_USAGE
     assert script.prompts == [] and script.shown == []  # nobody was asked for anything
@@ -1834,7 +1834,7 @@ def test_the_put_success_line_names_the_vault_id_too(
     client = _FakeClient()
     _patch_client(monkeypatch, client)
     script = _FakeTty()
-    monkeypatch.setattr(op_secrets, "real_tty", lambda: script.tty())
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: script.tty())
     result = CliRunner().invoke(main, _put_args())
     assert result.exit_code == EXIT_SUCCESS, result.output
     assert "(id vault-id-1)" in result.output
@@ -1940,7 +1940,7 @@ def _share_env(
 ) -> None:
     _write_config(tmp_path, monkeypatch, _ALLOW)
     _patch_client(monkeypatch, client)
-    monkeypatch.setattr(op_secrets, "real_tty", lambda: tty.tty() if tty else None)
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: tty.tty() if tty else None)
 
 
 def _sdk_available() -> bool:
@@ -2031,7 +2031,7 @@ def test_share_needs_recipients_and_anyone_needs_its_flag_and_a_second_confirmat
     monkeypatch.setattr(
         op_secrets,
         "real_tty",
-        lambda: op_secrets.Tty(
+        lambda **_kw: op_secrets.Tty(
             ask=lambda prompt: next(answers), ask_hidden=lambda p: "", write=lambda t: None
         ),
     )
@@ -2044,7 +2044,7 @@ def test_share_needs_recipients_and_anyone_needs_its_flag_and_a_second_confirmat
     monkeypatch.setattr(
         op_secrets,
         "real_tty",
-        lambda: op_secrets.Tty(
+        lambda **_kw: op_secrets.Tty(
             ask=lambda prompt: next(wrong), ask_hidden=lambda p: "", write=lambda t: None
         ),
     )
@@ -2143,7 +2143,7 @@ def test_share_is_gated_by_the_vault_allow_list(
     _write_config(tmp_path, monkeypatch, 'onepassword_account = "a"\n')  # no vaults allowed
     _patch_client(monkeypatch, client)
     tty = _FakeTty()
-    monkeypatch.setattr(op_secrets, "real_tty", lambda: tty.tty())
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: tty.tty())
     result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
     assert result.exit_code == EXIT_USAGE and tty.prompts == [] and client.shared == []
 
@@ -2275,7 +2275,7 @@ def test_share_creates_nothing_if_the_policy_changed_while_confirming(
     monkeypatch.setattr(
         op_secrets,
         "real_tty",
-        lambda: op_secrets.Tty(ask=answer, ask_hidden=lambda p: "", write=tty.shown.append),
+        lambda **_kw: op_secrets.Tty(ask=answer, ask_hidden=lambda p: "", write=tty.shown.append),
     )
     result = CliRunner().invoke(main, _share_args("--to", "a@example.com", "--expires", "1d"))
     assert result.exit_code != EXIT_SUCCESS and client.shared == []
@@ -2384,7 +2384,7 @@ def test_the_link_is_not_printed_if_the_terminal_went_away(
     _share_env(tmp_path, monkeypatch, client, tty=tty)
     calls = {"n": 0}
 
-    def flaky() -> Any:
+    def flaky(**_kw: Any) -> Any:
         calls["n"] += 1
         return tty.tty() if calls["n"] == 1 else None
 
@@ -2500,7 +2500,7 @@ def test_an_omitted_expiry_follows_the_policy_default_if_it_changes_while_confir
     monkeypatch.setattr(
         op_secrets,
         "real_tty",
-        lambda: op_secrets.Tty(ask=answer, ask_hidden=lambda p: "", write=tty.shown.append),
+        lambda **_kw: op_secrets.Tty(ask=answer, ask_hidden=lambda p: "", write=tty.shown.append),
     )
     result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
     assert result.exit_code != EXIT_SUCCESS and client.shared == []  # 7d was confirmed, not 1d
@@ -2535,23 +2535,79 @@ def test_a_dropped_connection_while_creating_the_link_says_a_link_may_exist(
 
 
 @pytestmark_share
-def test_the_two_share_phases_share_one_time_budget(
+def test_the_creation_gets_exactly_the_budget_left_after_preparation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client = _ShareClient()
     _share_env(tmp_path, monkeypatch, client, tty=_FakeTty())
-    seen: list[float] = []
+    from blumkin import cli
+
+    ticks = {"n": 0}
+
+    def clock() -> float:  # the first reading starts preparation; every later one is 88 s on
+        ticks["n"] += 1
+        return 1000.0 if ticks["n"] == 1 else 1088.0
+
+    monkeypatch.setattr(cli.time, "monotonic", clock)
+    seen: list[float | None] = []
     real = op_secrets.run_sync
 
     def spy(awaitable: Any, **kwargs: Any) -> Any:
-        seen.append(kwargs.get("timeout", op_secrets.HARD_TIMEOUT_SECONDS))
-        return real(awaitable, **kwargs)
+        seen.append(kwargs.get("timeout"))
+        return real(awaitable, **{**kwargs, "timeout": None})
 
     monkeypatch.setattr(op_secrets, "run_sync", spy)
     result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
     assert result.exit_code == EXIT_SUCCESS, result.output
-    assert seen[0] == op_secrets.HARD_TIMEOUT_SECONDS
-    assert 5.0 <= seen[1] <= op_secrets.HARD_TIMEOUT_SECONDS  # the remainder, not a fresh 90 s
+    assert seen[0] is None and seen[1] == pytest.approx(op_secrets.HARD_TIMEOUT_SECONDS - 88)
+
+
+@pytestmark_share
+def test_no_creation_is_started_when_preparation_used_the_whole_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _ShareClient()
+    _share_env(tmp_path, monkeypatch, client, tty=_FakeTty())
+    from blumkin import cli
+
+    ticks = {"n": 0}
+
+    def clock() -> float:  # preparation took 100 s
+        ticks["n"] += 1
+        return 1000.0 if ticks["n"] == 1 else 1100.0
+
+    monkeypatch.setattr(cli.time, "monotonic", clock)
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code != EXIT_SUCCESS and client.shared == []
+    assert "no link was created" in result.output
+
+
+@pytestmark_share
+@pytest.mark.parametrize(
+    "text", ["connection-demo", "ordinary-demo", "channel is closed with ordinary-demo"]
+)
+def test_no_item_read_failure_shows_sdk_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    client = _ShareClient()
+
+    async def broken(vault_id: str, item_id: str) -> Any:
+        raise Exception(f"validation failed for {text}")
+
+    client.items.get = broken  # type: ignore[attr-defined]
+    _share_env(tmp_path, monkeypatch, client, tty=_FakeTty())
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code != EXIT_SUCCESS and client.shared == []
+    assert "demo" not in result.output and "validation failed" not in result.output
+
+
+def test_copy_needs_only_stdin_and_stdout_to_be_a_terminal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name, value in (("stdin", True), ("stdout", True), ("stderr", False)):
+        monkeypatch.setattr(getattr(sys, name), "isatty", lambda value=value: value, raising=False)
+    assert op_secrets.real_tty(needs_stderr=False) is not None  # `copy` prompts nowhere
+    assert op_secrets.real_tty() is None  # `put` and `share` write their plan to stderr
 
 
 def test_a_timeout_is_not_taken_for_a_dropped_connection() -> None:
@@ -2562,3 +2618,42 @@ def test_a_timeout_is_not_taken_for_a_dropped_connection() -> None:
     assert "did not answer in time" in plain.message and "desktop app connection" not in (
         plain.hint or ""
     )
+
+
+def test_copy_asks_for_a_terminal_without_requiring_stderr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_config(tmp_path, monkeypatch, _ALLOW)
+    asked: list[bool] = []
+
+    def tty(*, needs_stderr: bool = True) -> Any:
+        asked.append(needs_stderr)
+        return None if needs_stderr else _FakeTty().tty()  # stderr redirected: only copy passes
+
+    monkeypatch.setattr(op_secrets, "real_tty", tty)
+    monkeypatch.setattr(op_secrets, "is_macos", lambda: True)
+    monkeypatch.setattr(op_secrets, "MacPasteboard", lambda *a, **k: _FakePasteboard())
+    _patch_client(monkeypatch, _FakeClient())
+    result = CliRunner().invoke(main, ["secret", "copy", "op://V/item/password"])
+    assert asked[0] is False
+    assert result.exit_code == EXIT_SUCCESS, result.output
+
+
+@pytestmark_share
+def test_an_exhausted_budget_refuses_before_any_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin import cli
+
+    client, tty = _ShareClient(), _FakeTty()
+    _share_env(tmp_path, monkeypatch, client, tty=tty)
+    ticks = {"n": 0}
+
+    def clock() -> float:
+        ticks["n"] += 1
+        return 1000.0 if ticks["n"] == 1 else 1100.0
+
+    monkeypatch.setattr(cli.time, "monotonic", clock)
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code != EXIT_SUCCESS and client.shared == []
+    assert tty.prompts == [] and tty.shown == []  # nobody was asked to confirm
