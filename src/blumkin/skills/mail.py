@@ -113,7 +113,15 @@ MailComposeType = Literal["markdown", "html", "text"]
 _DEFAULT_COMPOSE_TYPE = "markdown"
 _DELTA_MAX_PAGES = 20
 _DELTA_PAGE_SIZE = 50
-_DELTA_SELECT = ("id", "from", "subject", "receivedDateTime", "hasAttachments")
+_DELTA_SELECT = (
+    "id",
+    "from",
+    "subject",
+    "receivedDateTime",
+    "hasAttachments",
+    "toRecipients",
+    "ccRecipients",
+)
 _GRAPH_HOSTS = frozenset(
     {
         "dod-graph.microsoft.us",

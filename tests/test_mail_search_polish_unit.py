@@ -144,3 +144,7 @@ def test_thread_text_output_prints_only_the_requested_fields() -> None:
     text = "\n".join(mail.format_thread_human(payload))
     assert "id: m1; cc: cy@example.com" in text
     assert "(no date)" not in text and "(unknown)" not in text
+
+
+def test_the_graph_new_mail_select_asks_for_to_and_cc() -> None:
+    assert {"toRecipients", "ccRecipients"} <= set(mail._DELTA_SELECT)
