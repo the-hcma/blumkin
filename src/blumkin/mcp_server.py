@@ -90,7 +90,7 @@ def _rename_ids(text: str, ids: list[str], style: str) -> str:
         return text
     pattern = "|".join(re.escape(i) for i in sorted(ids, key=len, reverse=True))
     return re.sub(
-        rf"(?<![\w.-])(?:{pattern})(?![\w-]|\.[\w-])",
+        rf"(?<![\w.@-])(?:{pattern})(?![\w@-]|\.[\w-])",
         lambda m: tool_wire_name(m.group(), style),
         text,
     )
@@ -139,8 +139,9 @@ def _client_tool(tool: types.Tool, style: str, rewrite: Callable[[str], str]) ->
     if style == "dotted":
         return tool
     schema = json.loads(json.dumps(tool.input_schema))
-    for spec in schema.get("properties", {}).values():
-        if isinstance(spec.get("description"), str):
+    for key, spec in schema.get("properties", {}).items():
+        # `profile` lists the accounts: data, not tool references.
+        if key != "profile" and isinstance(spec.get("description"), str):
             spec["description"] = rewrite(spec["description"])
     return tool.model_copy(
         update={

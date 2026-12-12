@@ -1100,3 +1100,20 @@ def test_a_dev_run_registers_the_launcher_not_a_blumkin_on_path(
     assert mi.resolve_binary() == (str(launcher), False)
     monkeypatch.setenv("BLUMKIN_DEV_LAUNCHER", str(tmp_path / "missing"))
     assert mi.resolve_binary() == ("blumkin", True)
+
+
+def test_grok_entry_with_settings_blumkin_cannot_recreate_is_not_replaced(
+    home: Path, all_clients: None, fake_subprocess: list[list[str]]
+) -> None:
+    path = home / ".grok" / "config.toml"
+    path.parent.mkdir()
+    path.write_text(
+        '[mcp_servers.blumkin]\ncommand = "/old/blumkin"\nargs = ["mcp", "serve"]\n'
+        "startup_timeout_sec = 120\n"
+    )
+    (plan,) = mi.build_plan(
+        clients=["grok"], scope="user", binary="blumkin", serve=mi.ServeSpec(), cwd=home
+    )
+    with pytest.raises(mi.McpInstallError, match="startup_timeout_sec"):
+        mi.apply_plan(plan, binary="blumkin")
+    assert fake_subprocess == []  # nothing was removed

@@ -393,8 +393,8 @@ def _restore_previous(plan: ClientPlan) -> bool:
     """Re-register the entry `plan.current`. Returns success.
 
     Claude gets the exact object back (``add-json``) and Copilot its type, tools and env. Grok's
-    restore is partial: ``grok mcp add`` takes the command, args and ``-e`` env, so any other
-    key in the old table (a startup timeout, say) is not put back.
+    restore is command, args and ``-e`` env only; ``_apply_cli`` refuses to replace a Grok entry
+    that has any other key, so nothing is lost here.
     """
     old = plan.current or {}
     if plan.client == "grok":
@@ -430,6 +430,17 @@ def _apply_cli(plan: ClientPlan, binary: str) -> str:
         _reject_symlinked_target(plan.config_path)
     remove = _remove_argv(plan.client, plan.scope)
     replacing = plan.current is not None
+    if plan.client == "grok" and plan.current is not None:
+        # `grok mcp add` can put back the command, args and env only. Replacing an entry that
+        # carries anything else (a startup timeout, say) would lose it if the add failed.
+        extra = sorted(set(plan.current) - {"command", "args", "env"})
+        if extra:
+            raise McpInstallError(
+                f"{plan.label}: the existing entry has settings blumkin cannot re-create "
+                f"({', '.join(extra)}), so it was left as it is",
+                hint="Edit the `[mcp_servers.blumkin]` table by hand, or run "
+                f"`{' '.join(remove)}` and then `blumkin mcp install` again.",
+            )
     if replacing:
         # `mcp add` errors on a duplicate name, so a replace removes first. Bail if
         # that fails - the entry is still there and nothing has been lost.

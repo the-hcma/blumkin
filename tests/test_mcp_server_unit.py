@@ -1168,3 +1168,13 @@ def test_read_only_underscore_server_leaves_no_dotted_id_in_a_description() -> N
         for tool_id in all_ids:
             if "." in tool_id:
                 assert tool_id not in text, (tool.name, tool_id)
+
+
+def test_rename_ids_leaves_an_email_that_starts_with_a_tool_id_alone() -> None:
+    from blumkin.mcp_server import _rename_ids
+
+    ids = ["mail.inbox"]
+    assert _rename_ids("a mail.inbox@example.com and mail.inbox", ids, "underscore") == (
+        "a mail.inbox@example.com and mail_inbox"
+    )
+    assert _rename_ids("x@mail.inbox", ids, "underscore") == "x@mail.inbox"
