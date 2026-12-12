@@ -121,6 +121,12 @@ class BlumkinConfig:
     # without one), "off" never tries. See blumkin.keychain_unlock.
     keychain_unlock: str = "gui"
     message_policy: MessagePolicyConfig = field(default_factory=lambda: MessagePolicyConfig())
+    # 1Password desktop-app account name for `secret run|put|copy|list` (issue #957). A service
+    # account token comes from OP_SERVICE_ACCOUNT_TOKEN, never from config.toml.
+    onepassword_account: str = ""
+    # Vaults (by title or id, exact) `secret put` may write to; empty means deny every vault.
+    # Reads (`secret list`, `secret run`) are not gated by it.
+    onepassword_vaults: tuple[str, ...] = ()
     # OS keychain vs. a plain 0600 file for the token cache / auth record /
     # Google token (issue #287). "auto" prefers the keyring extra when a real
     # backend is usable at runtime, silently falling back to the file
@@ -602,6 +608,8 @@ def load_config(*, profile: str | None = None) -> BlumkinConfig:
         graph_timeout_seconds=_graph_timeout_seconds(table),
         mail_signature=_mail_signature_config(table),
         message_policy=_message_policy_config(table, profile=selected),
+        onepassword_account=string_values.get("onepassword_account", "").strip(),
+        onepassword_vaults=_onepassword_vaults(table),
         preferences=_preferences_config(table, _top_level_preferences(file_data), profile=selected),
         profile=selected,
         provider=_provider_kind(table),
@@ -1615,6 +1623,21 @@ def _normalize_selector(value: str) -> str:
     if text.startswith("@"):
         return text[1:]
     return text
+
+
+def _onepassword_vaults(file_data: dict[str, Any]) -> tuple[str, ...]:
+    """Optional toml allow-list of 1Password vaults `secret put` may write to (issue #957).
+
+    Absent means no vault is allowed: `secret put` refuses until the profile names one.
+    """
+    raw = file_data.get("onepassword_vaults")
+    if raw is None:
+        return ()
+    if isinstance(raw, list) and all(isinstance(item, str) and item.strip() for item in raw):
+        return tuple(item.strip() for item in raw)
+    raise ProviderConfigError(
+        f"onepassword_vaults must be a list of non-empty strings in config.toml, got {raw!r}"
+    )
 
 
 def _optional_str(value: Any) -> str | None:

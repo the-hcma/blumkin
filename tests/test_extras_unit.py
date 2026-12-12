@@ -93,7 +93,7 @@ def test_report_lists_each_extra_with_what_it_unlocks(monkeypatch) -> None:
     monkeypatch.setattr(extras, "_module_present", lambda name: name != "pytesseract")
     monkeypatch.setattr(extras.shutil, "which", lambda name: None)
     rows = {row["name"]: row for row in extras.extras_report()}
-    assert set(rows) == {"ocr", "xlsx"}
+    assert set(rows) == {"ocr", "onepassword", "xlsx"}
     assert rows["ocr"]["installed"] is False
     assert rows["ocr"]["missing_modules"] == ["pytesseract"]
     assert rows["ocr"]["missing_binaries"] == ["tesseract", "pdfinfo", "pdftoppm"]

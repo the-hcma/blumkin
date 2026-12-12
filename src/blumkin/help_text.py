@@ -4071,6 +4071,88 @@ Shows one skill's CLI form, arguments, required scopes, and whether it mutates o
 notifies others. Skill ids come from `blumkin skills list --json`.
 """
 
+SECRET_COPY_EPILOG = """
+Example:
+
+\b
+  blumkin secret copy op://Engineering/portal/password --clear-after 20
+
+For a person, to paste a secret into a login form. Run it yourself at a terminal: an agent cannot
+(it needs a real terminal, so ask the user to run it in their own terminal window), and an
+agent must never read the clipboard either. macOS only. The value is put on the pasteboard marked
+concealed and transient (clipboard managers that honour those markers skip it), and is cleared
+after --clear-after seconds (5 to 120, default 30) by a helper that outlives the terminal and
+clears only if nothing else was copied since. Only the field name is shown, never the value. Any
+local process can read the pasteboard until it clears, and a clipboard manager that ignores the
+markers may keep a copy. Universal Clipboard cannot be switched off from here.
+"""
+
+SECRET_EPILOG = """
+Examples:
+
+\b
+  blumkin secret list --vault Engineering
+\b
+  blumkin secret run --env TOKEN=op://Engineering/deploy-key/password -- ./deploy.sh
+\b
+  blumkin secret put --vault Engineering --title "deploy key"
+\b
+  blumkin secret copy op://Engineering/portal/password
+
+No command prints a value, so an agent never sees one. `run` gives a command its secrets in the
+environment and masks them in its output; `put` and `copy` are for a person at a terminal; `list`
+shows titles only. Sign in with a service account (`OP_SERVICE_ACCOUNT_TOKEN` in the
+environment) or the 1Password desktop app (`onepassword_account` in the profile). Needs the
+`onepassword` extra.
+"""
+
+SECRET_LIST_EPILOG = """
+Examples:
+
+\b
+  blumkin secret list --vault Engineering
+\b
+  blumkin secret list --vault Engineering --json
+
+Lists the titles, ids and categories of the items in one vault. It never shows a value, and any
+vault the sign-in can see may be listed.
+"""
+
+SECRET_PUT_EPILOG = """
+Examples:
+
+\b
+  blumkin secret put --vault Engineering --title "deploy key"
+\b
+  blumkin secret put --vault Engineering --title "api" --field token --field secret
+
+Run it yourself at a terminal. It shows the vault, title and field names (never a value), asks
+you to type yes, then asks for each value twice without echo. It creates a NEW item and never
+overwrites one. A value is never read from an argument, a file, a pipe or stdin, so an agent
+cannot run it: ask the user to run it in their own terminal window. The vault must be listed in the
+profile's `onepassword_vaults`, spelled exactly as given here.
+"""
+
+SECRET_RUN_EPILOG = """
+Examples:
+
+\b
+  blumkin secret run --env TOKEN=op://Engineering/deploy-key/password -- ./deploy.sh
+\b
+  blumkin secret run --env DB_USER=op://Ops/db/username --env DB_PASS=op://Ops/db/password \\
+    -- psql -h db.example.com
+
+Resolves each reference in memory and sets it only in the command's environment (never its
+arguments, never a file), then masks every value in the command's stdout and stderr, so none
+reaches the terminal or an agent. The command's own exit status is returned. Put `--` before the
+command. The command cannot see blumkin's own sign-in. Masking covers the value as printed, and
+its JSON-escaped and percent-encoded forms (lower or upper case, `/` and `+` variants); it cannot
+see a value the command transforms (base64, a hash) or sends elsewhere. The command's environment
+is readable by the same user's other processes while it runs, and output a background process
+writes more than 2 seconds after the command exits is dropped. The command's output is piped, so
+it is not a terminal.
+"""
+
 SKILLS_EPILOG = """
 Examples:
 
