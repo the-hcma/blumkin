@@ -75,6 +75,7 @@ ClientFactory = Callable[[BlumkinConfig], Awaitable[Any]]
 DEFAULT_CATEGORY = "password"
 DEFAULT_FIELD = "password"
 ENV_TOKEN = "OP_SERVICE_ACCOUNT_TOKEN"
+EMAIL_MAX_LENGTH = 254
 HARD_TIMEOUT_SECONDS = 90.0
 HELPER_ACK_SECONDS = 5.0
 FAILED = "failed"
@@ -312,11 +313,13 @@ class SharePlan:
 
     addresses: tuple[str, ...]
     anyone: bool
+    asked_expires: str | None
     expires: str
     item_id: str
     item_title: str
     max_views: int | None
     recipients: tuple[str, ...]
+    revision: str
     single_view: bool
     vault_id: str
     vault_title: str
@@ -383,7 +386,7 @@ def check_share_request(
             hint=f"Use one of {', '.join(SHARE_DURATIONS)}.",
         )
     cleaned = [item.strip() for item in recipients]
-    if any(_EMAIL.fullmatch(item) is None for item in cleaned):
+    if not all(is_email(item) for item in cleaned):
         raise SecretError(
             KIND_USAGE,
             "A --to value is not an email address (its text is not shown).",
@@ -580,7 +583,7 @@ async def create_share(
                 plan.vault_id,
                 plan.item_id,
                 plan.addresses,
-                plan.expires,
+                plan.asked_expires,
                 anyone=plan.anyone,
                 single_view=plan.single_view,
             )
@@ -602,12 +605,32 @@ async def create_share(
                 hint="Run the command again to see and confirm what it would do now.",
             )
         sdk = _sdk_types()
-        full = await asyncio.wait_for(
-            client.items.get(plan.vault_id, plan.item_id), TIMEOUT_SECONDS
-        )
+        try:
+            full = await asyncio.wait_for(
+                client.items.get(plan.vault_id, plan.item_id), TIMEOUT_SECONDS
+            )
+        except Exception as exc:
+            # Decoding the item can fail before any value is known to scrub: show no SDK text.
+            if (
+                isinstance(exc, TimeoutError)
+                or type(exc).__name__ in _SESSION_ERRORS
+                or _is_transport_error(exc)
+            ):
+                raise _share_error(exc, []) from None
+            raise SecretError(
+                KIND_FAILED,
+                "1Password could not read the item to share it (details are not shown, in case "
+                "they hold item data).",
+            ) from None
         scrub = [
             str(f.value) for f in (getattr(full, "fields", None) or []) if getattr(f, "value", None)
         ]
+        if _revision(full) != plan.revision:
+            raise SecretError(
+                KIND_ABORTED,
+                "The item changed while you were confirming, so no link was created.",
+                hint="Run the command again to see and confirm what it would do now.",
+            )
         notes = getattr(full, "notes", None)
         if notes:
             scrub.append(str(notes))
@@ -647,8 +670,19 @@ def integration_version(full: str) -> str:
 
 
 def is_email(text: str) -> bool:
-    """Whether ``text`` looks like an email address (so it is safe to repeat in a hint)."""
-    return _EMAIL.fullmatch(text.strip()) is not None
+    """Whether ``text`` looks like an email address (so it is safe to repeat in a hint).
+
+    A bounded, linear check (no backtracking pattern): the SDK's own validation stays the
+    authority, this only keeps a typo or a pasted value out of the hint and the request.
+    """
+    address = text.strip()
+    if not 3 <= len(address) <= EMAIL_MAX_LENGTH or any(c.isspace() for c in address):
+        return False
+    local, at, domain = address.partition("@")
+    if not at or not local or "@" in domain:
+        return False
+    labels = domain.split(".")
+    return len(labels) >= 2 and all(labels)
 
 
 def is_field_name(name: str) -> bool:
@@ -788,8 +822,11 @@ async def put_secret(
 
 
 def real_tty() -> Tty | None:
-    """The person at this terminal, or ``None`` when stdin or stdout is not a real terminal."""
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+    """The person at this terminal, or ``None`` unless stdin, stdout and stderr are all terminals.
+
+    The plan and the prompts are written to stderr, so it must be visible to the person too.
+    """
+    if not (sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty()):
         return None
 
     def ask_hidden(prompt: str) -> str:
@@ -932,7 +969,13 @@ def run_child(
     return status if status >= 0 else 128 - status
 
 
-def run_sync(awaitable: Awaitable[_T], *, link: bool = False, wrote: bool = False) -> _T:
+def run_sync(
+    awaitable: Awaitable[_T],
+    *,
+    link: bool = False,
+    timeout: float | None = None,
+    wrote: bool = False,
+) -> _T:
     """Run one SDK coroutine to completion from the synchronous CLI, within a hard time limit.
 
     The SDK's native calls can block the event loop, so the per-call ``asyncio`` timeouts alone
@@ -954,7 +997,7 @@ def run_sync(awaitable: Awaitable[_T], *, link: bool = False, wrote: bool = Fals
     thread = threading.Thread(target=_work, name="blumkin-onepassword", daemon=True)
     thread.start()
     try:
-        thread.join(HARD_TIMEOUT_SECONDS)
+        thread.join(HARD_TIMEOUT_SECONDS if timeout is None else timeout)
     except KeyboardInterrupt:
         if wrote and link:
             raise SecretError(
@@ -999,7 +1042,6 @@ function run(argv) {
   return 'kept';
 }
 """
-_EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 _SESSION_ERRORS = frozenset(
     {"AuthExpiredException", "DesktopSessionExpiredException", "RateLimitExceededException"}
 )
@@ -1263,6 +1305,11 @@ async def _resolve_vault(client: Any, vault: str) -> tuple[str, str]:
     )
 
 
+def _revision(overview: Any) -> str:
+    """The item's last-change marker, so an edit made while a person confirms is noticed."""
+    return str(getattr(overview, "updated_at", "") or "")
+
+
 def _scrubbed(text: str, secrets: Sequence[str]) -> str:
     """``text`` with every value, its encoded forms and overlaps of values masked together."""
     masker = Masker(secrets)
@@ -1288,10 +1335,20 @@ def _share_error(exc: Exception, scrub: Sequence[str], *, creating: bool = False
     A permission refusal gets a sharing-specific hint, and a timeout while the link was being
     created says the outcome is unknown (a link may exist) instead of suggesting a plain retry.
     """
-    if creating and isinstance(exc, TimeoutError):
+    if creating and (isinstance(exc, TimeoutError) or _is_transport_error(exc)):
         return _unknown_link()
     error = _classify(exc, scrub=scrub)
     lowered = error.message.lower()
+    if error.kind == KIND_FAILED and _is_transport_error(exc):
+        return SecretError(
+            KIND_FAILED,
+            error.message,
+            hint=(
+                "The connection to the 1Password desktop app dropped. Make sure it is running and "
+                "unlocked and that Settings > Developer > Integrate with other apps is on, then "
+                "retry."
+            ),
+        )
     if error.kind == KIND_FAILED and any(
         word in lowered
         for word in ("permission", "forbidden", "not allowed", "not authorized", "unauthorized")
@@ -1308,12 +1365,12 @@ def _share_error(exc: Exception, scrub: Sequence[str], *, creating: bool = False
     return error
 
 
-async def _share_item(client: Any, vault_id: str, item: str) -> tuple[str, str]:
-    """The id and title of the item named by id or by an unambiguous title."""
+async def _share_item(client: Any, vault_id: str, item: str) -> tuple[str, str, str]:
+    """The id, title and revision marker of the item named by id or an unambiguous title."""
     overviews = await asyncio.wait_for(client.items.list(vault_id), TIMEOUT_SECONDS)
     for overview in overviews:
         if str(overview.id) == item:
-            return str(overview.id), str(overview.title)
+            return str(overview.id), str(overview.title), _revision(overview)
     matches = [overview for overview in overviews if str(overview.title) == item]
     if len(matches) > 1:
         ids = ", ".join(sorted(str(overview.id) for overview in matches))
@@ -1323,7 +1380,7 @@ async def _share_item(client: Any, vault_id: str, item: str) -> tuple[str, str]:
             hint=f"Use one item id instead of the title: {ids}.",
         )
     if matches:
-        return str(matches[0].id), str(matches[0].title)
+        return str(matches[0].id), str(matches[0].title), _revision(matches[0])
     raise SecretError(
         KIND_NOT_FOUND,
         f"No item {item!r} in this vault.",
@@ -1348,7 +1405,7 @@ async def _share_prepare(
     whole domain when the policy turns it into one).
     """
     vault_id, vault_title = await _resolve_vault(client, vault)
-    item_id, item_title = await _share_item(client, vault_id, item)
+    item_id, item_title, revision = await _share_item(client, vault_id, item)
     policy = await asyncio.wait_for(
         client.items.shares.get_account_policy(vault_id, item_id), TIMEOUT_SECONDS
     )
@@ -1392,7 +1449,11 @@ async def _share_prepare(
                 )
             )
         except Exception as exc:
-            if isinstance(exc, TimeoutError) or type(exc).__name__ in _SESSION_ERRORS:
+            if (
+                isinstance(exc, TimeoutError)
+                or type(exc).__name__ in _SESSION_ERRORS
+                or _is_transport_error(exc)
+            ):
                 raise _share_error(exc, []) from None
             raise SecretError(
                 KIND_USAGE,
@@ -1404,16 +1465,28 @@ async def _share_prepare(
     plan = SharePlan(
         addresses=tuple(recipients),
         anyone=anyone,
+        asked_expires=expires,
         expires=next(key for key, value in SHARE_DURATIONS.items() if value == wanted),
         item_id=item_id,
         item_title=item_title,
         max_views=max_views,
         recipients=described,
+        revision=revision,
         single_view=single_view or max_views == 1,
         vault_id=vault_id,
         vault_title=vault_title,
     )
     return plan, policy, valid
+
+
+def _is_transport_error(exc: Exception) -> bool:
+    """Whether ``exc`` says the connection to 1Password failed (not that a policy refused)."""
+    if isinstance(exc, TimeoutError):
+        return False  # a timeout has its own wording; it is an OSError but not a dropped link
+    lowered = str(exc).lower()
+    return isinstance(exc, (ConnectionError, OSError)) or any(
+        word in lowered for word in ("connection", "channel is closed", "dropped", "unreachable")
+    )
 
 
 def _unknown_link() -> SecretError:

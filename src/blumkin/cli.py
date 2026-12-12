@@ -11797,6 +11797,22 @@ def _secret_fail(exc: op_secrets.SecretError, *, as_json: bool) -> NoReturn:
     raise SystemExit(_SECRET_EXIT_CODES.get(exc.kind, EXIT_OTHER)) from exc
 
 
+def _show_share_link(shared: op_secrets.SharePlan, link: str) -> None:
+    """Print the link and its caveat to the terminal; a failed write or flush raises."""
+    emit_lines(
+        [
+            f"Share link for {shared.item_title!r} (it expires in {shared.expires}):",
+            link,
+            "This link is a capability, not the secret itself: anyone it admits can open the "
+            "item, so send it only to the recipient."
+            if shared.anyone
+            else "This link is a capability, not the secret itself. Each recipient must verify "
+            "their email to open it, and it stops working after the expiry.",
+        ]
+    )
+    sys.stdout.flush()
+
+
 @main.group(epilog=help_text.DOCS_EPILOG)
 def docs() -> None:
     """Author a document, or read a local document already on disk.
@@ -12661,7 +12677,7 @@ def secret_share(
     ask_the_user = (
         "Ask the user to run this themselves in their own terminal window (not through the "
         "agent's shell, and not with the `!` prefix, which gives no real terminal): "
-        "blumkin secret share "
+        f"blumkin --profile {shlex.quote(config.profile)} secret share "
         f"--vault {shlex.quote(vault)} --item {shlex.quote(item)}"
         + "".join(
             # Only an email-shaped value is repeated: anything else might be typed by mistake.
@@ -12692,6 +12708,7 @@ def secret_share(
             recipients, expires, anyone=anyone
         )
         # Resolve the vault, item, policy and recipients first so nobody confirms for nothing.
+        started = time.monotonic()
         plan = op_secrets.run_sync(
             op_secrets.prepare_share(
                 config,
@@ -12703,9 +12720,14 @@ def secret_share(
                 single_view=single_view,
             )
         )
+        # One SDK time budget across both phases; the time spent at the prompt is not counted.
+        spent = time.monotonic() - started
         op_secrets.confirm_share(tty, plan)
         link = op_secrets.run_sync(
-            op_secrets.create_share(config, vault, plan), link=True, wrote=True
+            op_secrets.create_share(config, vault, plan),
+            link=True,
+            timeout=max(5.0, op_secrets.HARD_TIMEOUT_SECONDS - spent),
+            wrote=True,
         )
         shared = plan
         if op_secrets.real_tty() is None:
@@ -12718,17 +12740,21 @@ def secret_share(
     except op_secrets.SecretError as exc:
         _secret_fail(exc, as_json=as_json)
     # The link goes to the terminal only (never JSON, a log or the clipboard).
-    emit_lines(
-        [
-            f"Share link for {shared.item_title!r} (it expires in {shared.expires}):",
-            link,
-            "This link is a capability, not the secret itself: anyone it admits can open the "
-            "item, so send it only to the recipient."
-            if shared.anyone
-            else "This link is a capability, not the secret itself. Each recipient must verify "
-            "their email to open it, and it stops working after the expiry.",
-        ]
-    )
+    try:
+        _show_share_link(shared, link)
+    except OSError, ValueError:
+        _secret_fail(
+            op_secrets.SecretError(
+                op_secrets.KIND_FAILED,
+                "A link was created but it may not have been fully shown, so it was not shown "
+                "again.",
+                hint=(
+                    "Check the item's sharing history in 1Password, revoke the link, and retry "
+                    "(a retry could leave two active links)."
+                ),
+            ),
+            as_json=False,
+        )
 
 
 @main.group(epilog=help_text.TASKS_EPILOG)

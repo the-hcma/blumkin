@@ -829,6 +829,9 @@ def test_without_a_real_terminal_the_person_is_none(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: False, raising=False)
     assert op_secrets.real_tty() is None  # both ends must be a terminal
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: False, raising=False)
+    assert op_secrets.real_tty() is None  # the plan and prompts go to stderr: it must be one too
 
 
 # --- nothing carries a value -------------------------------------------------------------------
@@ -1404,6 +1407,7 @@ def test_the_interactive_text_goes_to_stderr_so_json_on_stdout_stays_valid(
 ) -> None:
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True, raising=False)
     monkeypatch.setattr(sys, "stdin", io.StringIO("yes\n"))
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
     tty = op_secrets.real_tty()
@@ -1876,12 +1880,14 @@ class _ShareClient(_FakeClient):
         self.shared: list[Any] = []
         self.validated: list[list[str]] = []
         self.policy = policy or _Policy()
+        self.revision = "rev-1"
+        self.fetched_revision = ""
 
         class _Items:
             async def list(self, vault_id: str) -> list[Any]:
                 current = changing_titles.pop(0) if changing_titles else titles
                 return [
-                    _Obj(id=f"item-{n}", title=t, category="Password")
+                    _Obj(id=f"item-{n}", title=t, category="Password", updated_at=outer.revision)
                     for n, t in enumerate(current)
                 ]
 
@@ -1891,6 +1897,7 @@ class _ShareClient(_FakeClient):
                     title="deploy key",
                     fields=[_Obj(id="password", value=_FAKE_VALUE)],
                     notes=notes,
+                    updated_at=outer.fetched_revision or outer.revision,
                 )
 
         class _Shares:
@@ -2397,3 +2404,161 @@ def test_share_shows_an_account_view_limit_above_one(
     shown = " ".join(tty.shown)
     assert "at most 3 times" in shown and "any number of times" not in shown
     assert client.shared[0].one_time_only is False  # the server enforces the limit of 3
+
+
+@pytestmark_share
+def test_share_creates_nothing_if_only_the_item_revision_changed_while_confirming(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Same id, same title; the item is edited after the plan was shown, so the fetched one differs.
+    client = _ShareClient()
+    client.fetched_revision = "rev-2"
+    _share_env(tmp_path, monkeypatch, client, tty=_FakeTty())
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code != EXIT_SUCCESS and client.shared == []
+    assert "item changed while you were confirming" in result.output
+    assert _LINK not in result.output and _FAKE_VALUE not in result.output
+    unchanged = _ShareClient()
+    _share_env(tmp_path, monkeypatch, unchanged, tty=_FakeTty())
+    ok = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert ok.exit_code == EXIT_SUCCESS, ok.output  # an unchanged item still gets its link
+
+
+def test_the_non_tty_hint_keeps_the_selected_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _ShareClient()
+    _share_env(tmp_path, monkeypatch, client, tty=None)
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert "blumkin --profile default secret share" in result.output
+
+
+def test_a_non_tty_stderr_is_not_a_person_at_a_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, value in (("stdin", True), ("stdout", True), ("stderr", False)):
+        monkeypatch.setattr(getattr(sys, name), "isatty", lambda value=value: value, raising=False)
+    assert op_secrets.real_tty() is None
+
+
+@pytestmark_share
+def test_a_failed_write_after_the_link_exists_points_to_the_sharing_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin import cli
+
+    client = _ShareClient()
+    _share_env(tmp_path, monkeypatch, client, tty=_FakeTty())
+
+    def broken(shared: Any, link: str) -> None:
+        raise BrokenPipeError
+
+    monkeypatch.setattr(cli, "_show_share_link", broken)
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code != EXIT_SUCCESS
+    assert "sharing history" in result.output and _LINK not in result.output
+
+
+def test_a_huge_malformed_recipient_is_rejected_quickly_and_without_echo() -> None:
+    import time as _time
+
+    started = _time.monotonic()
+    for bad in ("x." * 8000 + "@", "a@" + "x." * 8000 + "@", "a" * 300 + "@example.com"):
+        assert not op_secrets.is_email(bad)
+        with pytest.raises(op_secrets.SecretError) as caught:
+            op_secrets.check_share_request([bad], None, anyone=False)
+        assert bad not in caught.value.message
+    assert _time.monotonic() - started < 0.5
+    assert op_secrets.is_email("alex@example.com") and not op_secrets.is_email("alex@example")
+
+
+@pytestmark_share
+def test_a_dropped_connection_while_validating_recipients_is_not_a_policy_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _ShareClient(recipient_error=Exception("connection was unexpectedly dropped"))
+    _share_env(tmp_path, monkeypatch, client, tty=_FakeTty())
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code != EXIT_SUCCESS and client.shared == []
+    assert (
+        "refused a recipient" not in result.output
+        and "check each --to" not in result.output.lower()
+    )
+    assert "desktop app" in result.output
+
+
+@pytestmark_share
+def test_an_omitted_expiry_follows_the_policy_default_if_it_changes_while_confirming(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _ShareClient(policy=_Policy(default_expiry="SevenDays"))
+    _share_env(tmp_path, monkeypatch, client, tty=None)
+    tty = _FakeTty()
+
+    def answer(prompt: str) -> str:
+        client.policy = _Policy(default_expiry="OneDay")  # an admin shortens the default
+        return "yes"
+
+    monkeypatch.setattr(
+        op_secrets,
+        "real_tty",
+        lambda: op_secrets.Tty(ask=answer, ask_hidden=lambda p: "", write=tty.shown.append),
+    )
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code != EXIT_SUCCESS and client.shared == []  # 7d was confirmed, not 1d
+    assert "changed while you were confirming" in result.output
+
+
+@pytestmark_share
+def test_a_failure_reading_the_item_shows_no_sdk_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _ShareClient()
+
+    async def broken(vault_id: str, item_id: str) -> Any:
+        raise Exception(f"field validation failed for value {_FAKE_VALUE}")
+
+    client.items.get = broken  # type: ignore[attr-defined]
+    _share_env(tmp_path, monkeypatch, client, tty=_FakeTty())
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code != EXIT_SUCCESS and client.shared == []
+    assert _FAKE_VALUE not in result.output and "validation failed" not in result.output
+
+
+@pytestmark_share
+def test_a_dropped_connection_while_creating_the_link_says_a_link_may_exist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _ShareClient(create_error=Exception("connection was unexpectedly dropped"))
+    _share_env(tmp_path, monkeypatch, client, tty=_FakeTty())
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code != EXIT_SUCCESS
+    assert "sharing history" in result.output and "two active links" in result.output
+
+
+@pytestmark_share
+def test_the_two_share_phases_share_one_time_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _ShareClient()
+    _share_env(tmp_path, monkeypatch, client, tty=_FakeTty())
+    seen: list[float] = []
+    real = op_secrets.run_sync
+
+    def spy(awaitable: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs.get("timeout", op_secrets.HARD_TIMEOUT_SECONDS))
+        return real(awaitable, **kwargs)
+
+    monkeypatch.setattr(op_secrets, "run_sync", spy)
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    assert seen[0] == op_secrets.HARD_TIMEOUT_SECONDS
+    assert 5.0 <= seen[1] <= op_secrets.HARD_TIMEOUT_SECONDS  # the remainder, not a fresh 90 s
+
+
+def test_a_timeout_is_not_taken_for_a_dropped_connection() -> None:
+    assert not op_secrets._is_transport_error(TimeoutError())
+    assert op_secrets._is_transport_error(ConnectionResetError())
+    assert op_secrets._is_transport_error(Exception("connection was unexpectedly dropped"))
+    plain = op_secrets._share_error(TimeoutError(), [])
+    assert "did not answer in time" in plain.message and "desktop app connection" not in (
+        plain.hint or ""
+    )
