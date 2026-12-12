@@ -10046,8 +10046,16 @@ def mail() -> None:
         "--importance / --has-attachments."
     ),
 )
-@click.option("--since", default=None, help="Only messages at or after this local date/time.")
-@click.option("--until", default=None, help="Only messages strictly before this local date/time.")
+@click.option(
+    "--since",
+    default=None,
+    help="Only messages at or after this local time: YYYY-MM-DD, 'YYYY-MM-DD HH:MM' or ...THH:MM.",
+)
+@click.option(
+    "--until",
+    default=None,
+    help="Only messages strictly before this local time (same forms as --since).",
+)
 @click.option("--unread", is_flag=True, help="Only unread messages.")
 @click.option(
     "--importance",
@@ -10067,7 +10075,10 @@ def mail() -> None:
     "fields",
     multiple=True,
     default=(),
-    help="Restrict each item to only these fields; repeatable or comma-separated.",
+    help=(
+        "Restrict each item to only these fields (for example id,subject,to,cc); repeatable "
+        "or comma-separated."
+    ),
 )
 @click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
 @click.option("--tz", "tz_flag", default=None, help="IANA timezone (default from config).")
@@ -10161,15 +10172,26 @@ def mail_get_cmd(
 
 @mail.command("search", epilog=help_text.MAIL_SEARCH_EPILOG)
 @click.option("--query", "query", required=True, help="Search term (Graph $search / Gmail q=).")
-@click.option("--since", default=None, help="Only messages at or after this local date/time.")
-@click.option("--until", default=None, help="Only messages strictly before this local date/time.")
+@click.option(
+    "--since",
+    default=None,
+    help="Only messages at or after this local time: YYYY-MM-DD, 'YYYY-MM-DD HH:MM' or ...THH:MM.",
+)
+@click.option(
+    "--until",
+    default=None,
+    help="Only messages strictly before this local time (same forms as --since).",
+)
 @click.option("--top", default=25, show_default=True, type=int, help="Max messages to return.")
 @click.option(
     "--fields",
     "fields",
     multiple=True,
     default=(),
-    help="Restrict each item to only these fields; repeatable or comma-separated.",
+    help=(
+        "Restrict each item to only these fields (for example id,subject,to,cc); repeatable "
+        "or comma-separated."
+    ),
 )
 @click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
 @click.option("--tz", "tz_flag", default=None, help="IANA timezone (default from config).")
@@ -10222,7 +10244,10 @@ def mail_search_cmd(
     "fields",
     multiple=True,
     default=(),
-    help="Restrict each item to only these fields; repeatable or comma-separated.",
+    help=(
+        "Restrict each item to only these fields (for example id,subject,to,cc); repeatable "
+        "or comma-separated."
+    ),
 )
 @click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
 @click.pass_context
@@ -10276,8 +10301,16 @@ def mail_thread_cmd(
         "--importance / --has-attachments."
     ),
 )
-@click.option("--since", default=None, help="Only messages at or after this local date/time.")
-@click.option("--until", default=None, help="Only messages strictly before this local date/time.")
+@click.option(
+    "--since",
+    default=None,
+    help="Only messages at or after this local time: YYYY-MM-DD, 'YYYY-MM-DD HH:MM' or ...THH:MM.",
+)
+@click.option(
+    "--until",
+    default=None,
+    help="Only messages strictly before this local time (same forms as --since).",
+)
 @click.option("--unread", is_flag=True, help="Only unread messages.")
 @click.option(
     "--importance",
@@ -10297,7 +10330,10 @@ def mail_thread_cmd(
     "fields",
     multiple=True,
     default=(),
-    help="Restrict each item to only these fields; repeatable or comma-separated.",
+    help=(
+        "Restrict each item to only these fields (for example id,subject,to,cc); repeatable "
+        "or comma-separated."
+    ),
 )
 @click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
 @click.option("--tz", "tz_flag", default=None, help="IANA timezone (default from config).")

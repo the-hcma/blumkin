@@ -49,6 +49,9 @@ LoadConfigFn = Callable[..., Any]
 ListProfilesFn = Callable[[], list[dict[str, Any]]]
 
 _CLOCK_SKEW = timedelta(minutes=5)
+#: Bump when the fields a poll asks the provider for change: a saved delta link keeps its old
+#: `$select`, so the token has to be taken again. 2: items carry the to and cc lists.
+_SYNC_SHAPE = 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -460,6 +463,7 @@ def _scope(applicable: list[TriggerSpec], cfg: Any) -> str:
     """Fingerprint of what a sync token is taken for: the profile's triggers and account."""
     payload = {
         "email": str(getattr(cfg, "email", "") or ""),
+        "shape": _SYNC_SHAPE,
         "triggers": [spec.as_dict() for spec in applicable],
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]

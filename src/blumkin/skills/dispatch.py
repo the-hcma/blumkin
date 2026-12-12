@@ -787,7 +787,8 @@ def _filter_fields(payload: dict[str, Any], fields: list[str]) -> dict[str, Any]
             f"valid fields are {sorted(valid)}"
         )
     narrowed = [{name: item.get(name) for name in fields} for item in items]
-    return {**payload, "items": narrowed}
+    # The human formatters print only these, instead of placeholders for what was not asked for.
+    return {**payload, "fields": list(fields), "items": narrowed}
 
 
 def _postprocess_items(

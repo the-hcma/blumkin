@@ -113,7 +113,15 @@ MailComposeType = Literal["markdown", "html", "text"]
 _DEFAULT_COMPOSE_TYPE = "markdown"
 _DELTA_MAX_PAGES = 20
 _DELTA_PAGE_SIZE = 50
-_DELTA_SELECT = ("id", "from", "subject", "receivedDateTime", "hasAttachments")
+_DELTA_SELECT = (
+    "id",
+    "from",
+    "subject",
+    "receivedDateTime",
+    "hasAttachments",
+    "toRecipients",
+    "ccRecipients",
+)
 _GRAPH_HOSTS = frozenset(
     {
         "dod-graph.microsoft.us",
@@ -208,6 +216,7 @@ _MESSAGE_LIST_SELECT_FIELDS = (
     "subject",
     "from",
     "toRecipients",
+    "ccRecipients",
     "conversationId",
     "createdDateTime",
     "parentFolderId",
@@ -456,7 +465,11 @@ def format_inbox_human(payload: dict[str, Any]) -> list[str]:
     if not payload["items"]:
         lines.append("  (none)")
         return lines
+    narrowed = payload.get("fields")
     for item in payload["items"]:
+        if narrowed:
+            lines.append(_requested_fields_line(item, narrowed))
+            continue
         unread = "" if item.get("is_read") else " [unread]"
         who = sanitize_terminal(str(item.get("from_name") or item.get("from_email") or "(unknown)"))
         subject = sanitize_terminal(str(item.get("subject") or "(no subject)"))
@@ -476,7 +489,11 @@ def format_list_human(payload: dict[str, Any]) -> list[str]:
         lines.append("  (none)")
         return lines
     outbound = bool(payload.get("outbound"))
+    narrowed = payload.get("fields")
     for item in items:
+        if narrowed:
+            lines.append(_requested_fields_line(item, narrowed))
+            continue
         stamp = (
             item.get(orderby or "received")
             or item.get("received")
@@ -533,7 +550,11 @@ def format_search_human(payload: dict[str, Any]) -> list[str]:
     if not items:
         lines.append("  (none)")
         return lines
+    narrowed = payload.get("fields")
     for item in items:
+        if narrowed:
+            lines.append(_requested_fields_line(item, narrowed))
+            continue
         stamp = item.get("received") or item.get("created") or "(no date)"
         who = sanitize_terminal(str(item.get("from_name") or item.get("from_email") or "(unknown)"))
         subject = sanitize_terminal(str(item.get("subject") or "(no subject)"))
@@ -545,7 +566,11 @@ def format_search_human(payload: dict[str, Any]) -> list[str]:
 def format_thread_human(payload: dict[str, Any]) -> list[str]:
     items = payload.get("items") or []
     lines = [f"conversation {payload.get('conversation_id')}: {len(items)} message(s)"]
+    narrowed = payload.get("fields")
     for item in items:
+        if narrowed:
+            lines.append(_requested_fields_line(item, narrowed))
+            continue
         stamp = item.get("received") or item.get("sent") or item.get("created") or "(no date)"
         who = sanitize_terminal(str(item.get("from_name") or item.get("from_email") or "(unknown)"))
         subject = sanitize_terminal(str(item.get("subject") or "(no subject)"))
@@ -2334,6 +2359,20 @@ def _draft_summary(created: Any, *, source: str, kind: str) -> dict[str, Any]:
     }
 
 
+def _field_text(value: Any) -> str:
+    if isinstance(value, list):
+        shown = [
+            str(entry.get("email") or entry.get("name") or "")
+            if isinstance(entry, dict)
+            else str(entry)
+            for entry in value
+        ]
+        return sanitize_terminal(", ".join(part for part in shown if part)) or "-"
+    if value is None or value == "":
+        return "-"
+    return sanitize_terminal(str(value))
+
+
 def _filter_notes(payload: dict[str, Any]) -> list[str]:
     """One line naming the active filters, so a short result set explains itself."""
     filters = payload.get("filters") or {}
@@ -2621,6 +2660,8 @@ def _message_to_dict(msg: Any) -> dict[str, Any]:
         "sent": str(sent) if sent else None,
         "subject": msg.subject,
         "to_email": _primary_to_address(msg),
+        "to": _participants(getattr(msg, "to_recipients", None)),
+        "cc": _participants(getattr(msg, "cc_recipients", None)),
         **_meeting_fields(msg),
     }
 
@@ -2991,6 +3032,12 @@ def _read_attachment(path: str) -> tuple[str, bytes]:
             f"({len(raw)} bytes >= {_MAX_ATTACHMENT_BYTES}): {path}"
         )
     return sanitize_attachment_filename(source.name), raw
+
+
+def _requested_fields_line(item: dict[str, Any], fields: Sequence[str]) -> str:
+    """One bullet with only the `--fields` the caller asked for; a list shows its addresses."""
+    parts = [f"{name}: {_field_text(item.get(name))}" for name in fields]
+    return "  • " + "; ".join(parts)
 
 
 def _resolve_comment(
