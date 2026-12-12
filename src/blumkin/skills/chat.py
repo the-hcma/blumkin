@@ -1383,7 +1383,59 @@ def _message_to_dict(msg: Any) -> dict[str, Any]:
         "from_name": from_name,
         "from_user": from_user,
         "id": msg.id,
+        "mentions": _mentions_of(msg),
+        "reactions": _reactions_of(msg),
     }
+
+
+def _mentions_of(msg: Any) -> list[dict[str, Any]]:
+    """The people (or channel, or team) a Teams message mentions, as shown in its text."""
+    found: list[dict[str, Any]] = []
+    for mention in getattr(msg, "mentions", None) or []:
+        target = getattr(mention, "mentioned", None)
+        user = getattr(target, "user", None)
+        conversation = getattr(target, "conversation", None)
+        name = getattr(user, "display_name", None) or getattr(conversation, "display_name", None)
+        found.append(
+            {
+                "id": getattr(mention, "id", None),
+                "name": name or getattr(mention, "mention_text", None),
+                "text": getattr(mention, "mention_text", None),
+                "user_id": getattr(user, "id", None),
+            }
+        )
+    return found
+
+
+def _reactions_of(msg: Any) -> list[dict[str, Any]]:
+    """A Teams message's reactions grouped by kind, each with who set it.
+
+    ``reaction`` is blumkin's name for it (the one ``channel react`` takes) when it has one, and
+    the emoji or legacy word Graph sent otherwise, so nothing is dropped.
+    """
+    from blumkin.reactions import REACTION_EMOJI, normalize_reaction
+
+    groups: dict[str, dict[str, Any]] = {}
+    for item in getattr(msg, "reactions", None) or []:
+        raw = str(getattr(item, "reaction_type", "") or "")
+        if not raw:
+            continue
+        try:
+            # The same reading `react` applies to what a caller types: a heart without its
+            # variation selector, a check-mark alias or a legacy word still gets its name.
+            name = normalize_reaction(raw)
+        except ValueError:
+            name = raw  # a reaction blumkin has no name for is kept as Graph sent it
+        group = groups.setdefault(
+            name,
+            {"count": 0, "emoji": REACTION_EMOJI.get(name, raw), "reaction": name, "users": []},
+        )
+        user = getattr(getattr(item, "user", None), "user", None)
+        group["count"] += 1
+        group["users"].append(
+            {"name": getattr(user, "display_name", None), "user_id": getattr(user, "id", None)}
+        )
+    return list(groups.values())
 
 
 def _name_matches(needle: str, display_name: str) -> bool:
