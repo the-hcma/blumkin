@@ -106,6 +106,8 @@ TEMPLATES: dict[str, TaskTemplate] = {
             "page, then `blumkin browser explore observe {task} PAGE` (it adds the page to the "
             "same draft, or to the stored model); then `blumkin browser explore save {task} "
             "--yes`.",
+            "Start the ledger for the report before the first receipt: `blumkin browser ledger "
+            "begin {task} <instance>` (rehome refuses an instance that does not exist yet).",
             "File a receipt: `blumkin receipts summarize` the files, confirm the table and the "
             "total with the user, `blumkin receipts rehome ... --yes`, then fill the item with "
             "`blumkin browser fill`, `select` and `upload` (one run per receipt). The task never "

@@ -778,3 +778,13 @@ def test_the_next_steps_name_a_handoff_command_that_takes_its_required_step(conf
 
         handoffs = [step for step in _payload(result)["next_steps"] if "handoff" in step]
         assert handoffs and all("--step" in step for step in handoffs)
+
+
+def test_the_expense_report_steps_begin_the_ledger_before_the_first_rehome(config: Path) -> None:
+    steps = _payload(_run("--template", "expense-report", "--host", "erp.example.com", "--yes"))[
+        "next_steps"
+    ]
+
+    begin = next(i for i, step in enumerate(steps) if "ledger begin" in step)
+    rehome = next(i for i, step in enumerate(steps) if "receipts rehome" in step)
+    assert begin < rehome

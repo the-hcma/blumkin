@@ -7056,10 +7056,21 @@ def receipts_rehome(
         _emit_error(error="usage_error", message=_rehome_message(exc, private), as_json=as_json)
         raise SystemExit(EXIT_USAGE) from exc
     except (BrowserProfileError, RehomeError, LedgerError, LedgerNotFoundError) as exc:
-        error = "not_found" if isinstance(exc, LedgerNotFoundError) else "usage_error"
-        code = EXIT_NOT_FOUND if isinstance(exc, LedgerNotFoundError) else EXIT_USAGE
-        _emit_error(error=error, message=_rehome_message(exc, private), as_json=as_json)
-        raise SystemExit(code) from exc
+        missing = isinstance(exc, LedgerNotFoundError)
+        _emit_error(
+            error="not_found" if missing else "usage_error",
+            hint=(
+                f"There is no ledger instance {instance!r} for task {task!r} yet. Start it with "
+                f"`blumkin browser ledger begin {task} {instance}`, then run rehome again "
+                "(`blumkin browser ledger list "
+                f"{task}` shows the existing instances)."
+                if missing
+                else None
+            ),
+            message=_rehome_message(exc, private),
+            as_json=as_json,
+        )
+        raise SystemExit(EXIT_NOT_FOUND if missing else EXIT_USAGE) from exc
     except OSError as exc:
         _emit_error(error="usage_error", message=_rehome_message(exc, private), as_json=as_json)
         raise SystemExit(EXIT_USAGE) from exc

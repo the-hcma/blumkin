@@ -7788,3 +7788,28 @@ def test_grid_within_never_falls_back_to_the_data_grid(raw: _Raw) -> None:
 
     assert result.exit_code != EXIT_SUCCESS
     assert not [call for call in raw.calls if call[0] == "edit_cell"]
+
+
+def test_rehome_without_a_ledger_instance_says_to_begin_it(
+    raw: _Raw, _config_dir: Path, tmp_path: Path
+) -> None:
+    uploads = tmp_path / "uploads"
+    uploads.mkdir()
+    _policy(_config_dir, f'upload_dirs = ["{uploads}"]')
+    scan = tmp_path / "scan.jpg"
+    scan.write_bytes(b"\xff\xd8 synthetic receipt")
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "--json", "receipts", "rehome", str(scan), "--task", "expense-report",
+            "--instance", "new-trip", "--date", "2026-10-20", "--vendor", "Taxi",
+            "--currency", "USD", "--total", "5.00", "--yes",
+        ],
+    )  # fmt: skip
+
+    assert result.exit_code == EXIT_NOT_FOUND
+    payload = _json(result)
+    assert "blumkin browser ledger begin expense-report new-trip" in payload["hint"]
+    assert "mail list" not in payload["hint"]
+    assert scan.is_file()
