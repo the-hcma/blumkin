@@ -154,3 +154,12 @@ def test_read_app_secret_or_reason_is_silent_for_file_storage_and_no_keyring(
     assert app_secrets.read_app_secret_or_reason(
         dataclasses_replace(cfg, token_storage="keyring"), "ms_client_id"
     ) == (None, None)
+
+
+def test_the_setup_hint_is_not_shown_for_an_unreadable_client_id() -> None:
+    from blumkin import cli
+
+    assert cli._provider_config_hint("Missing client_id - set it") is not None
+    assert (
+        cli._provider_config_hint("Could not read the client_id from the OS keychain (x)") is None
+    )
