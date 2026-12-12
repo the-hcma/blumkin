@@ -646,12 +646,20 @@ def write_text(cfg: BlumkinConfig, kind: SecretKind, text: str) -> None:
     A successful direct write best-effort primes a *missing* agent cache
     entry for the same profile when agent-mode is enabled, so the next read
     in this TTL window can stay in-memory. An already-live cache entry is
-    left alone rather than forcing a fresh Touch ID prompt on every silent
-    token refresh just to update bytes the current process already proved it
-    can still re-read from disk/keychain if needed.
+    updated in place (the agent's `replace_secret`, which makes no presence
+    check and never extends the entry's lifetime) when it is the Microsoft
+    token bundle, so a silent refresh does not leave it serving the
+    pre-refresh token and costs no Touch ID prompt. Other kinds keep the old
+    behaviour: a live entry is left alone.
     """
+    # Taken before the write: the swap below only lands if the entry is still exactly this, so a
+    # writer delayed past a logout and a new sign-in cannot put its old bytes over the new entry.
+    snapshot = _agent_bundle_snapshot(cfg) if kind in _BUNDLED_KINDS else None
     _write_text_direct(cfg, kind, text)
-    if not _agent_enabled(cfg) or not _agent_cache_missing(cfg, kind):
+    if not _agent_enabled(cfg):
+        return
+    if not _agent_cache_missing(cfg, kind):
+        _agent_replace_live_entry(cfg, kind, text, snapshot)
         return
     try:
         if kind in _BUNDLED_KINDS:
@@ -674,6 +682,55 @@ def write_text(cfg: BlumkinConfig, kind: SecretKind, text: str) -> None:
         # The write itself already succeeded above; agent priming is
         # strictly best-effort and must never turn that success into a
         # failure.
+        return
+
+
+def _agent_bundle_snapshot(cfg: BlumkinConfig) -> str | None:
+    """The raw cached Microsoft bundle the agent holds now, or None (no agent, no entry)."""
+    if not _agent_enabled(cfg):
+        return None
+    try:
+        got = agent_client.call(
+            "get_secret", extra={"profile": _agent_profile_key(cfg)}, spawn=False
+        )
+    except agent_client.AgentUnavailableError, OSError:
+        return None
+    raw = got.get("secret")
+    return raw if got.get("ok") is True and isinstance(raw, str) else None
+
+
+def _agent_replace_live_entry(
+    cfg: BlumkinConfig, kind: SecretKind, text: str, snapshot: str | None
+) -> None:
+    """Swap the bytes just written into the agent entry that was cached before the write.
+
+    A compare-and-swap in the agent: `snapshot` (the raw entry read before the write) is sent as
+    `expected`, so the swap only happens if nothing changed the entry since: no other writer, no
+    logout and new sign-in. It is tried once; a lost swap leaves the stale entry to expire, which
+    is what always happened before this existed. Best-effort: an agent that does not know
+    `replace_secret` (an older one still resident), one that dropped the entry meanwhile, or no
+    agent at all does the same. No keychain read, no presence check.
+    """
+    if kind not in _BUNDLED_KINDS or snapshot is None:
+        return
+    try:
+        payload = json.loads(snapshot)
+        cached = _agent_ms_bundle_from_payload(payload if isinstance(payload, dict) else None)
+        if cached is None:
+            return
+        values, backend = cached
+        agent_client.call(
+            "replace_secret",
+            extra={
+                "profile": _agent_profile_key(cfg),
+                "expected": snapshot,
+                "secret": json.dumps(
+                    _ms_agent_payload({**values, kind: text}, backend), separators=(",", ":")
+                ),
+            },
+            spawn=False,
+        )
+    except agent_client.AgentUnavailableError, OSError, json.JSONDecodeError:
         return
 
 

@@ -35,6 +35,7 @@ class _FakeAgent:
         self.cached: dict[str, str] = {}
         self.unlock_calls: list[dict[str, Any]] = []
         self.lock_calls: list[dict[str, Any]] = []
+        self.replace_calls: list[dict[str, Any]] = []
         self.get_secret_calls = 0
 
     def call(
@@ -49,6 +50,12 @@ class _FakeAgent:
             return {"ok": True, "secret": self.cached[profile]}
         if cmd == "unlock":
             self.unlock_calls.append(extra)
+            self.cached[profile] = extra["secret"]
+            return {"ok": True}
+        if cmd == "replace_secret":
+            self.replace_calls.append(extra)
+            if self.cached.get(profile) != extra["expected"]:
+                return {"ok": False, "error": "not_cached"}  # the agent's compare-and-swap
             self.cached[profile] = extra["secret"]
             return {"ok": True}
         if cmd == "lock":
@@ -314,3 +321,115 @@ def test_read_text_and_backend_treats_a_partial_ms_bundle_as_a_miss(
     value, backend = secret_store.read_text_and_backend(cfg, "token_cache")
 
     assert (value, backend) == ("token-cache-value", "file")
+
+
+def test_write_text_refreshes_a_live_ms_bundle_without_a_new_unlock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_agent: _FakeAgent
+) -> None:
+    """A silent refresh must not leave `auth status` reading the pre-refresh token (#947)."""
+    cfg = _load(tmp_path, monkeypatch)
+    secret_store.write_text(cfg, "auth_record", "record")
+    secret_store.write_text(cfg, "token_cache", "old-token")
+    assert secret_store.read_ms_bundle_and_backend(cfg)[0]["token_cache"] == "old-token"
+    unlocks = len(fake_agent.unlock_calls)
+
+    secret_store.write_text(cfg, "token_cache", "new-token")
+
+    bundle, _backend = secret_store.read_ms_bundle_and_backend(cfg)
+    assert bundle == {"auth_record": "record", "token_cache": "new-token"}
+    assert len(fake_agent.unlock_calls) == unlocks, "no unlock, so no presence check"
+    assert len(fake_agent.replace_calls) == 1
+
+
+def test_an_older_agent_without_replace_secret_leaves_the_entry_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_agent: _FakeAgent
+) -> None:
+    cfg = _load(tmp_path, monkeypatch)
+    secret_store.write_text(cfg, "auth_record", "record")
+    secret_store.write_text(cfg, "token_cache", "old-token")
+    secret_store.read_ms_bundle_and_backend(cfg)
+    real = fake_agent.call
+
+    def old_agent(cmd: str, **kwargs: Any) -> dict[str, Any]:
+        if cmd == "replace_secret":
+            return {"ok": False, "error": "unknown_command"}
+        return real(cmd, **kwargs)
+
+    monkeypatch.setattr(secret_store.agent_client, "call", old_agent)
+
+    secret_store.write_text(cfg, "token_cache", "new-token")  # must not raise
+
+    assert (
+        json.loads(next(iter(fake_agent.cached.values())))["values"]["token_cache"] == "old-token"
+    )
+
+
+def test_write_text_never_replaces_into_a_profile_with_no_cached_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_agent: _FakeAgent
+) -> None:
+    cfg = _load(tmp_path, monkeypatch)
+
+    secret_store.write_text(cfg, "google_token", "value")
+    secret_store.write_text(cfg, "google_token", "value2")
+
+    assert fake_agent.replace_calls == [], "only a bundled Microsoft entry is replaced"
+
+
+def test_a_swap_that_loses_leaves_the_entry_alone_and_never_retries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_agent: _FakeAgent
+) -> None:
+    """Two writers must not restore each other's old sibling value (#947 review)."""
+    cfg = _load(tmp_path, monkeypatch)
+    secret_store.write_text(cfg, "auth_record", "A0")
+    secret_store.write_text(cfg, "token_cache", "T0")
+    secret_store.read_ms_bundle_and_backend(cfg)
+    key = secret_store._agent_profile_key(cfg)
+    real = fake_agent.call
+
+    def racing(cmd: str, **kwargs: Any) -> dict[str, Any]:
+        if cmd == "replace_secret":
+            # Another writer changes the sibling between this writer's snapshot and its swap.
+            payload = json.loads(fake_agent.cached[key])
+            payload["values"]["auth_record"] = "A1"
+            fake_agent.cached[key] = json.dumps(payload, separators=(",", ":"))
+        return real(cmd, **kwargs)
+
+    monkeypatch.setattr(secret_store.agent_client, "call", racing)
+    before = len(fake_agent.replace_calls)
+
+    secret_store.write_text(cfg, "token_cache", "T1")
+
+    assert json.loads(fake_agent.cached[key])["values"] == {
+        "auth_record": "A1",
+        "token_cache": "T0",
+    }
+    assert len(fake_agent.replace_calls) == before + 1, "a lost swap is not retried"
+
+
+def test_a_writer_delayed_past_a_logout_and_new_sign_in_cannot_overwrite_the_new_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_agent: _FakeAgent
+) -> None:
+    cfg = _load(tmp_path, monkeypatch)
+    secret_store.write_text(cfg, "auth_record", "A0")
+    secret_store.write_text(cfg, "token_cache", "old-token")
+    secret_store.read_ms_bundle_and_backend(cfg)
+    key = secret_store._agent_profile_key(cfg)
+    real_write = secret_store._write_text_direct
+
+    def slow_write(c: Any, k: Any, t: Any) -> None:
+        real_write(c, k, t)
+        # While this writer is paused after its write: logout, then a new sign-in primes the cache.
+        fake_agent.cached[key] = json.dumps(
+            {
+                "backend": "file",
+                "slot": "ms_credentials",
+                "values": {"auth_record": "A-new", "token_cache": "new-signin-token"},
+            },
+            separators=(",", ":"),
+        )
+
+    monkeypatch.setattr(secret_store, "_write_text_direct", slow_write)
+
+    secret_store.write_text(cfg, "token_cache", "delayed-old-token")
+
+    assert json.loads(fake_agent.cached[key])["values"]["token_cache"] == "new-signin-token"
