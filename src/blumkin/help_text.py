@@ -2820,7 +2820,7 @@ Refuses files larger than 25 MB, and extracted output larger than 1 MB.
 `{ok, path, kind, pages: [{index, text, tables, sheet?}], ocr_used}`.
 
 Missing extras fail closed with an actionable error, for example:
-`docs read needs the pdf extra: uv tool install -e '.[pdf]'`.
+`docs read --ocr needs the ocr extra: <command for how blumkin was installed>`.
 """
 
 DOCS_UPDATE_EPILOG = """
@@ -2863,6 +2863,9 @@ Examples:
 Checks that the client id is set, the token cache / auth record exist, and
 reports which scope set is active. Exit 3 (auth_required) lists the problems to
 fix (usually: run `blumkin auth login`).
+
+`extras` (JSON) / `extra:` (text) lists the optional extras (`ocr`, `xlsx`), whether each is
+installed and what it unlocks; a missing one is not a problem.
 
 `install:` reports the detected install method (pipx / uv-tool / an editable
 `-e` checkout / unmanaged). A warning fires when the baked `.dist-info` version
@@ -3304,8 +3307,7 @@ text file); a failed check exits 1, lists the problems and writes nothing, so fi
 and re-run with the same names before rehoming or uploading. Never writes
 into the receipts archive: `--out` is the folder you name, and an existing export is never
 overwritten. A prompt-injection warning on the message is reported and recorded in the JSON,
-and does not stop the export. Needs Chrome (or Chromium or Edge) and the pdf extra
-(`uv tool install -e '.[pdf]'`) for the check.
+and does not stop the export. Needs Chrome (or Chromium or Edge) for the check.
 """
 
 MAIL_FOLDERS_EPILOG = """
@@ -3833,8 +3835,7 @@ message carried are in the PDF, and the PDF text layer matches the `.txt` file b
 reads the `.txt` and `.json` next to the PDF when they exist; without them the text and
 image comparisons are skipped. The text comparison accepts 80% word overlap, so a pass does
 not prove the whole receipt survived: read the amounts yourself. Exits 1 with the problems listed
-when the render is broken, so run it before `receipts rehome` or any upload. Needs the pdf
-extra (`uv tool install -e '.[pdf]'`).
+when the render is broken, so run it before `receipts rehome` or any upload. 
 """
 
 RECEIPTS_EPILOG = """

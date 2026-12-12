@@ -240,6 +240,7 @@ from blumkin.exit_codes import (
     EXIT_USAGE,
     EXIT_WATCH_TIMEOUT,
 )
+from blumkin.extras import extras_report
 from blumkin.install_method import (
     METHOD_EDITABLE_PIPX,
     METHOD_EDITABLE_UV,
@@ -7679,6 +7680,7 @@ def doctor(ctx: click.Context, as_json_flag: bool) -> None:
             "source_tree": str(tree) if tree is not None else None,
         },
         "capabilities": capabilities,
+        "extras": extras_report(),
         "channel_scopes": channel_scope_report(cfg, status.get("granted_scopes") or []),
         "account_type": cfg.account_type if cfg.provider is ProviderKind.MICROSOFT else None,
         "wo1162425_scopes": cfg.wo1162425_scopes,
@@ -7748,6 +7750,11 @@ def doctor(ctx: click.Context, as_json_flag: bool) -> None:
             emit_lines([f"problem: {problem}"])
         for warning in warnings:
             emit_lines([f"warning: {warning}"])
+        for row in payload["extras"]:
+            state = "installed" if row["installed"] else "not installed"
+            gaps = row["missing_binaries"]
+            tail = f" (missing on PATH: {', '.join(gaps)})" if gaps else ""
+            emit_lines([f"extra: {row['name']} {state}{tail} - unlocks {row['unlocks']}"])
         emit_lines([f"skills: {', '.join(payload['skills'])}"])
     if problems:
         raise SystemExit(EXIT_AUTH)

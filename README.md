@@ -269,23 +269,19 @@ Once vaulted, it takes precedence over any `client_secret` still in the file, an
 
 **Drive files.** `blumkin drive upload --file ./avatar.png --folder "Profile" --yes` puts a local file in your Google Drive or OneDrive as a new file (`--name`, `--folder-id` and `--mime-type` are optional); `drive download --id ID --out ./downloads/` and `drive export --id ID --to ./doc.pdf` bring files down. An upload never replaces a file and refuses a name already taken in the folder (Google Drive has no create-if-absent, so a concurrent upload of the same name could still duplicate), notifies no one, and refuses a file that is a hard link, inside blumkin's own config directory (tokens), in `~/.ssh`, `~/.aws`, `~/.gnupg` or `~/.config/gcloud`, an `.env` file, `~/.netrc` or the Google OAuth client file. The file is opened once and that open file is what is sent. Downloads and exports are saved as new files with mode 0600 and never overwrite. Large files use the service's resumable upload (Google) or a chunked upload session that is retried when the service is busy (OneDrive). Microsoft needs the same `docs_scopes` grant (`Files.ReadWrite`) as the other `drive` verbs; Google needs no new consent. Tab completion covers the verbs, their options and common `--mime-type` values, and leaves paths to your shell.
 
-**Local document reads.** `blumkin docs read --path ./file.pdf --json` reads a local PDF/DOCX/XLSX/image already on disk (for example from `drive download`, `drive export`, `mail attachments download`, or `chat attachments download`). It refuses files larger than 25 MB. Install only the extras you need:
+**Local document reads.** `blumkin docs read --path ./file.pdf --json` reads a local PDF/DOCX/XLSX/image already on disk (for example from `drive download`, `drive export`, `mail attachments download`, or `chat attachments download`). It refuses files larger than 25 MB. PDF text extraction is built in. Two optional extras add more, and every missing-extra message names the command that matches how blumkin was installed (`pipx install --force 'blumkin[xlsx]'`, `uv tool install --force 'blumkin[xlsx]'`, or the editable form for a checkout); `blumkin doctor` lists which extras are present and what each unlocks:
 
 ```bash
-uv tool install -e '.[pdf]'
-uv tool install -e '.[xlsx]'
+pipx install --force 'blumkin[xlsx]'
+pipx install --force 'blumkin[ocr]'
 ```
 
-`--ocr` is only reachable through the PDF code path, so it needs `pdf` too - `.[ocr]` alone cannot read a PDF:
-
-```bash
-uv tool install -e '.[pdf,ocr]'
-```
+(`uv tool install -e '.[xlsx]'` is the same for an editable uv install.) The old `pdf` extra is kept as a no-op alias. `--ocr` for a scanned PDF needs the `ocr` extra:
 
 Images (`.png`/`.jpg`/`.jpeg`/`.tif`/`.tiff`/`.bmp`/`.webp`) are always OCR'd - there is no text layer to fall back to, so `--ocr` is implicit for them and cannot be passed. They only need the `ocr` extra (not `pdf`), and only the `tesseract` binary (not `poppler`, which is PDF-only):
 
 ```bash
-uv tool install -e '.[ocr]'
+pipx install --force 'blumkin[ocr]'
 ```
 
 The `ocr` extra also needs system binaries on macOS - `tesseract` for both PDF and image OCR, `poppler` for PDF page rendering only (image OCR does not need `poppler`):

@@ -415,7 +415,7 @@ def test_docs_read_pdf_pages_rejects_out_of_range_without_materializing_huge_ran
         asyncio.run(docs_read(config=_cfg(tmp_path), path=str(path), pages="1000000000-2000000000"))
 
 
-def test_docs_read_pdf_extra_error_is_actionable(tmp_path: Path, monkeypatch) -> None:
+def test_docs_read_missing_pdfplumber_says_reinstall(tmp_path: Path, monkeypatch) -> None:
     path = tmp_path / "agenda.pdf"
     path.write_bytes(b"pdf")
 
@@ -426,7 +426,7 @@ def test_docs_read_pdf_extra_error_is_actionable(tmp_path: Path, monkeypatch) ->
 
     monkeypatch.setattr("blumkin.skills.docs_read.importlib.import_module", _missing)
 
-    with pytest.raises(DocsReadExtraMissingError, match="needs the pdf extra"):
+    with pytest.raises(DocsReadExtraMissingError, match="core dependency; reinstall blumkin"):
         asyncio.run(docs_read(config=_cfg(tmp_path), path=str(path)))
 
 

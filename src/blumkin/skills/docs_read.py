@@ -12,6 +12,7 @@ from typing import Any
 from docx import Document
 
 from blumkin.config import BlumkinConfig
+from blumkin.extras import missing_extra_hint
 from blumkin.prompt_injection import format_injection_warning_banner, scan_for_injection
 
 
@@ -130,7 +131,6 @@ _NEGATIVE_EVIDENCE = re.compile(
     r"\brefund|\bvoid(?:ed)?\b|\breversal\b",
     re.IGNORECASE | re.MULTILINE,
 )
-_OCR_EXTRA_HINT = "docs read --ocr needs the ocr extra: uv tool install -e '.[pdf,ocr]'"
 _OCR_DESKEW_ANGLES = tuple(step / 2 for step in range(-20, 21))
 _OCR_DESKEW_WIDTH = 400
 _OCR_MAX_PIXELS = 25_000_000
@@ -185,7 +185,9 @@ def _import_image_ocr_modules() -> tuple[Any, Any]:
         pil_image = importlib.import_module("PIL.Image")
         pytesseract = importlib.import_module("pytesseract")
     except ModuleNotFoundError as exc:
-        raise DocsReadOcrUnavailableError(_OCR_EXTRA_HINT) from exc
+        raise DocsReadOcrUnavailableError(
+            missing_extra_hint("ocr", needs="docs read --ocr")
+        ) from exc
     return pil_image, pytesseract
 
 
@@ -195,7 +197,9 @@ def _import_ocr_modules() -> tuple[Any, Any, Any]:
         pdf2image_exceptions = importlib.import_module("pdf2image.exceptions")
         pytesseract = importlib.import_module("pytesseract")
     except ModuleNotFoundError as exc:
-        raise DocsReadOcrUnavailableError(_OCR_EXTRA_HINT) from exc
+        raise DocsReadOcrUnavailableError(
+            missing_extra_hint("ocr", needs="docs read --ocr")
+        ) from exc
     return pdf2image, pdf2image_exceptions, pytesseract
 
 
@@ -203,9 +207,7 @@ def _import_openpyxl() -> Any:
     try:
         return importlib.import_module("openpyxl")
     except ModuleNotFoundError as exc:
-        raise DocsReadExtraMissingError(
-            "docs read needs the xlsx extra: uv tool install -e '.[xlsx]'"
-        ) from exc
+        raise DocsReadExtraMissingError(missing_extra_hint("xlsx", needs="docs read")) from exc
 
 
 def _import_pdfplumber() -> Any:
@@ -216,7 +218,7 @@ def _import_pdfplumber() -> Any:
         return importlib.import_module("pdfplumber")
     except ModuleNotFoundError as exc:
         raise DocsReadExtraMissingError(
-            "docs read needs the pdf extra: uv tool install -e '.[pdf]'"
+            "docs read cannot import pdfplumber, a core dependency; reinstall blumkin"
         ) from exc
 
 

@@ -295,12 +295,12 @@ def read_export_meta(pdf_path: Path) -> dict[str, str | None]:
 
 
 def read_pdf_layers(pdf_path: Path) -> dict[str, Any]:
-    """Per-page text and the number of images in a PDF (needs the pdf extra)."""
+    """Per-page text and the number of images in a PDF (needs pdfplumber)."""
     try:
         import pdfplumber  # noqa: PLC0415 - optional extra
     except ImportError as exc:
         raise RuntimeError(
-            "checking a PDF needs the pdf extra: uv tool install -e '.[pdf]'"
+            "checking a PDF needs pdfplumber, a core dependency; reinstall blumkin"
         ) from exc
     with pdfplumber.open(str(pdf_path)) as document:
         pages = list(document.pages)
