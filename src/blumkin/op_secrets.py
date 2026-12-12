@@ -70,6 +70,7 @@ ENV_TOKEN = "OP_SERVICE_ACCOUNT_TOKEN"
 HARD_TIMEOUT_SECONDS = 90.0
 HELPER_ACK_SECONDS = 5.0
 FAILED = "failed"
+INTEGRATION_FALLBACK_VERSION = "0.0.0"
 INTEGRATION_NAME = "blumkin"
 KEPT = "kept"
 KIND_ABORTED = "aborted"
@@ -472,6 +473,17 @@ def disable_core_dumps() -> None:
         pass
 
 
+def integration_version(full: str) -> str:
+    """The version to tell the SDK: leading numeric dotted part only, digits and dots, <= 20.
+
+    The SDK rejects a version that is long or has a character outside a small set, and blumkin's
+    display version can carry a dev marker (`+dev.<sha>.<date>`) or `(<commit>)`.
+    """
+    found = re.match(r"\d+(?:\.\d+)*", full.strip())
+    clean = found.group(0)[:20].rstrip(".") if found else ""
+    return clean or INTEGRATION_FALLBACK_VERSION
+
+
 def is_field_name(name: str) -> bool:
     """Whether ``name`` is an allowed field label (so it is safe to repeat in a hint)."""
     return _FIELD_NAME.fullmatch(name) is not None
@@ -660,6 +672,7 @@ def run_child(
         raise SecretError(
             KIND_NOT_FOUND if isinstance(exc, FileNotFoundError) else KIND_FAILED,
             f"Could not start {argv[0]!r}: {exc.strerror or type(exc).__name__}.",
+            hint="Check that the command exists and is executable (use a full path if unsure).",
         ) from None
     finally:
         environment.clear()
@@ -825,8 +838,21 @@ def _classify(exc: Exception, *, scrub: Sequence[str], wrote: bool = False) -> S
         return SecretError(KIND_FAILED, "1Password rate limit reached; retry later.")
     text = _scrubbed(str(exc), scrub) or name
     lowered = text.lower()
+    if isinstance(exc, FileNotFoundError) or "desktop application not found" in lowered:
+        return SecretError(
+            KIND_AUTH,
+            "The 1Password desktop app was not found on this machine.",
+            hint=(
+                "Install the 1Password desktop app and sign in, turn on Settings > Developer > "
+                "SDK integration there, or set OP_SERVICE_ACCOUNT_TOKEN for a service account."
+            ),
+        )
     if "not found" in lowered or "could not find" in lowered or "no item" in lowered:
-        return SecretError(KIND_NOT_FOUND, text)
+        return SecretError(
+            KIND_NOT_FOUND,
+            text,
+            hint="Check the vault, item and field names: `blumkin secret list --vault VAULT`.",
+        )
     return SecretError(KIND_FAILED, text)
 
 
@@ -875,7 +901,7 @@ async def _connect(config: BlumkinConfig) -> Any:
             Client.authenticate(
                 auth=auth,
                 integration_name=INTEGRATION_NAME,
-                integration_version=build_version(),
+                integration_version=integration_version(build_version()),
             ),
             TIMEOUT_SECONDS,
         )
@@ -995,7 +1021,11 @@ async def _resolve_vault(client: Any, vault: str) -> tuple[str, str]:
         )
     if matches:
         return str(matches[0].id), str(matches[0].title)
-    raise SecretError(KIND_NOT_FOUND, f"No 1Password vault {vault!r} is visible to this sign-in.")
+    raise SecretError(
+        KIND_NOT_FOUND,
+        f"No 1Password vault {vault!r} is visible to this sign-in.",
+        hint="Check the vault title or id, and that this sign-in can see it.",
+    )
 
 
 def _scrubbed(text: str, secrets: Sequence[str]) -> str:

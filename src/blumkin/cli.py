@@ -11777,7 +11777,8 @@ def _secret_fail(exc: op_secrets.SecretError, *, as_json: bool) -> NoReturn:
         error=_SECRET_ERROR_SLUGS.get(exc.kind, "secret_failed"),
         message=exc.message,
         as_json=as_json,
-        hint=exc.hint,
+        # Always a 1Password-specific hint, never the mail/calendar default for these slugs.
+        hint=exc.hint or "Run `blumkin secret --help` for the commands and sign-in options.",
     )
     raise SystemExit(_SECRET_EXIT_CODES.get(exc.kind, EXIT_OTHER)) from exc
 

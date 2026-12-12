@@ -11,6 +11,7 @@ import asyncio
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -1726,3 +1727,72 @@ def test_the_masker_covers_urlencode_with_a_safe_slash_and_a_space() -> None:
         out = masker.feed(printed.encode()) + masker.finish()
         assert out == b"[masked]", (safe, printed)
     assert "ss" not in op_secrets._scrubbed("err " + urlencode({"k": value}, safe="/"), [value])
+
+
+@pytest.mark.parametrize(
+    "full",
+    [
+        "1.20.0+dev.abcdef0.20261212",
+        "1.20.0 (abcdef0)",
+        "1.2.3.4.5.6.7.8.9.10.11.12.13.14.15.16.17",
+        "1.20.0",
+        "dev-build",
+        "",
+    ],
+)
+def test_the_sdk_integration_version_obeys_the_sdks_rules(full: str) -> None:
+    clean = op_secrets.integration_version(full)
+    assert re.fullmatch(r"[0-9.]{1,20}", clean), clean
+    assert not clean.endswith(".")
+
+
+def test_the_integration_version_keeps_the_real_base_and_falls_back() -> None:
+    assert op_secrets.integration_version("1.20.0+dev.abcdef0.20261212") == "1.20.0"
+    assert op_secrets.integration_version("1.20.0 (abcdef0)") == "1.20.0"
+    assert op_secrets.integration_version("nonsense") == "0.0.0"
+    assert re.fullmatch(r"[A-Za-z0-9._-]{1,20}", op_secrets.INTEGRATION_NAME)
+
+
+def test_the_connect_call_passes_only_clean_integration_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from onepassword.client import Client
+
+    seen: dict[str, Any] = {}
+
+    async def authenticate(cls: Any, auth: Any, integration_name: str, integration_version: str):
+        seen.update(name=integration_name, version=integration_version)
+        return _FakeClient()
+
+    monkeypatch.setattr(Client, "authenticate", classmethod(authenticate))
+    monkeypatch.setattr(op_secrets, "build_version", lambda: "1.20.0 (abcdef0)")
+    monkeypatch.setenv(op_secrets.ENV_TOKEN, "not-a-real-token")
+    asyncio.run(op_secrets._connect(_config()))
+    assert seen == {"name": "blumkin", "version": "1.20.0"}
+
+
+def test_a_missing_desktop_app_gets_a_1password_hint_and_an_auth_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_config(tmp_path, monkeypatch, _ALLOW)
+    monkeypatch.delenv(op_secrets.ENV_TOKEN, raising=False)
+    from onepassword.client import Client
+
+    async def authenticate(cls: Any, auth: Any, integration_name: str, integration_version: str):
+        raise FileNotFoundError("1Password desktop application not found")
+
+    monkeypatch.setattr(Client, "authenticate", classmethod(authenticate))
+    result = CliRunner().invoke(main, ["secret", "list", "--vault", "Engineering"])
+    assert result.exit_code == EXIT_AUTH
+    assert "mail list" not in result.output and "calendar today" not in result.output
+    assert "Developer" in result.output and "OP_SERVICE_ACCOUNT_TOKEN" in result.output
+
+
+def test_a_not_found_secret_error_never_carries_the_mail_hint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_config(tmp_path, monkeypatch, _ALLOW)
+    _patch_client(monkeypatch, _FakeClient())
+    result = CliRunner().invoke(main, ["secret", "list", "--vault", "Nope"])
+    assert result.exit_code == EXIT_NOT_FOUND
+    assert "mail list" not in result.output
