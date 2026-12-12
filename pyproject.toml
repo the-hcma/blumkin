@@ -65,6 +65,7 @@ dependencies = [
     "pyjwt>=2.15.1",
     "certifi>=2026.11.20",
     "pillow>=13.0.0",
+    "pdfplumber>=0.11.11",
     "opentelemetry-api>=1.45.3",
     "pexpect>=4.9.0",
     "playwright>=1.65.3",
@@ -87,7 +88,8 @@ dev = [
 keychain = ["keyring>=25.7.0"]
 mcp = ["mcp>=2.3.0"]
 ocr = ["pytesseract>=0.3", "pdf2image>=1.17", "pillow>=13.0.0"]
-pdf = ["pdfplumber>=0.11.11"]
+# `pdf` is a core dependency now; the extra stays as a no-op alias for old install lines.
+pdf = []
 xlsx = ["openpyxl>=3.1.5"]
 
 [project.scripts]

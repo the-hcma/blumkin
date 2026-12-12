@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from blumkin.config import BlumkinConfig
+from blumkin.extras import install_command
 from blumkin.mail_export import read_bound_text, read_export_meta
 from blumkin.prompt_injection import scan_for_injection
 from blumkin.skills.docs_read import (
@@ -199,7 +200,7 @@ async def read_receipt(
             path,
             ReceiptStatus.NEEDS_MANUAL,
             f"OCR is not available ({exc}); install the ocr extra "
-            "(`uv tool install -e '.[pdf,ocr]'`, plus tesseract and poppler) or tell me the "
+            f"(`{install_command(('ocr',))}`, plus tesseract and poppler) or tell me the "
             "vendor, date and total.",
         )
     except DocsReadOversizeError as exc:
