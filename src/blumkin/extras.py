@@ -106,7 +106,7 @@ def _module_present(name: str) -> bool:
 
 
 def _installed_extras() -> list[str]:
-    """Extras whose modules are present, `keychain` included off macOS (its `keyring` is core there)."""
+    """Extras whose modules are present; `keychain` too off macOS (core there)."""
     names = [extra.name for extra in EXTRAS if all(_module_present(m) for m in extra.modules)]
     if sys.platform != "darwin" and _module_present("keyring"):
         names.append("keychain")
