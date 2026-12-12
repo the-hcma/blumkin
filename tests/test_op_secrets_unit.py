@@ -935,17 +935,19 @@ class _FakePasteboard:
         self.cleared_now = False
         self.concealed = False
 
-    def clear_if_unchanged(self, count: int | None, *, wait: bool, seconds: float = 0) -> None:
+    def clear_if_unchanged(self, count: int | None, *, wait: bool, seconds: float = 0) -> bool:
         assert count is not None or wait
         if wait:
             if count is None or count == self.count:
                 self.cleared_now = True
                 self.content = None
-            return
+                return True
+            return False
         if self.fail_helper:
             raise OSError("no helper")
         assert count is not None
         self.helper = (count, seconds)
+        return False
 
     def copy_elsewhere(self, text: str) -> None:
         self.content, self.count, self.concealed = text, self.count + 1, False
@@ -1088,7 +1090,8 @@ def test_a_failed_clipboard_write_copies_nothing_and_says_nothing_about_the_valu
     assert caught.value.kind == op_secrets.KIND_FAILED
     assert _FAKE_VALUE not in caught.value.message
     assert board.helper is None
-    assert board.cleared_now and board.content is None  # cleared because the write is uncertain
+    assert not board.cleared_now  # an uncertain write is warned about, never cleared blind
+    assert "clear it yourself" in caught.value.message
 
 
 def test_a_write_tool_that_never_started_leaves_the_clipboard_alone() -> None:
@@ -1201,7 +1204,7 @@ def test_the_clearing_helper_must_acknowledge_before_expiry_is_promised(
 
 def test_a_pasteboard_setter_that_returns_false_fails_the_write() -> None:
     script = op_secrets._WRITE_SCRIPT
-    assert script.count("throw new Error") == 3
+    assert script.count("&&") == 2 and "return 'failed'" in script  # all three setters checked
 
 
 def test_if_the_clearing_helper_cannot_start_the_clipboard_is_cleared_at_once() -> None:
@@ -1414,8 +1417,11 @@ def test_a_clear_that_itself_fails_still_ends_in_a_value_free_secret_error(
     failure: Exception,
 ) -> None:
     class _Stubborn(_FakePasteboard):
-        def clear_if_unchanged(self, count: int | None, *, wait: bool, seconds: float = 0) -> None:
+        def clear_if_unchanged(self, count: int | None, *, wait: bool, seconds: float = 0) -> bool:
             raise failure
+
+        def write_concealed(self, value: str) -> int:
+            return -1 if self.fail_write else super().write_concealed(value)
 
     for board in (_Stubborn(fail_write=True), _Stubborn()):
         with pytest.raises(op_secrets.SecretError) as caught:
@@ -1423,7 +1429,7 @@ def test_a_clear_that_itself_fails_still_ends_in_a_value_free_secret_error(
                 _config(), "op://V/item/f", board, factory=_factory(_FakeClient())
             )
         assert caught.value.kind == op_secrets.KIND_FAILED
-        assert "clear the clipboard yourself" in caught.value.message.lower()
+        assert "yourself" in caught.value.message.lower()
         assert _FAKE_VALUE not in caught.value.message
 
 
@@ -1438,7 +1444,7 @@ def test_a_clear_whose_tool_exits_non_zero_is_not_reported_as_cleared(
     board = op_secrets.MacPasteboard("name")
     with pytest.raises(subprocess.CalledProcessError):
         board.clear_if_unchanged(1, wait=True)
-    assert op_secrets._cleared_now(board, None) is False
+    assert op_secrets._cleared_now(board, None) == op_secrets.FAILED
 
 
 def test_a_token_with_stray_whitespace_is_still_redacted_from_a_sign_in_failure(
@@ -1547,7 +1553,7 @@ def test_a_value_typed_as_a_field_name_is_never_echoed(
         assert "hunter2xyz" not in result.output
 
 
-def test_ctrl_c_during_the_clipboard_write_clears_or_warns() -> None:
+def test_ctrl_c_during_the_clipboard_write_warns_and_never_clears_blind() -> None:
     class _Board(_FakePasteboard):
         def write_concealed(self, value: str) -> int:
             super().write_concealed(value)
@@ -1559,15 +1565,16 @@ def test_ctrl_c_during_the_clipboard_write_clears_or_warns() -> None:
             _config(), "op://V/item/f", board, factory=_factory(_FakeClient())
         )
     assert caught.value.kind == op_secrets.KIND_ABORTED
-    assert board.cleared_now and board.content is None
+    assert "clear it yourself" in caught.value.message  # the write's outcome is unknown: warn
+    assert not board.cleared_now  # and do not erase something that may not be ours
 
 
 def test_ctrl_c_while_scheduling_the_clear_helper_clears_the_clipboard() -> None:
     class _Board(_FakePasteboard):
-        def clear_if_unchanged(self, count: int | None, *, wait: bool, seconds: float = 0) -> None:
+        def clear_if_unchanged(self, count: int | None, *, wait: bool, seconds: float = 0) -> bool:
             if not wait:
                 raise KeyboardInterrupt
-            super().clear_if_unchanged(count, wait=wait, seconds=seconds)
+            return super().clear_if_unchanged(count, wait=wait, seconds=seconds)
 
     board = _Board()
     with pytest.raises(op_secrets.SecretError):
@@ -1575,3 +1582,95 @@ def test_ctrl_c_while_scheduling_the_clear_helper_clears_the_clipboard() -> None
             _config(), "op://V/item/f", board, factory=_factory(_FakeClient())
         )
     assert board.cleared_now and board.content is None
+
+
+def test_a_field_name_with_a_trailing_newline_is_refused() -> None:
+    with pytest.raises(op_secrets.SecretError):
+        op_secrets.check_put_request("t", ["token\n"], "password")
+    assert not op_secrets.is_field_name("token\n")
+
+
+def test_a_clear_that_leaves_a_newer_copy_alone_says_so() -> None:
+    class _Board(_FakePasteboard):
+        def clear_if_unchanged(self, count: int | None, *, wait: bool, seconds: float = 0) -> bool:
+            if not wait:
+                raise OSError("no helper")
+            return False  # something newer was on the clipboard
+
+    with pytest.raises(op_secrets.SecretError) as caught:
+        op_secrets.copy_reference(
+            _config(), "op://V/item/f", _Board(), factory=_factory(_FakeClient())
+        )
+    assert "newer" in caught.value.message
+    assert "was cleared" not in caught.value.message
+
+
+def test_a_rejected_setter_reports_failure_without_clearing_anything_else() -> None:
+    assert "failed" in op_secrets._WRITE_SCRIPT
+    assert "return String(count)" in op_secrets._WRITE_SCRIPT  # the count of our own write
+
+
+def test_ctrl_c_while_waiting_for_the_helper_stops_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    events: list[str] = []
+
+    class _Helper:
+        stdout = io.BytesIO(b"")
+
+        def kill(self) -> None:
+            events.append("kill")
+
+        def wait(self) -> int:
+            events.append("wait")
+            return 0
+
+    def interrupted(*_a: Any) -> Any:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(op_secrets.subprocess, "Popen", lambda *a, **k: _Helper())
+    monkeypatch.setattr(op_secrets.select, "select", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        op_secrets.MacPasteboard("t").clear_if_unchanged(1, wait=False, seconds=30)
+    assert events == ["kill", "wait"]
+
+
+def test_output_dropped_at_the_cutoff_is_reported_not_silent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(op_secrets, "PUMP_GRACE_SECONDS", 0.3)
+
+    class _Slow(io.BytesIO):
+        def write(self, data: Any) -> int:
+            time.sleep(1.0)
+            return super().write(data)
+
+    err = io.BytesIO()
+    op_secrets.run_child(
+        ["sh", "-c", "echo one; echo two"],
+        {"T": _FAKE_VALUE},
+        base_env=dict(os.environ),
+        stdout=_Slow(),
+        stderr=err,
+    )
+    assert b"may be missing" in err.getvalue()
+
+
+def test_the_sdk_exit_finalizer_cannot_write_to_stdout(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import weakref
+
+    hooks: list[Any] = []
+    monkeypatch.setattr(op_secrets.atexit, "register", hooks.append)
+
+    class _Client: ...
+
+    def release() -> None:
+        print("failed to release client: boom")
+
+    client = _Client()
+    client._finalizer = weakref.finalize(client, release)  # type: ignore[attr-defined]
+    op_secrets._quiet_teardown(client)
+    assert not client._finalizer.alive  # type: ignore[attr-defined]
+    hooks[-1]()  # what runs at exit: stdout stays clean, the notice goes to stderr
+    captured = capsys.readouterr()
+    assert captured.out == "" and "did not shut down cleanly" in captured.err

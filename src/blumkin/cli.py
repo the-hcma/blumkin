@@ -11751,6 +11751,37 @@ def _format_uninstall_human(payload: dict[str, Any]) -> list[str]:
     return lines
 
 
+_SECRET_EXIT_CODES = {
+    op_secrets.KIND_ABORTED: EXIT_OTHER,
+    op_secrets.KIND_AUTH: EXIT_AUTH,
+    op_secrets.KIND_HUMAN_REQUIRED: EXIT_USAGE,
+    op_secrets.KIND_NOT_FOUND: EXIT_NOT_FOUND,
+    op_secrets.KIND_UNSUPPORTED: EXIT_USAGE,
+    op_secrets.KIND_USAGE: EXIT_USAGE,
+}
+_SECRET_ERROR_SLUGS = {
+    op_secrets.KIND_ABORTED: "aborted",
+    op_secrets.KIND_AUTH: "auth_required",
+    op_secrets.KIND_FAILED: "secret_failed",
+    op_secrets.KIND_HUMAN_REQUIRED: "human_required",
+    op_secrets.KIND_NOT_FOUND: "not_found",
+    op_secrets.KIND_UNAVAILABLE: "missing_extra",
+    op_secrets.KIND_UNSUPPORTED: "unsupported_platform",
+    op_secrets.KIND_USAGE: "usage_error",
+}
+
+
+def _secret_fail(exc: op_secrets.SecretError, *, as_json: bool) -> NoReturn:
+    """Report a `secret` failure (its text holds no value) and exit with its code."""
+    _emit_error(
+        error=_SECRET_ERROR_SLUGS.get(exc.kind, "secret_failed"),
+        message=exc.message,
+        as_json=as_json,
+        hint=exc.hint,
+    )
+    raise SystemExit(_SECRET_EXIT_CODES.get(exc.kind, EXIT_OTHER)) from exc
+
+
 @main.group(epilog=help_text.DOCS_EPILOG)
 def docs() -> None:
     """Author a document, or read a local document already on disk.
@@ -12302,228 +12333,6 @@ def people_resolve_cmd(
     )
 
 
-@main.group(epilog=help_text.TASKS_EPILOG)
-def tasks() -> None:
-    """Named reusable prompt templates from `~/.config/blumkin/tasks/*.md`.
-
-    No network, no auth. blumkin surfaces templates and can create, update, or
-    delete them; you (or an agent) match the request to a `Trigger:` line,
-    confirm the pick, and run the `Prompt:` block. blumkin ships no matcher and
-    never calls a model.
-    """
-
-
-@tasks.command("create", epilog=help_text.TASKS_CREATE_EPILOG)
-@click.option(
-    "--name",
-    "name",
-    required=True,
-    help="File stem (lowercase letters, digits, '.', '_', '-').",
-)
-@click.option("--prompt", "prompt", required=True, help="Prompt: block body (multi-line OK).")
-@click.option("--title", "title", default="", help="Optional # Title line.")
-@click.option("--trigger", "trigger", default="", help="Optional one-line Trigger: field.")
-@click.option("--input", "input", default="", help="Optional one-line Input: field.")
-@click.option("--output", "output", default="", help="Optional one-line Output: field.")
-@click.option(
-    "--force",
-    "force",
-    is_flag=True,
-    help="Overwrite an existing template file at the destination path.",
-)
-@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
-@click.pass_context
-def tasks_create_cmd(
-    ctx: click.Context,
-    name: str,
-    prompt: str,
-    title: str,
-    trigger: str,
-    input: str,
-    output: str,
-    force: bool,
-    as_json_flag: bool,
-) -> None:
-    """Write a new `tasks/<name>.md` prompt template.
-
-    Destination is the active profile's `tasks/` directory when that directory
-    already exists; otherwise `<config-dir>/tasks/`. Refuses to overwrite
-    without `--force`. Bad names and multi-line one-line fields exit 2.
-    """
-    _dispatch_local(
-        ctx,
-        "tasks.create",
-        {
-            "force": force,
-            "input": input,
-            "name": name,
-            "output": output,
-            "prompt": prompt,
-            "title": title,
-            "trigger": trigger,
-        },
-        human=format_tasks_create_human,
-        as_json_flag=as_json_flag,
-    )
-
-
-@tasks.command("delete", epilog=help_text.TASKS_DELETE_EPILOG)
-@click.option(
-    "--name",
-    "name",
-    required=True,
-    help="Template name (a unique prefix works).",
-    shell_complete=completion_values.task_names,
-)
-@click.option(
-    "--yes",
-    "yes",
-    is_flag=True,
-    help="Confirm deletion (required unless --dry-run).",
-)
-@click.option(
-    "--dry-run",
-    "dry_run",
-    is_flag=True,
-    help="Show the path that would be removed; do not delete.",
-)
-@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
-@click.pass_context
-def tasks_delete_cmd(
-    ctx: click.Context, name: str, yes: bool, dry_run: bool, as_json_flag: bool
-) -> None:
-    """Remove a `tasks/<name>.md` template file.
-
-    Unknown name exits 5; conflict or ambiguous prefix exits 2. Deletion
-    requires `--yes`; `--dry-run` prints the path without removing it.
-    """
-    _dispatch_local(
-        ctx,
-        "tasks.delete",
-        {"dry_run": dry_run, "name": name, "yes": yes},
-        human=format_tasks_delete_human,
-        as_json_flag=as_json_flag,
-    )
-
-
-@tasks.command("list", epilog=help_text.TASKS_LIST_EPILOG)
-@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
-@click.pass_context
-def tasks_list_cmd(ctx: click.Context, as_json_flag: bool) -> None:
-    """List every template: name, title, trigger, input, output (not the prompt).
-
-    Empty output means no `tasks/` directory. The active profile's
-    `profiles/<name>/tasks/` is merged on top of the config-dir one; a template
-    that differs between the two is flagged (`conflict: true`).
-    """
-    _dispatch_local(ctx, "tasks.list", {}, human=format_tasks_list_human, as_json_flag=as_json_flag)
-
-
-@tasks.command("show", epilog=help_text.TASKS_SHOW_EPILOG)
-@click.option(
-    "--name",
-    "name",
-    required=True,
-    help="Template name (a unique prefix works).",
-    shell_complete=completion_values.task_names,
-)
-@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
-@click.pass_context
-def tasks_show_cmd(ctx: click.Context, name: str, as_json_flag: bool) -> None:
-    """Show one template in full, including its `Prompt:` block.
-
-    Unknown name exits 5 (not_found); an ambiguous prefix exits 2 (usage_error)
-    with the candidates; a template that conflicts across the two dirs exits 2. A
-    template with no usable `**Prompt:**` blockquote also exits 2, naming the file
-    and the format, rather than succeeding with an empty prompt; the file is not changed.
-    """
-    _dispatch_local(
-        ctx,
-        "tasks.show",
-        {"name": name},
-        human=format_tasks_show_human,
-        as_json_flag=as_json_flag,
-    )
-
-
-@tasks.command("update", epilog=help_text.TASKS_UPDATE_EPILOG)
-@click.option(
-    "--name",
-    "name",
-    required=True,
-    help="Template name (a unique prefix works).",
-    shell_complete=completion_values.task_names,
-)
-@click.option("--title", "title", default=None, help="Replace the # Title line.")
-@click.option("--trigger", "trigger", default=None, help="Replace the Trigger: field.")
-@click.option("--input", "input", default=None, help="Replace the Input: field.")
-@click.option("--output", "output", default=None, help="Replace the Output: field.")
-@click.option("--prompt", "prompt", default=None, help="Replace the Prompt: block body.")
-@click.option(
-    "--append-prompt",
-    "append_prompt",
-    default=None,
-    help="Add this text after the end of the Prompt: block (instead of resending it all).",
-)
-@click.option(
-    "--replace-old",
-    "replace_old",
-    default=None,
-    help="With --replace-new: the passage of the prompt to change; it must match exactly once.",
-)
-@click.option(
-    "--replace-new",
-    "replace_new",
-    default=None,
-    help="With --replace-old: the text that takes its place (empty to delete the passage).",
-)
-@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
-@click.pass_context
-def tasks_update_cmd(
-    ctx: click.Context,
-    name: str,
-    title: str | None,
-    trigger: str | None,
-    input: str | None,
-    output: str | None,
-    prompt: str | None,
-    append_prompt: str | None,
-    replace_old: str | None,
-    replace_new: str | None,
-    as_json_flag: bool,
-) -> None:
-    """Update fields on an existing template; unspecified fields are preserved.
-
-    Unknown name exits 5; conflict or ambiguous prefix exits 2. Pass at least
-    one of `--title` / `--trigger` / `--input` / `--output` / `--prompt` /
-    `--append-prompt` / `--replace-old` with `--replace-new`.
-    """
-    arguments: dict[str, object] = {"name": name}
-    if append_prompt is not None:
-        arguments["append_prompt"] = append_prompt
-    if replace_old is not None:
-        arguments["replace_old"] = replace_old
-    if replace_new is not None:
-        arguments["replace_new"] = replace_new
-    if title is not None:
-        arguments["title"] = title
-    if trigger is not None:
-        arguments["trigger"] = trigger
-    if input is not None:
-        arguments["input"] = input
-    if output is not None:
-        arguments["output"] = output
-    if prompt is not None:
-        arguments["prompt"] = prompt
-    _dispatch_local(
-        ctx,
-        "tasks.update",
-        arguments,
-        human=format_tasks_update_human,
-        as_json_flag=as_json_flag,
-    )
-
-
 @main.group(epilog=help_text.SECRET_EPILOG)
 def secret() -> None:
     """Use 1Password secrets without anyone seeing a value (needs the `onepassword` extra).
@@ -12533,37 +12342,6 @@ def secret() -> None:
     shows titles only. Sign in with `OP_SERVICE_ACCOUNT_TOKEN` or the profile's
     `onepassword_account`.
     """
-
-
-_SECRET_EXIT_CODES = {
-    op_secrets.KIND_ABORTED: EXIT_OTHER,
-    op_secrets.KIND_AUTH: EXIT_AUTH,
-    op_secrets.KIND_HUMAN_REQUIRED: EXIT_USAGE,
-    op_secrets.KIND_NOT_FOUND: EXIT_NOT_FOUND,
-    op_secrets.KIND_UNSUPPORTED: EXIT_USAGE,
-    op_secrets.KIND_USAGE: EXIT_USAGE,
-}
-_SECRET_ERROR_SLUGS = {
-    op_secrets.KIND_ABORTED: "aborted",
-    op_secrets.KIND_AUTH: "auth_required",
-    op_secrets.KIND_FAILED: "secret_failed",
-    op_secrets.KIND_HUMAN_REQUIRED: "human_required",
-    op_secrets.KIND_NOT_FOUND: "not_found",
-    op_secrets.KIND_UNAVAILABLE: "missing_extra",
-    op_secrets.KIND_UNSUPPORTED: "unsupported_platform",
-    op_secrets.KIND_USAGE: "usage_error",
-}
-
-
-def _secret_fail(exc: op_secrets.SecretError, *, as_json: bool) -> NoReturn:
-    """Report a `secret` failure (its text holds no value) and exit with its code."""
-    _emit_error(
-        error=_SECRET_ERROR_SLUGS.get(exc.kind, "secret_failed"),
-        message=exc.message,
-        as_json=as_json,
-        hint=exc.hint,
-    )
-    raise SystemExit(_SECRET_EXIT_CODES.get(exc.kind, EXIT_OTHER)) from exc
 
 
 @secret.command("copy", epilog=help_text.SECRET_COPY_EPILOG)
@@ -12817,6 +12595,228 @@ def secret_run(ctx: click.Context, env_specs: tuple[str, ...], command: tuple[st
     except op_secrets.SecretError as exc:
         _secret_fail(exc, as_json=as_json)
     raise SystemExit(status)
+
+
+@main.group(epilog=help_text.TASKS_EPILOG)
+def tasks() -> None:
+    """Named reusable prompt templates from `~/.config/blumkin/tasks/*.md`.
+
+    No network, no auth. blumkin surfaces templates and can create, update, or
+    delete them; you (or an agent) match the request to a `Trigger:` line,
+    confirm the pick, and run the `Prompt:` block. blumkin ships no matcher and
+    never calls a model.
+    """
+
+
+@tasks.command("create", epilog=help_text.TASKS_CREATE_EPILOG)
+@click.option(
+    "--name",
+    "name",
+    required=True,
+    help="File stem (lowercase letters, digits, '.', '_', '-').",
+)
+@click.option("--prompt", "prompt", required=True, help="Prompt: block body (multi-line OK).")
+@click.option("--title", "title", default="", help="Optional # Title line.")
+@click.option("--trigger", "trigger", default="", help="Optional one-line Trigger: field.")
+@click.option("--input", "input", default="", help="Optional one-line Input: field.")
+@click.option("--output", "output", default="", help="Optional one-line Output: field.")
+@click.option(
+    "--force",
+    "force",
+    is_flag=True,
+    help="Overwrite an existing template file at the destination path.",
+)
+@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
+@click.pass_context
+def tasks_create_cmd(
+    ctx: click.Context,
+    name: str,
+    prompt: str,
+    title: str,
+    trigger: str,
+    input: str,
+    output: str,
+    force: bool,
+    as_json_flag: bool,
+) -> None:
+    """Write a new `tasks/<name>.md` prompt template.
+
+    Destination is the active profile's `tasks/` directory when that directory
+    already exists; otherwise `<config-dir>/tasks/`. Refuses to overwrite
+    without `--force`. Bad names and multi-line one-line fields exit 2.
+    """
+    _dispatch_local(
+        ctx,
+        "tasks.create",
+        {
+            "force": force,
+            "input": input,
+            "name": name,
+            "output": output,
+            "prompt": prompt,
+            "title": title,
+            "trigger": trigger,
+        },
+        human=format_tasks_create_human,
+        as_json_flag=as_json_flag,
+    )
+
+
+@tasks.command("delete", epilog=help_text.TASKS_DELETE_EPILOG)
+@click.option(
+    "--name",
+    "name",
+    required=True,
+    help="Template name (a unique prefix works).",
+    shell_complete=completion_values.task_names,
+)
+@click.option(
+    "--yes",
+    "yes",
+    is_flag=True,
+    help="Confirm deletion (required unless --dry-run).",
+)
+@click.option(
+    "--dry-run",
+    "dry_run",
+    is_flag=True,
+    help="Show the path that would be removed; do not delete.",
+)
+@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
+@click.pass_context
+def tasks_delete_cmd(
+    ctx: click.Context, name: str, yes: bool, dry_run: bool, as_json_flag: bool
+) -> None:
+    """Remove a `tasks/<name>.md` template file.
+
+    Unknown name exits 5; conflict or ambiguous prefix exits 2. Deletion
+    requires `--yes`; `--dry-run` prints the path without removing it.
+    """
+    _dispatch_local(
+        ctx,
+        "tasks.delete",
+        {"dry_run": dry_run, "name": name, "yes": yes},
+        human=format_tasks_delete_human,
+        as_json_flag=as_json_flag,
+    )
+
+
+@tasks.command("list", epilog=help_text.TASKS_LIST_EPILOG)
+@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
+@click.pass_context
+def tasks_list_cmd(ctx: click.Context, as_json_flag: bool) -> None:
+    """List every template: name, title, trigger, input, output (not the prompt).
+
+    Empty output means no `tasks/` directory. The active profile's
+    `profiles/<name>/tasks/` is merged on top of the config-dir one; a template
+    that differs between the two is flagged (`conflict: true`).
+    """
+    _dispatch_local(ctx, "tasks.list", {}, human=format_tasks_list_human, as_json_flag=as_json_flag)
+
+
+@tasks.command("show", epilog=help_text.TASKS_SHOW_EPILOG)
+@click.option(
+    "--name",
+    "name",
+    required=True,
+    help="Template name (a unique prefix works).",
+    shell_complete=completion_values.task_names,
+)
+@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
+@click.pass_context
+def tasks_show_cmd(ctx: click.Context, name: str, as_json_flag: bool) -> None:
+    """Show one template in full, including its `Prompt:` block.
+
+    Unknown name exits 5 (not_found); an ambiguous prefix exits 2 (usage_error)
+    with the candidates; a template that conflicts across the two dirs exits 2. A
+    template with no usable `**Prompt:**` blockquote also exits 2, naming the file
+    and the format, rather than succeeding with an empty prompt; the file is not changed.
+    """
+    _dispatch_local(
+        ctx,
+        "tasks.show",
+        {"name": name},
+        human=format_tasks_show_human,
+        as_json_flag=as_json_flag,
+    )
+
+
+@tasks.command("update", epilog=help_text.TASKS_UPDATE_EPILOG)
+@click.option(
+    "--name",
+    "name",
+    required=True,
+    help="Template name (a unique prefix works).",
+    shell_complete=completion_values.task_names,
+)
+@click.option("--title", "title", default=None, help="Replace the # Title line.")
+@click.option("--trigger", "trigger", default=None, help="Replace the Trigger: field.")
+@click.option("--input", "input", default=None, help="Replace the Input: field.")
+@click.option("--output", "output", default=None, help="Replace the Output: field.")
+@click.option("--prompt", "prompt", default=None, help="Replace the Prompt: block body.")
+@click.option(
+    "--append-prompt",
+    "append_prompt",
+    default=None,
+    help="Add this text after the end of the Prompt: block (instead of resending it all).",
+)
+@click.option(
+    "--replace-old",
+    "replace_old",
+    default=None,
+    help="With --replace-new: the passage of the prompt to change; it must match exactly once.",
+)
+@click.option(
+    "--replace-new",
+    "replace_new",
+    default=None,
+    help="With --replace-old: the text that takes its place (empty to delete the passage).",
+)
+@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
+@click.pass_context
+def tasks_update_cmd(
+    ctx: click.Context,
+    name: str,
+    title: str | None,
+    trigger: str | None,
+    input: str | None,
+    output: str | None,
+    prompt: str | None,
+    append_prompt: str | None,
+    replace_old: str | None,
+    replace_new: str | None,
+    as_json_flag: bool,
+) -> None:
+    """Update fields on an existing template; unspecified fields are preserved.
+
+    Unknown name exits 5; conflict or ambiguous prefix exits 2. Pass at least
+    one of `--title` / `--trigger` / `--input` / `--output` / `--prompt` /
+    `--append-prompt` / `--replace-old` with `--replace-new`.
+    """
+    arguments: dict[str, object] = {"name": name}
+    if append_prompt is not None:
+        arguments["append_prompt"] = append_prompt
+    if replace_old is not None:
+        arguments["replace_old"] = replace_old
+    if replace_new is not None:
+        arguments["replace_new"] = replace_new
+    if title is not None:
+        arguments["title"] = title
+    if trigger is not None:
+        arguments["trigger"] = trigger
+    if input is not None:
+        arguments["input"] = input
+    if output is not None:
+        arguments["output"] = output
+    if prompt is not None:
+        arguments["prompt"] = prompt
+    _dispatch_local(
+        ctx,
+        "tasks.update",
+        arguments,
+        human=format_tasks_update_human,
+        as_json_flag=as_json_flag,
+    )
 
 
 completion_values.wire(main)  # value completers for every matching parameter, in one place

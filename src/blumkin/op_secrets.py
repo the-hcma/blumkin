@@ -25,7 +25,10 @@ locked desktop app cannot hang a terminal.
 from __future__ import annotations
 
 import asyncio
+import atexit
+import contextlib
 import getpass
+import io
 import json
 import os
 import re
@@ -52,6 +55,7 @@ CATEGORIES: dict[str, str] = {
     "securenote": "SecureNote",
 }
 
+CLEARED = "cleared"
 CLEAR_AFTER_DEFAULT = 30
 CLEAR_AFTER_MAX = 120
 CLEAR_AFTER_MIN = 5
@@ -65,7 +69,9 @@ DEFAULT_FIELD = "password"
 ENV_TOKEN = "OP_SERVICE_ACCOUNT_TOKEN"
 HARD_TIMEOUT_SECONDS = 90.0
 HELPER_ACK_SECONDS = 5.0
+FAILED = "failed"
 INTEGRATION_NAME = "blumkin"
+KEPT = "kept"
 KIND_ABORTED = "aborted"
 KIND_AUTH = "auth"
 KIND_FAILED = "failed"
@@ -81,6 +87,7 @@ MODE_SERVICE_ACCOUNT = "service_account"
 OSASCRIPT = "/usr/bin/osascript"
 PASTEBOARD_GENERAL = "general"
 TERMINATE_GRACE_SECONDS = 5.0
+WRITE_FAILED = -3
 WRITE_NOT_STARTED = -2
 WRITE_UNKNOWN = -1
 PASTEBOARD_MARKERS = ("org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType")
@@ -100,12 +107,14 @@ class MacPasteboard:
     def __repr__(self) -> str:
         return f"MacPasteboard({self._name!r})"
 
-    def clear_if_unchanged(self, count: int | None, *, wait: bool, seconds: float = 0) -> None:
+    def clear_if_unchanged(self, count: int | None, *, wait: bool, seconds: float = 0) -> bool:
         """Clear the pasteboard after ``seconds`` iff its change count is still ``count``.
 
         ``None`` clears whatever is there (used right after a write whose outcome is unknown).
         With ``wait`` false the work is handed to a detached helper that outlives this process
         and the terminal. Neither the value nor blumkin's sign-in token reaches the helper.
+        Returns True when a waited clear erased the pasteboard, False when it was left alone
+        because something newer was copied (and always False for the detached helper).
         """
         command = [
             OSASCRIPT,
@@ -118,8 +127,10 @@ class MacPasteboard:
             str(seconds),
         ]
         if wait:
-            subprocess.run(command, capture_output=True, check=True, env=_tool_env(), timeout=30)
-            return
+            done = subprocess.run(
+                command, capture_output=True, check=True, env=_tool_env(), timeout=30
+            )
+            return done.stdout.strip() == b"cleared"
         helper = subprocess.Popen(
             [*command, "ack"],
             close_fds=True,
@@ -130,13 +141,19 @@ class MacPasteboard:
             stdout=subprocess.PIPE,
         )
         assert helper.stdout is not None
-        ready, _, _ = select.select([helper.stdout], [], [], HELPER_ACK_SECONDS)
-        acknowledged = bool(ready) and helper.stdout.readline().strip() == b"ready"
-        helper.stdout.close()
+        acknowledged = False
+        try:
+            ready, _, _ = select.select([helper.stdout], [], [], HELPER_ACK_SECONDS)
+            acknowledged = bool(ready) and helper.stdout.readline().strip() == b"ready"
+        finally:
+            # Also on Ctrl-C: a helper nobody listens to would die on its first write.
+            helper.stdout.close()
+            if not acknowledged:
+                helper.kill()
+                helper.wait()
         if not acknowledged:
-            helper.kill()
-            helper.wait()
             raise subprocess.SubprocessError("the clipboard helper did not start")
+        return False
 
     def write_concealed(self, value: str) -> int:
         """Replace the pasteboard with ``value`` marked concealed and transient; the new count.
@@ -153,7 +170,11 @@ class MacPasteboard:
                 input=value.encode(),
                 timeout=30,
             )
-            return int(done.stdout.strip()) if done.returncode == 0 else WRITE_UNKNOWN
+            if done.returncode != 0:
+                return WRITE_UNKNOWN
+            if done.stdout.strip() == b"failed":
+                return WRITE_FAILED  # the script already cleared its own write, nothing else
+            return int(done.stdout.strip())
         except OSError:
             return WRITE_NOT_STARTED
         except ValueError, subprocess.TimeoutExpired:
@@ -246,7 +267,7 @@ class Masker:
 class Pasteboard(Protocol):
     """What `copy_reference` needs from a pasteboard (the macOS one, or a fake in tests)."""
 
-    def clear_if_unchanged(self, count: int | None, *, wait: bool, seconds: float = 0) -> None: ...
+    def clear_if_unchanged(self, count: int | None, *, wait: bool, seconds: float = 0) -> bool: ...
 
     def write_concealed(self, value: str) -> int: ...
 
@@ -303,7 +324,7 @@ def check_put_request(title: str, names: Sequence[str], category: str) -> list[s
     if not names:
         raise SecretError(KIND_USAGE, "At least one field is needed.")
     for name in names:
-        if _FIELD_NAME.match(name) is None:
+        if _FIELD_NAME.fullmatch(name) is None:
             raise SecretError(
                 KIND_USAGE,
                 "A field name is not allowed (its text is not shown, in case it is a value).",
@@ -400,20 +421,27 @@ def copy_reference(
         count = board.write_concealed(values.pop("VALUE"))
     except KeyboardInterrupt:
         values.clear()
-        raise _interrupted(_cleared_now(board, None)) from None
+        # Whether the write happened is unknown, so clearing could erase something else: warn.
+        raise _interrupted(FAILED) from None
     values.clear()
+    if count == WRITE_FAILED:
+        raise SecretError(
+            KIND_FAILED,
+            "The clipboard did not accept the value, so nothing was copied.",
+            hint="Another app may have used the clipboard at the same moment; retry.",
+        )
     if count == WRITE_NOT_STARTED:
         raise SecretError(
             KIND_FAILED,
             "Could not start the tool that writes the clipboard, so nothing was copied.",
         )
     if count < 0:
-        # The write may have happened before it failed or timed out: clear whatever is there now.
-        cleared = _cleared_now(board, None)
+        # The write may have happened, but it cannot be tied to a change count, and clearing
+        # blind could erase something the user copied since: warn instead.
         raise SecretError(
             KIND_FAILED,
-            "Could not confirm the clipboard write, so nothing was copied"
-            + (" and the clipboard was cleared." if cleared else ". Clear the clipboard yourself."),
+            "Could not confirm the clipboard write. The clipboard may hold the secret, so "
+            "clear it yourself now.",
         )
     try:
         board.clear_if_unchanged(count, wait=False, seconds=clear_after)
@@ -424,11 +452,10 @@ def copy_reference(
         raise SecretError(
             KIND_FAILED,
             "The helper that clears the clipboard did not confirm it started, so "
-            + (
-                "the clipboard was cleared at once."
-                if cleared
-                else "clear the clipboard yourself now."
-            ),
+            + {
+                CLEARED: "the clipboard was cleared at once.",
+                KEPT: "the clipboard was left alone because something newer was copied.",
+            }.get(cleared, "clear the clipboard yourself now."),
         ) from None
     return label
 
@@ -443,7 +470,7 @@ def disable_core_dumps() -> None:
 
 def is_field_name(name: str) -> bool:
     """Whether ``name`` is an allowed field label (so it is safe to repeat in a hint)."""
-    return _FIELD_NAME.match(name) is not None
+    return _FIELD_NAME.fullmatch(name) is not None
 
 
 def is_macos() -> bool:
@@ -634,12 +661,17 @@ def run_child(
         environment.clear()
     assert child.stdout is not None and child.stderr is not None
     cutoff = threading.Event()
+    dropped = threading.Event()
     pumps = [
         threading.Thread(
-            target=_pump, args=(child.stdout, stdout, Masker(values), cutoff), daemon=True
+            target=_pump,
+            args=(child.stdout, stdout, Masker(values), cutoff, dropped),
+            daemon=True,
         ),
         threading.Thread(
-            target=_pump, args=(child.stderr, stderr, Masker(values), cutoff), daemon=True
+            target=_pump,
+            args=(child.stderr, stderr, Masker(values), cutoff, dropped),
+            daemon=True,
         ),
     ]
     values.clear()
@@ -663,6 +695,14 @@ def run_child(
     except KeyboardInterrupt:
         pass
     cutoff.set()
+    if dropped.is_set() or any(pump.is_alive() for pump in pumps):
+        # A reader is still busy at the cutoff (a slow consumer, or a descendant holding the
+        # pipe): say so instead of returning a clean status over possibly missing output.
+        try:
+            stderr.write(b"[blumkin: some of the command's output may be missing]\n")
+            stderr.flush()
+        except OSError, ValueError:
+            pass
     return status if status >= 0 else 128 - status
 
 
@@ -723,13 +763,15 @@ function run(argv) {
                                  : $.NSPasteboard.pasteboardWithName(argv[0]);
   var data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
   var text = $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding);
-  pb.clearContents;
-  if (!pb.setStringForType(text, 'public.utf8-plain-text')) throw new Error('text not written');
-  if (!pb.setDataForType($.NSData.data, 'org.nspasteboard.ConcealedType'))
-    throw new Error('concealed marker not written');
-  if (!pb.setDataForType($.NSData.data, 'org.nspasteboard.TransientType'))
-    throw new Error('transient marker not written');
-  return String(pb.changeCount);
+  var count = Number(pb.clearContents);
+  var ok = pb.setStringForType(text, 'public.utf8-plain-text')
+    && pb.setDataForType($.NSData.data, 'org.nspasteboard.ConcealedType')
+    && pb.setDataForType($.NSData.data, 'org.nspasteboard.TransientType');
+  if (!ok) {
+    if (Number(pb.changeCount) === count) pb.clearContents;
+    return 'failed';
+  }
+  return String(count);
 }
 """
 
@@ -771,13 +813,12 @@ def _classify(exc: Exception, *, scrub: Sequence[str], wrote: bool = False) -> S
     return SecretError(KIND_FAILED, text)
 
 
-def _cleared_now(board: Pasteboard, count: int | None) -> bool:
-    """Clear the pasteboard immediately, reporting whether that worked (never raises)."""
+def _cleared_now(board: Pasteboard, count: int | None) -> str:
+    """Clear the pasteboard now: CLEARED, KEPT (something newer was left alone) or FAILED."""
     try:
-        board.clear_if_unchanged(count, wait=True)
+        return CLEARED if board.clear_if_unchanged(count, wait=True) else KEPT
     except OSError, subprocess.SubprocessError:
-        return False
-    return True
+        return FAILED
 
 
 async def _client(config: BlumkinConfig, factory: ClientFactory | None) -> Any:
@@ -813,7 +854,7 @@ async def _connect(config: BlumkinConfig) -> Any:
         else DesktopAuth(config.onepassword_account)
     )
     try:
-        return await asyncio.wait_for(
+        client = await asyncio.wait_for(
             Client.authenticate(
                 auth=auth,
                 integration_name=INTEGRATION_NAME,
@@ -821,6 +862,8 @@ async def _connect(config: BlumkinConfig) -> Any:
             ),
             TIMEOUT_SECONDS,
         )
+        _quiet_teardown(client)
+        return client
     except Exception as exc:
         token = os.environ.get(ENV_TOKEN, "")
         raise _classify(exc, scrub=(token, token.strip())) from None
@@ -834,28 +877,35 @@ def _field_id(name: str, category: str, index: int) -> str:
     return slug or f"field_{index}"
 
 
-def _interrupted(cleared: bool) -> SecretError:
+def _interrupted(cleared: str) -> SecretError:
     """The error for Ctrl-C during `copy`: says whether the clipboard was cleared."""
     return SecretError(
         KIND_ABORTED,
         "Interrupted while copying: "
-        + (
-            "the clipboard was cleared."
-            if cleared
-            else "the clipboard may still hold the secret, so clear it yourself now."
-        ),
+        + {
+            CLEARED: "the clipboard was cleared.",
+            KEPT: "the clipboard was left alone because something newer was copied.",
+        }.get(cleared, "the clipboard may still hold the secret, so clear it yourself now."),
     )
 
 
 def _pump(
-    source: BinaryIO, sink: BinaryIO, masker: Masker, cutoff: threading.Event | None = None
+    source: BinaryIO,
+    sink: BinaryIO,
+    masker: Masker,
+    cutoff: threading.Event | None = None,
+    dropped: threading.Event | None = None,
 ) -> None:
     """Copy a child's stream to ``sink`` through ``masker``, flushing as it goes."""
     open_sink = True
 
     def emit(data: bytes) -> None:
         nonlocal open_sink
-        if data and open_sink and not (cutoff is not None and cutoff.is_set()):
+        if data and open_sink and cutoff is not None and cutoff.is_set():
+            if dropped is not None:
+                dropped.set()
+            return
+        if data and open_sink:
             try:
                 sink.write(data)
                 sink.flush()
@@ -865,6 +915,32 @@ def _pump(
     while chunk := os.read(source.fileno(), 65536):
         emit(masker.feed(chunk))
     emit(masker.finish())
+
+
+def _quiet_teardown(client: Any) -> None:
+    """Keep the SDK's release-at-exit from printing to stdout; say it on stderr, in fixed words.
+
+    SDK 0.5.0 registers a finalizer that prints a failure to release its client on stdout,
+    which would land after a JSON response or outside a `run` command's masked output.
+    """
+    finalizer = getattr(client, "_finalizer", None)
+    info = finalizer.peek() if finalizer is not None else None
+    if finalizer is None or not info:
+        return
+    _, func, args, kwargs = info
+    finalizer.detach()
+
+    def release() -> None:
+        sink = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(sink):
+                func(*args, **(kwargs or {}))
+        except Exception:
+            sink.write("failed")
+        if sink.getvalue():
+            print("blumkin: the 1Password client did not shut down cleanly.", file=sys.stderr)
+
+    atexit.register(release)
 
 
 def _render(buffer: bytes, spans: Sequence[tuple[int, int]], cut: int, skip: int = 0) -> bytes:
