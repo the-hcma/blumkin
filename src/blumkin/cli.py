@@ -28,6 +28,7 @@ from blumkin import (
     keychain_agent,
     keychain_gate,
     keychain_unlock,
+    op_secrets,
     secret_store,
 )
 from blumkin.agent import client as agent_client
@@ -11750,6 +11751,38 @@ def _format_uninstall_human(payload: dict[str, Any]) -> list[str]:
     return lines
 
 
+_SECRET_EXIT_CODES = {
+    op_secrets.KIND_ABORTED: EXIT_OTHER,
+    op_secrets.KIND_AUTH: EXIT_AUTH,
+    op_secrets.KIND_HUMAN_REQUIRED: EXIT_USAGE,
+    op_secrets.KIND_NOT_FOUND: EXIT_NOT_FOUND,
+    op_secrets.KIND_UNSUPPORTED: EXIT_USAGE,
+    op_secrets.KIND_USAGE: EXIT_USAGE,
+}
+_SECRET_ERROR_SLUGS = {
+    op_secrets.KIND_ABORTED: "aborted",
+    op_secrets.KIND_AUTH: "auth_required",
+    op_secrets.KIND_FAILED: "secret_failed",
+    op_secrets.KIND_HUMAN_REQUIRED: "human_required",
+    op_secrets.KIND_NOT_FOUND: "not_found",
+    op_secrets.KIND_UNAVAILABLE: "missing_extra",
+    op_secrets.KIND_UNSUPPORTED: "unsupported_platform",
+    op_secrets.KIND_USAGE: "usage_error",
+}
+
+
+def _secret_fail(exc: op_secrets.SecretError, *, as_json: bool) -> NoReturn:
+    """Report a `secret` failure (its text holds no value) and exit with its code."""
+    _emit_error(
+        error=_SECRET_ERROR_SLUGS.get(exc.kind, "secret_failed"),
+        message=exc.message,
+        as_json=as_json,
+        # Always a 1Password-specific hint, never the mail/calendar default for these slugs.
+        hint=exc.hint or "Run `blumkin secret --help` for the commands and sign-in options.",
+    )
+    raise SystemExit(_SECRET_EXIT_CODES.get(exc.kind, EXIT_OTHER)) from exc
+
+
 @main.group(epilog=help_text.DOCS_EPILOG)
 def docs() -> None:
     """Author a document, or read a local document already on disk.
@@ -12299,6 +12332,274 @@ def people_resolve_cmd(
         is_failure=lambda payload: bool(payload.get("ambiguous")),
         fail_exit=EXIT_USAGE,
     )
+
+
+@main.group(epilog=help_text.SECRET_EPILOG)
+def secret() -> None:
+    """Use 1Password secrets without anyone seeing a value (needs the `onepassword` extra).
+
+    No command prints a value. `secret run` gives a command its secrets in the environment and
+    masks them in its output; `secret put` is typed by a person at a terminal; `secret list`
+    shows titles only. Sign in with `OP_SERVICE_ACCOUNT_TOKEN` or the profile's
+    `onepassword_account`.
+    """
+
+
+@secret.command("copy", epilog=help_text.SECRET_COPY_EPILOG)
+@click.argument("reference")
+@click.option(
+    "--clear-after",
+    "clear_after",
+    type=click.IntRange(op_secrets.CLEAR_AFTER_MIN, op_secrets.CLEAR_AFTER_MAX),
+    default=op_secrets.CLEAR_AFTER_DEFAULT,
+    show_default=True,
+    help="Seconds until the clipboard is cleared (only if nothing else was copied).",
+)
+@click.pass_context
+def secret_copy(ctx: click.Context, reference: str, clear_after: int) -> None:
+    """Copy a secret to the macOS clipboard for a person to paste; it clears itself.
+
+    Human only: needs a real terminal, so an agent cannot run it. The value is marked concealed
+    and transient, is never shown, and is cleared after --clear-after seconds by a helper that
+    outlives the terminal.
+    """
+    as_json = _as_json(ctx, False)
+    op_secrets.disable_core_dumps()
+    config = _load_config()
+    try:
+        if op_secrets.real_tty() is None:
+            raise op_secrets.SecretError(
+                op_secrets.KIND_HUMAN_REQUIRED,
+                "Copying a secret to the clipboard is for a person at a terminal, so an agent "
+                "cannot run it, and an agent must never read the clipboard either.",
+                hint=(
+                    "Ask the user to run this themselves in their own terminal window (not "
+                    "through the agent's shell): blumkin secret copy op://VAULT/ITEM/FIELD"
+                ),
+            )
+        if not op_secrets.is_macos():
+            raise op_secrets.SecretError(
+                op_secrets.KIND_UNSUPPORTED,
+                "`secret copy` works on macOS only (it uses the macOS pasteboard).",
+                hint="Use `blumkin secret run` to give a command the secret instead.",
+            )
+        label = op_secrets.copy_reference(
+            config, reference, op_secrets.MacPasteboard(), clear_after=clear_after
+        )
+    except op_secrets.SecretError as exc:
+        _secret_fail(exc, as_json=as_json)
+    if as_json:
+        emit_json({"clears_in_seconds": clear_after, "field": label})
+        return
+    emit_lines(
+        [
+            f"Copied {label!r} to the clipboard (concealed). It clears in {clear_after} seconds "
+            "if nothing else is copied. The value was not shown."
+        ]
+    )
+
+
+@secret.command("list", epilog=help_text.SECRET_LIST_EPILOG)
+@click.option("--vault", required=True, help="Vault title or id.")
+@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
+@click.pass_context
+def secret_list(ctx: click.Context, vault: str, as_json_flag: bool) -> None:
+    """List the titles, ids and categories of the items in one vault (never values)."""
+    as_json = _as_json(ctx, as_json_flag)
+    op_secrets.disable_core_dumps()
+    config = _load_config()
+    try:
+        items = op_secrets.run_sync(op_secrets.list_items(config, vault))
+    except op_secrets.SecretError as exc:
+        _secret_fail(exc, as_json=as_json)
+    if as_json:
+        emit_json({"items": items, "vault": vault})
+    else:
+        emit_lines([f"{item['id']}  {item['category']}  {item['title']}" for item in items])
+
+
+@secret.command(
+    "put",
+    epilog=help_text.SECRET_PUT_EPILOG,
+    # Stray arguments are collected and refused by the guard below instead of being echoed back
+    # by click's own usage error, so a value typed in the wrong place never reaches stderr.
+    context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
+)
+@click.option("--vault", required=True, help="Vault title or id, as listed in onepassword_vaults.")
+@click.option("--title", required=True, help="Title of the new item.")
+@click.option(
+    "--field",
+    "field_names",
+    multiple=True,
+    help="Name of a concealed field (repeatable; default: password); never its value.",
+)
+@click.option(
+    "--category",
+    # Not click.Choice: its error would echo a rejected value, which may be a secret typed by
+    # mistake. `check_put_request` refuses an unknown category with fixed text instead.
+    default=op_secrets.DEFAULT_CATEGORY,
+    show_default=True,
+    help=f"1Password item category: {', '.join(sorted(op_secrets.CATEGORIES))}.",
+)
+@click.option(
+    "--stdin",
+    "refused_stdin",
+    is_flag=True,
+    hidden=True,
+    help="Refused: a value is typed by a person.",
+)
+@click.option(
+    "--value",
+    "refused_value",
+    default=None,
+    hidden=True,
+    help="Refused: a value is typed by a person.",
+)
+@click.option(
+    "--from-file",
+    "refused_file",
+    default=None,
+    hidden=True,
+    help="Refused: a value is typed by a person.",
+)
+@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
+@click.pass_context
+def secret_put(
+    ctx: click.Context,
+    vault: str,
+    title: str,
+    field_names: tuple[str, ...],
+    category: str,
+    refused_stdin: bool,
+    refused_value: str | None,
+    refused_file: str | None,
+    as_json_flag: bool,
+) -> None:
+    """Create a NEW 1Password item; its values are typed by a person at a terminal.
+
+    Never reads a value from an argument, a file or a pipe, and an agent cannot confirm it.
+    """
+    as_json = _as_json(ctx, as_json_flag)
+    op_secrets.disable_core_dumps()
+    config = _load_config()
+    names = list(field_names) or [op_secrets.DEFAULT_FIELD]
+    ask_the_user = (
+        "Do not give the value to an agent or put it in a command. Ask the user to run this "
+        "themselves in their own terminal window (not through the agent's shell): "
+        f"blumkin secret put --vault {shlex.quote(vault)} "
+        f"--title {shlex.quote(title)}"
+        + "".join(
+            # Only a valid label is repeated: an invalid one may be a value typed by mistake.
+            f" --field {shlex.quote(name) if op_secrets.is_field_name(name) else 'FIELD'}"
+            for name in field_names
+        )
+        + (
+            f" --category {shlex.quote(category)}"
+            if category != op_secrets.DEFAULT_CATEGORY and category in op_secrets.CATEGORIES
+            else ""
+        )
+    )
+    try:
+        tty = op_secrets.real_tty()
+        if (
+            refused_stdin
+            or refused_value is not None
+            or refused_file is not None
+            or ctx.args
+            or tty is None
+        ):
+            raise op_secrets.SecretError(
+                op_secrets.KIND_HUMAN_REQUIRED,
+                "A secret value can only be typed by a person at a terminal: it is never "
+                "read from an argument, a file, a pipe or stdin.",
+                hint=ask_the_user,
+            )
+        op_secrets.check_vault_allowed(config, vault)
+        op_secrets.check_put_request(title, names, category)
+        # Resolve the vault first (id, then an unambiguous title) so nobody types a secret to be
+        # told the vault is unknown or ambiguous.
+        vault_id, vault_title = op_secrets.run_sync(op_secrets.resolve_put_vault(config, vault))
+        fields = op_secrets.collect_put_values(
+            tty, vault=f"{vault_title} (id {vault_id})", title=title, category=category, names=names
+        )
+        result = op_secrets.run_sync(
+            op_secrets.put_secret(config, vault, title, fields, category=category), wrote=True
+        )
+        del fields
+    except op_secrets.SecretError as exc:
+        _secret_fail(exc, as_json=as_json)
+    payload = {
+        "category": result.category,
+        "fields": list(result.fields),
+        "id": result.item_id,
+        "title": result.title,
+        "vault": result.vault,
+        "vault_id": result.vault_id,
+    }
+    if as_json:
+        emit_json(payload)
+    else:
+        emit_lines(
+            [
+                f"Created item {result.item_id} {result.title!r} in vault {result.vault!r} "
+                f"(id {result.vault_id}) with fields: {', '.join(result.fields)}."
+            ]
+        )
+
+
+@secret.command(
+    "run",
+    epilog=help_text.SECRET_RUN_EPILOG,
+    context_settings={"ignore_unknown_options": True},
+)
+@click.option(
+    "--env",
+    "env_specs",
+    multiple=True,
+    required=True,
+    metavar="NAME=op://VAULT/ITEM/FIELD",
+    help="Environment variable to set for the command from a 1Password reference (repeatable).",
+)
+@click.argument("command", nargs=-1, required=True, type=click.UNPROCESSED)
+@click.pass_context
+def secret_run(ctx: click.Context, env_specs: tuple[str, ...], command: tuple[str, ...]) -> None:
+    """Run COMMAND with secrets in its environment, its output masked (use `--` before it).
+
+    Values are resolved in memory and set only in the command's environment, never in its
+    arguments or a file. Everything the command prints is masked, so no value reaches the
+    terminal or an agent. Exits with the command's own status.
+    """
+    as_json = _as_json(ctx, False)
+    if as_json:
+        # The command's own output is plain text: never mix it into machine-readable stdout.
+        _secret_fail(
+            op_secrets.SecretError(
+                op_secrets.KIND_USAGE,
+                "`secret run` streams the command's own output, so it has no --json form.",
+                hint="Run it without --json.",
+            ),
+            as_json=True,
+        )
+    op_secrets.disable_core_dumps()
+    config = _load_config()
+    try:
+        references = dict(op_secrets.parse_env_spec(spec) for spec in env_specs)
+        if len(references) != len(env_specs):
+            raise op_secrets.SecretError(
+                op_secrets.KIND_USAGE, "Each --env must name a different variable."
+            )
+        values = op_secrets.run_sync(op_secrets.resolve_references(config, references))
+        status = op_secrets.run_child(
+            command,
+            values,
+            base_env=os.environ,
+            stdout=sys.stdout.buffer,
+            stderr=sys.stderr.buffer,
+        )
+        values.clear()
+    except op_secrets.SecretError as exc:
+        _secret_fail(exc, as_json=as_json)
+    raise SystemExit(status)
 
 
 @main.group(epilog=help_text.TASKS_EPILOG)

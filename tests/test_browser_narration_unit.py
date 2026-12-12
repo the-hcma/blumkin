@@ -335,10 +335,10 @@ def test_say_gets_the_text_on_stdin_and_never_on_its_command_line(
     )
 
     assert seen["kwargs"]["input"] == "the secret words"
-    assert not any("secret" in part for part in seen["command"])  # not in the process list
-    assert seen["command"][seen["command"].index("-v") + 1] == "Daniel"
-    assert seen["command"][seen["command"].index("-r") + 1] == "210"  # 175 wpm at 1.2
-    assert seen["command"][-2:] == ["-f", "-"]
+    assert seen["command"] == [
+        "say", "-v", "Daniel", "-r", "210",  # 175 wpm at 1.2
+        "-o", str(tmp_path / "a.wav"), f"--data-format=LEI16@{narration.MIX_RATE}", "-f", "-",
+    ]  # fmt: skip
 
 
 def test_a_failed_say_reports_its_complaint_but_never_the_text(
