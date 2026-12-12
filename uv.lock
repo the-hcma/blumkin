@@ -2,8 +2,6 @@ version = 1
 revision = 5
 requires-python = ">=3.14"
 
-[options]
-
 [[package]]
 name = "aiohappyeyeballs"
 version = "2.7.1"
@@ -220,6 +218,7 @@ dependencies = [
 [package.optional-dependencies]
 dev = [
     { name = "keyring" },
+    { name = "onepassword-sdk" },
     { name = "openpyxl" },
     { name = "pdfplumber" },
     { name = "pyright" },
@@ -237,6 +236,9 @@ ocr = [
     { name = "pillow" },
     { name = "pytesseract" },
 ]
+onepassword = [
+    { name = "onepassword-sdk" },
+]
 xlsx = [
     { name = "openpyxl" },
 ]
@@ -246,6 +248,7 @@ dev = [
     { name = "hatchling" },
     { name = "keyring" },
     { name = "mcp" },
+    { name = "onepassword-sdk" },
     { name = "openpyxl" },
     { name = "pdfplumber" },
     { name = "pyright" },
@@ -275,6 +278,8 @@ requires-dist = [
     { name = "msgraph-core", specifier = ">=1.5.2" },
     { name = "msgraph-sdk", specifier = ">=1.65.0" },
     { name = "oauthlib", specifier = ">=4.0.1" },
+    { name = "onepassword-sdk", marker = "extra == 'dev'", specifier = ">=0.5.0" },
+    { name = "onepassword-sdk", marker = "extra == 'onepassword'", specifier = ">=0.5.0" },
     { name = "openpyxl", marker = "extra == 'dev'", specifier = ">=3.1.5" },
     { name = "openpyxl", marker = "extra == 'xlsx'", specifier = ">=3.1.5" },
     { name = "opentelemetry-api", specifier = ">=1.45.3" },
@@ -294,13 +299,14 @@ requires-dist = [
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.17.6" },
     { name = "tomlkit", specifier = ">=0.15.3" },
 ]
-provides-extras = ["dev", "keychain", "mcp", "ocr", "pdf", "xlsx"]
+provides-extras = ["dev", "keychain", "mcp", "onepassword", "ocr", "pdf", "xlsx"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "hatchling", specifier = ">=1.33.0" },
     { name = "keyring", specifier = ">=25.7.0" },
     { name = "mcp", specifier = ">=2.3.0" },
+    { name = "onepassword-sdk", specifier = ">=0.5.0" },
     { name = "openpyxl", specifier = ">=3.1.5" },
     { name = "pdfplumber", specifier = ">=0.11.11" },
     { name = "pyright", specifier = ">=1.1.414" },
@@ -1383,6 +1389,15 @@ sdist = { url = "https://files.pythonhosted.org/packages/33/17/2bb072de0b990303c
 wheels = [
     { url = "https://files.pythonhosted.org/packages/df/ef/3b8adde1b32a6f540758bff734d3442c621734c83708e5f02b0ba2f43b84/oauthlib-4.0.1-py3-none-any.whl", hash = "sha256:498a298876e996301950a5b053d12c31628bb7b895db03666430c69ce182eb61", size = 161934, upload-time = "2026-10-31T09:52:56.206Z" },
 ]
+
+[[package]]
+name = "onepassword-sdk"
+version = "0.5.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pydantic" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/8c/71/55b441e391776ca2b9f13b6cfb7aa9bf3786ac5125a498b601efca41a2e5/onepassword_sdk-0.5.0.tar.gz", hash = "sha256:ab99aedc58fba422b4538859f9bffb19a0bb63901f615d7fa5be840860e4feb1", size = 48377647, upload-time = "2026-12-01T21:28:28.824Z" }
 
 [[package]]
 name = "openpyxl"

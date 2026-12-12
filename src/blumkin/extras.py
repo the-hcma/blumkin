@@ -44,6 +44,12 @@ EXTRAS: tuple[Extra, ...] = (
     ),
     Extra(
         binaries=(),
+        modules=("onepassword",),
+        name="onepassword",
+        unlocks="`secret run`, `secret put`, `secret copy` and `secret list` (1Password)",
+    ),
+    Extra(
+        binaries=(),
         modules=("openpyxl",),
         name="xlsx",
         unlocks="`docs read` on a spreadsheet",
