@@ -335,7 +335,7 @@ def test_say_gets_the_text_on_stdin_and_never_on_its_command_line(
     )
 
     assert seen["kwargs"]["input"] == "the secret words"
-    assert not any("secret" in part for part in seen["command"])  # not in the process list
+    assert "the secret words" not in " ".join(seen["command"])  # not in `ps`, even split
     assert seen["command"][seen["command"].index("-v") + 1] == "Daniel"
     assert seen["command"][seen["command"].index("-r") + 1] == "210"  # 175 wpm at 1.2
     assert seen["command"][-2:] == ["-f", "-"]
