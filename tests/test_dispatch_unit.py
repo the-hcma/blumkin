@@ -1379,3 +1379,16 @@ def test_the_human_mail_get_output_does_not_need_the_headers() -> None:
         provider=SimpleNamespace(mail_get=AsyncMock(return_value=_mail_get_payload())),
     )
     assert format_get_human(payload)[0].startswith("s")
+
+
+def test_the_human_mail_get_output_shows_the_headers_that_were_asked_for() -> None:
+    from blumkin.skills.mail import format_get_human
+
+    payload = _run_payload(
+        "mail.get",
+        {"id": "m1", "headers": ["Message-Id"]},
+        provider=SimpleNamespace(mail_get=AsyncMock(return_value=_mail_get_payload())),
+    )
+    text = "\n".join(format_get_human(payload))
+    assert "header: Message-Id: <m@x>" in text
+    assert "ARC-Seal" not in text

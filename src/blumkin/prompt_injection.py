@@ -157,7 +157,9 @@ def scan_mail_message(*, subject: str | None, body: str | None) -> dict[str, Any
     findings: list[InjectionFinding] = []
     for text, place in fields:
         findings.extend(scan_for_injection(text, location=place).findings)
-    if _is_lone_benign_invisible([text for text, _place in fields]):
+    if _is_lone_benign_invisible([text for text, _place in fields]) and not _hides_a_finding(
+        fields
+    ):
         findings = [f for f in findings if f.family != FAMILY_ZERO_WIDTH_CHARS]
     return InjectionScanResult(matched=bool(findings), findings=findings).to_payload()
 
@@ -179,6 +181,23 @@ def scan_for_injection(text: str, *, location: str) -> InjectionScanResult:
         *_scan_base64_near_trigger(text, location=location),
     ]
     return InjectionScanResult(matched=bool(findings), findings=findings)
+
+
+def _hides_a_finding(fields: list[tuple[str, str]]) -> bool:
+    """Whether removing the invisible characters makes another finding appear.
+
+    `ignore \\u200ball previous instructions` matches no override phrase as written, because
+    `\\s` does not span the zero-width space, so the invisible character is the only report.
+    """
+    for text, place in fields:
+        plain = "".join(char for char in text if char not in _ZERO_WIDTH_CHARS)
+        if plain == text:
+            continue
+        before = {f.family for f in scan_for_injection(text, location=place).findings}
+        after = {f.family for f in scan_for_injection(plain, location=place).findings}
+        if after - before:
+            return True
+    return False
 
 
 def _in_word(char: str) -> bool:
