@@ -272,11 +272,10 @@ Once vaulted, it takes precedence over any `client_secret` still in the file, an
 **Local document reads.** `blumkin docs read --path ./file.pdf --json` reads a local PDF/DOCX/XLSX/image already on disk (for example from `drive download`, `drive export`, `mail attachments download`, or `chat attachments download`). It refuses files larger than 25 MB. PDF text extraction is built in. Two optional extras add more, and every missing-extra message names the command that matches how blumkin was installed (`pipx install --force 'blumkin[xlsx]'`, `uv tool install --force 'blumkin[xlsx]'`, or the editable form for a checkout); `blumkin doctor` lists which extras are present and what each unlocks:
 
 ```bash
-pipx install --force 'blumkin[xlsx]'
-pipx install --force 'blumkin[ocr]'
+pipx install --force 'blumkin[xlsx,ocr]'
 ```
 
-(`uv tool install -e '.[xlsx]'` is the same for an editable uv install.) The old `pdf` extra is kept as a no-op alias. `--ocr` for a scanned PDF needs the `ocr` extra:
+A forced reinstall keeps only the extras it names, so the hints list the ones already installed too. For an editable uv install it is `uv tool install -e '.[xlsx,ocr]' --force`, and from a source checkout `uv sync --extra xlsx --extra ocr`. The old `pdf` extra is kept as a no-op alias. A scanned PDF read with `--ocr` needs the `ocr` extra.
 
 Images (`.png`/`.jpg`/`.jpeg`/`.tif`/`.tiff`/`.bmp`/`.webp`) are always OCR'd - there is no text layer to fall back to, so `--ocr` is implicit for them and cannot be passed. They only need the `ocr` extra (not `pdf`), and only the `tesseract` binary (not `poppler`, which is PDF-only):
 

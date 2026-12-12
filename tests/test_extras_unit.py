@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
+
+import pytest
 
 from blumkin import extras
 from blumkin.install_method import (
     METHOD_EDITABLE_PIPX,
     METHOD_EDITABLE_UV,
     METHOD_PIPX,
+    METHOD_SOURCE_CHECKOUT,
     METHOD_UNMANAGED,
     METHOD_UV_TOOL,
     Checkout,
@@ -21,6 +25,35 @@ def _install(method: str, checkout: Path | None = None) -> Install:
     if checkout is not None:
         box = Checkout(behind_origin=None, branch=None, dirty=None, head=None, path=checkout)
     return Install(checkout=box, managed_path=None, method=method)
+
+
+@pytest.fixture(autouse=True)
+def _nothing_installed(monkeypatch) -> None:
+    monkeypatch.setattr(extras, "_installed_extras", lambda: [])
+
+
+def test_installed_extras_ride_along(monkeypatch) -> None:
+    monkeypatch.setattr(extras, "_installed_extras", lambda: ["xlsx"])
+    cmd = extras.install_command(("ocr",), _install(METHOD_PIPX))
+    assert cmd == "pipx install --force 'blumkin[ocr,xlsx]'"
+
+
+def test_source_checkout_syncs_the_extra(tmp_path: Path) -> None:
+    cmd = extras.install_command(("ocr",), _install(METHOD_SOURCE_CHECKOUT, tmp_path))
+    assert cmd == f"uv sync --project {tmp_path} --extra ocr"
+
+
+def test_a_checkout_path_with_a_quote_stays_one_argument() -> None:
+    path = Path("/work/Sam's/blumkin")
+    cmd = extras.install_command(("ocr",), _install(METHOD_EDITABLE_UV, path))
+    assert shlex.split(cmd) == [
+        "uv",
+        "tool",
+        "install",
+        "-e",
+        "/work/Sam's/blumkin[ocr]",
+        "--force",
+    ]
 
 
 def test_pipx_install_gets_a_pipx_command() -> None:
@@ -71,6 +104,6 @@ def test_report_lists_each_extra_with_what_it_unlocks(monkeypatch) -> None:
 def test_pdf_text_reading_needs_no_extra() -> None:
     import tomllib
 
-    data = tomllib.loads(Path("pyproject.toml").read_text())
+    data = tomllib.loads((Path(__file__).parent.parent / "pyproject.toml").read_text())
     assert any(dep.startswith("pdfplumber") for dep in data["project"]["dependencies"])
     assert data["project"]["optional-dependencies"]["pdf"] == []

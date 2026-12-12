@@ -9,6 +9,7 @@ and means nothing for a non-editable one.
 from __future__ import annotations
 
 import importlib.util
+import shlex
 import shutil
 from dataclasses import dataclass
 
@@ -16,6 +17,7 @@ from blumkin.install_method import (
     METHOD_EDITABLE_PIPX,
     METHOD_EDITABLE_UV,
     METHOD_PIPX,
+    METHOD_SOURCE_CHECKOUT,
     METHOD_UV_TOOL,
     Install,
     detect_install,
@@ -67,19 +69,27 @@ def extras_report() -> list[dict[str, object]]:
 
 
 def install_command(extras: tuple[str, ...], install: Install | None = None) -> str:
-    """The command that adds ``extras`` to the way this blumkin was installed."""
+    """The command that adds ``extras`` to the way this blumkin was installed.
+
+    A forced reinstall keeps only the extras it names, so the extras already installed ride
+    along: adding `ocr` must not quietly drop `xlsx`.
+    """
     found = detect_install() if install is None else install
-    spec = ",".join(extras)
+    wanted = sorted({*extras, *_installed_extras()})
+    spec = ",".join(wanted)
     checkout = str(found.checkout.path) if found.checkout is not None else "."
     if found.method == METHOD_PIPX:
-        return f"pipx install --force 'blumkin[{spec}]'"
+        return f"pipx install --force {shlex.quote(f'blumkin[{spec}]')}"
     if found.method == METHOD_UV_TOOL:
-        return f"uv tool install --force 'blumkin[{spec}]'"
+        return f"uv tool install --force {shlex.quote(f'blumkin[{spec}]')}"
     if found.method == METHOD_EDITABLE_PIPX:
-        return f"pipx install --editable --force '{checkout}[{spec}]'"
+        return f"pipx install --editable --force {shlex.quote(f'{checkout}[{spec}]')}"
     if found.method == METHOD_EDITABLE_UV:
-        return f"uv tool install -e '{checkout}[{spec}]' --force"
-    return f"pip install 'blumkin[{spec}]'"
+        return f"uv tool install -e {shlex.quote(f'{checkout}[{spec}]')} --force"
+    if found.method == METHOD_SOURCE_CHECKOUT:
+        flags = " ".join(f"--extra {name}" for name in wanted)
+        return f"uv sync --project {shlex.quote(checkout)} {flags}"
+    return f"pip install {shlex.quote(f'blumkin[{spec}]')}"
 
 
 def missing_extra_hint(extra: str, *, needs: str) -> str:
@@ -92,3 +102,7 @@ def _module_present(name: str) -> bool:
         return importlib.util.find_spec(name) is not None
     except ImportError, ValueError:
         return False
+
+
+def _installed_extras() -> list[str]:
+    return [extra.name for extra in EXTRAS if all(_module_present(m) for m in extra.modules)]
