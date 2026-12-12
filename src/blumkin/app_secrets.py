@@ -90,11 +90,24 @@ def app_secret_backend(cfg: BlumkinConfig, kind: AppSecretKind) -> Literal["keyr
 
 def read_app_secret(cfg: BlumkinConfig, kind: AppSecretKind) -> str | None:
     """Opt-in keychain read - see the module docstring for the no-fallback contract."""
+    return read_app_secret_or_reason(cfg, kind)[0]
+
+
+def read_app_secret_or_reason(
+    cfg: BlumkinConfig, kind: AppSecretKind
+) -> tuple[str | None, str | None]:
+    """Like ``read_app_secret``, plus why a read that failed failed.
+
+    ``(value, None)`` for a vaulted value, ``(None, None)`` when nothing is vaulted (or there is
+    no keychain to look in), and ``(None, reason)`` when the keychain could not be read (a
+    timeout, a locked or unauthorized keychain, a declined presence prompt). A caller that is
+    about to say "nothing is configured" uses the reason to say "could not be read" instead.
+    """
     if cfg.token_storage == "file":
-        return None
+        return None, None
     keyring_module = secret_store._keyring_module()
     if keyring_module is None:
-        return None
+        return None, None
     account = _account(cfg, kind)
     try:
         keychain_unlock.ensure_unlocked(cfg.keychain_unlock)
@@ -102,9 +115,9 @@ def read_app_secret(cfg: BlumkinConfig, kind: AppSecretKind) -> str | None:
         raw = secret_store._call_keyring_with_timeout(
             keyring_module.get_password, _KEYRING_SERVICE, account
         )
-    except Exception:
-        return None
-    return raw or None
+    except Exception as exc:
+        return None, f"{type(exc).__name__}: {exc}"[:200]
+    return raw or None, None
 
 
 def write_app_secret(cfg: BlumkinConfig, kind: AppSecretKind, value: str) -> None:

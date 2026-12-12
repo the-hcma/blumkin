@@ -1641,6 +1641,8 @@ def _provider_config_hint(message: str) -> str | None:
     remediation there reproduces the exact misleading-hint failure issue #133
     reports, on the Google config path this time (issue #133 review, round 2).
     """
+    if "Could not read the client_id" in message:
+        return None  # the keychain failed; the message already says how to recover
     if "client_id" in message and "google_oauth_client_file" not in message:
         return "Set client_id in ~/.config/blumkin/config.toml then retry."
     return None
