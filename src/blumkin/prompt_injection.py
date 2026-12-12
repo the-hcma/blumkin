@@ -190,8 +190,8 @@ def _is_lone_benign_invisible(texts: list[str]) -> bool:
     """One invisible space (ZWSP, word joiner, BOM) in all of `texts`, not inside a word.
 
     Templates drop a single one next to a postal address or a footer line. Two or more, a bidi
-    control, a zero-width joiner or non-joiner, or one that splits a word (`Ig<ZWSP>nore`, or follows a
-    letter with an accent on it) can hide a payload, so those still count.
+    control, a zero-width joiner or non-joiner, or one that splits a word (`Ig<ZWSP>nore`, or
+    follows a letter with an accent on it) can hide a payload, so those still count.
     """
     marks = [
         (text, index) for text in texts for index, c in enumerate(text) if c in _ZERO_WIDTH_CHARS
