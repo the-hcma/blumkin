@@ -107,3 +107,10 @@ def test_pdf_text_reading_needs_no_extra() -> None:
     data = tomllib.loads((Path(__file__).parent.parent / "pyproject.toml").read_text())
     assert any(dep.startswith("pdfplumber") for dep in data["project"]["dependencies"])
     assert data["project"]["optional-dependencies"]["pdf"] == []
+
+
+def test_keychain_extra_rides_along_off_macos(monkeypatch) -> None:
+    monkeypatch.undo()
+    monkeypatch.setattr(extras.sys, "platform", "linux")
+    monkeypatch.setattr(extras, "_module_present", lambda name: name == "keyring")
+    assert extras._installed_extras() == ["keychain"]

@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib.util
 import shlex
 import shutil
+import sys
 from dataclasses import dataclass
 
 from blumkin.install_method import (
@@ -105,4 +106,8 @@ def _module_present(name: str) -> bool:
 
 
 def _installed_extras() -> list[str]:
-    return [extra.name for extra in EXTRAS if all(_module_present(m) for m in extra.modules)]
+    """Extras whose modules are present, `keychain` included off macOS (its `keyring` is core there)."""
+    names = [extra.name for extra in EXTRAS if all(_module_present(m) for m in extra.modules)]
+    if sys.platform != "darwin" and _module_present("keyring"):
+        names.append("keychain")
+    return names

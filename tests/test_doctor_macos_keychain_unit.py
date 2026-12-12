@@ -747,3 +747,34 @@ def test_stale_mcp_serve_skips_a_launcher_repointed_after_the_process_started(
     )
     installed = datetime(2026, 12, 8, tzinfo=UTC)
     assert agent_processes.stale_mcp_serve_processes([proc], installed_at=installed) == []
+
+
+def test_doctor_lists_the_optional_extras(tmp_path: Path, monkeypatch) -> None:
+    (tmp_path / "config.toml").write_text(_CONFIG)
+    monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(cli, "macos_keychain_missing", lambda cfg: False)
+    rows = [
+        {
+            "installed": False,
+            "missing_binaries": ["tesseract"],
+            "missing_modules": ["pytesseract"],
+            "name": "ocr",
+            "unlocks": "scanned PDFs",
+        },
+        {
+            "installed": True,
+            "missing_binaries": [],
+            "missing_modules": [],
+            "name": "xlsx",
+            "unlocks": "spreadsheets",
+        },
+    ]
+    monkeypatch.setattr(cli, "extras_report", lambda: rows)
+    with patch("blumkin.cli._workspace", return_value=_provider()):
+        as_json = CliRunner().invoke(main, ["doctor", "--json"])
+        as_text = CliRunner().invoke(main, ["doctor"])
+    assert json.loads(as_json.stdout)["extras"] == rows
+    assert "extra: ocr not installed (missing on PATH: tesseract) - unlocks scanned PDFs" in (
+        as_text.stdout
+    )
+    assert "extra: xlsx installed - unlocks spreadsheets" in as_text.stdout
