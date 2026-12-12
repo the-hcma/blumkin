@@ -381,6 +381,15 @@ def _client_add_argv(client: str, scope: Scope, command: str, args: list[str]) -
     return [*base, "--", command, *args]
 
 
+def _with_grok_env(argv: list[str], env: Any) -> list[str]:
+    """``argv`` (a ``grok mcp add``) with ``-e KEY=value`` for each variable, before the ``--``."""
+    if not isinstance(env, dict) or not env:
+        return argv
+    sep = argv.index("--")
+    flags = [part for key, value in env.items() for part in ("-e", f"{key}={value}")]
+    return [*argv[:sep], *flags, *argv[sep:]]
+
+
 def _remove_argv(client: str, scope: Scope) -> list[str]:
     if client == "claude":
         return ["claude", "mcp", "remove", "blumkin", "-s", scope]
@@ -404,12 +413,7 @@ def _restore_previous(plan: ClientPlan) -> bool:
             str(old.get("command", "")),
             [str(a) for a in old.get("args") or []],
         )
-        env = old.get("env")
-        if isinstance(env, dict):  # `-e KEY=value`, one flag per variable, before the `--`
-            sep = argv.index("--")
-            flags = [part for k, v in env.items() for part in ("-e", f"{k}={v}")]
-            argv = [*argv[:sep], *flags, *argv[sep:]]
-        return _run(argv).returncode == 0
+        return _run(_with_grok_env(argv, old.get("env"))).returncode == 0
     if plan.client == "claude":  # add-json puts the exact object back (type / env / ...)
         proc = _run(["claude", "mcp", "add-json", "-s", plan.scope, "blumkin", json.dumps(old)])
     else:
@@ -452,6 +456,10 @@ def _apply_cli(plan: ClientPlan, binary: str) -> str:
                 hint=f"Run `{' '.join(remove)}` to see the error.",
             )
     add = _client_add_argv(plan.client, plan.scope, binary, plan.desired["args"])
+    if plan.client == "grok" and plan.current is not None:
+        # An update keeps the entry's environment (BLUMKIN_CONFIG_DIR, say): it decides which
+        # accounts the server sees.
+        add = _with_grok_env(add, plan.current.get("env"))
     proc = _run(add)
     if proc.returncode != 0:
         message = f"{plan.label}: `{plan.client} mcp add` failed"

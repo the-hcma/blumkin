@@ -1117,3 +1117,24 @@ def test_grok_entry_with_settings_blumkin_cannot_recreate_is_not_replaced(
     with pytest.raises(mi.McpInstallError, match="startup_timeout_sec"):
         mi.apply_plan(plan, binary="blumkin")
     assert fake_subprocess == []  # nothing was removed
+
+
+def test_grok_update_keeps_the_existing_environment(
+    home: Path, all_clients: None, fake_subprocess: list[list[str]]
+) -> None:
+    path = home / ".grok" / "config.toml"
+    path.parent.mkdir()
+    path.write_text(
+        '[mcp_servers.blumkin]\ncommand = "blumkin"\nargs = ["mcp", "serve"]\n'
+        '[mcp_servers.blumkin.env]\nBLUMKIN_CONFIG_DIR = "/tmp/cfg"\n'
+    )
+    (plan,) = mi.build_plan(
+        clients=["grok"], scope="user", binary="blumkin", serve=mi.ServeSpec(), cwd=home
+    )
+    assert plan.action == "update"
+    assert mi.apply_plan(plan, binary="blumkin") == "updated"
+    add = fake_subprocess[-1]
+    assert add[:6] == ["grok", "mcp", "add", "--scope", "user", "blumkin"]
+    sep = add.index("--")
+    assert add[6:sep] == ["-e", "BLUMKIN_CONFIG_DIR=/tmp/cfg"]
+    assert add[sep:] == ["--", "blumkin", "mcp", "serve", "--tool-names", "underscore"]
