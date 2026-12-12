@@ -1146,3 +1146,25 @@ def test_underscore_names_also_rewrite_the_ids_inside_tool_descriptions() -> Non
             assert other not in text or other.replace(".", "_") == other, (tool.name, other)
     cancel = next(t for t in renamed if t.name == "calendar_cancel")
     assert "calendar_get" in (cancel.description or "")
+
+
+def test_rename_ids_never_half_renames_a_longer_id() -> None:
+    from blumkin.mcp_server import _rename_ids
+
+    ids = ["mail.attachments", "mail.inbox"]
+    assert _rename_ids("see mail.attachments.download then mail.inbox.", ids, "underscore") == (
+        "see mail.attachments.download then mail_inbox."
+    )
+    assert _rename_ids("x mail.attachments, y", ids, "underscore") == "x mail_attachments, y"
+
+
+def test_read_only_underscore_server_leaves_no_dotted_id_in_a_description() -> None:
+    all_ids = {t.name for t in _list_tools().values()}
+    server = build_server(read_only=True, tool_names="underscore")
+    tools = _drive_server(server, lambda c: c.list_tools()).tools
+    assert tools
+    for tool in tools:
+        text = tool.description or ""
+        for tool_id in all_ids:
+            if "." in tool_id:
+                assert tool_id not in text, (tool.name, tool_id)

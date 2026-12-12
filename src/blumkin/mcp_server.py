@@ -90,7 +90,9 @@ def _rename_ids(text: str, ids: list[str], style: str) -> str:
         return text
     pattern = "|".join(re.escape(i) for i in sorted(ids, key=len, reverse=True))
     return re.sub(
-        rf"(?<![\w.-])(?:{pattern})(?![\w-])", lambda m: tool_wire_name(m.group(), style), text
+        rf"(?<![\w.-])(?:{pattern})(?![\w-]|\.[\w-])",
+        lambda m: tool_wire_name(m.group(), style),
+        text,
     )
 
 
@@ -149,10 +151,6 @@ def _client_tool(tool: types.Tool, style: str, rewrite: Callable[[str], str]) ->
     )
 
 
-def names_of(tools: list[types.Tool]) -> list[str]:
-    return [tool.name for tool in tools]
-
-
 def build_server(
     *,
     profile: str | None = None,
@@ -185,7 +183,10 @@ def build_server(
     by_wire = {tool_wire_name(tool.name, tool_names): tool.name for tool in tools}
     if len(by_wire) != len(tools):
         raise ValueError(f"--tool-names {tool_names}: two tools would share a name")
-    all_ids = [*names_of(tools), _PROFILES_LIST_TOOL]
+    # Every id a text could name, not only the listed ones: `--read-only` or `--only` drop a tool
+    # from the list but a description may still point at it.
+    all_ids = [s["id"] for s in skills_catalog()["skills"] if s["id"] not in _EXCLUDED]
+    all_ids.append(_PROFILES_LIST_TOOL)
 
     def client_text(text: str) -> str:
         return _rename_ids(text, all_ids, tool_names)
