@@ -324,6 +324,11 @@ from blumkin.skills.channel_files import (
     format_channel_files_list_human,
     format_channel_files_mkdir_human,
 )
+from blumkin.skills.channel_manage import (
+    format_channel_create_human,
+    format_member_change_human,
+    format_members_human,
+)
 from blumkin.skills.chat import (
     format_attachments_download_human as format_chat_attachments_download_human,
 )
@@ -9531,6 +9536,221 @@ def channel_files_mkdir_cmd(
             "yes": yes,
         },
         human=format_channel_files_mkdir_human,
+        as_json_flag=as_json_flag,
+    )
+
+
+_TEAM_OPT = click.option("--team", required=True, help="Name or id of a team you belong to.")
+_CHANNEL_OPT = click.option("--channel", "channel_name", required=True, help="Channel name or id.")
+_USER_OPT = click.option(
+    "--user",
+    required=True,
+    help="User id or sign-in name (UPN); remove and set-role also match a member's email.",
+)
+_DRY_RUN_OPT = click.option(
+    "--dry-run", "dry_run", is_flag=True, help="Say what would change; change nothing."
+)
+_YES_OPT = click.option(
+    "--yes", is_flag=True, help="Confirm the change (not needed with --dry-run)."
+)
+_JSON_OPT = click.option(
+    "--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout."
+)
+
+
+@channel.command("create", epilog=help_text.CHANNEL_CREATE_EPILOG)
+@_TEAM_OPT
+@click.option("--name", required=True, help="Display name of the new channel.")
+@click.option("--description", default=None, help="Optional description.")
+@click.option(
+    "--kind",
+    type=click.Choice(["standard", "private"]),
+    default="standard",
+    show_default=True,
+    help="A private channel has its own member list.",
+)
+@click.option("--owner", default=None, help="Private only: owner's user id or UPN (default: you).")
+@_DRY_RUN_OPT
+@_YES_OPT
+@_JSON_OPT
+@click.pass_context
+def channel_create_cmd(
+    ctx: click.Context,
+    team: str,
+    name: str,
+    description: str | None,
+    kind: str,
+    owner: str | None,
+    dry_run: bool,
+    yes: bool,
+    as_json_flag: bool,
+) -> None:
+    """Create a channel in a team (needs channel_manage_scopes = true)."""
+    _dispatch(
+        ctx,
+        "channel.create",
+        {
+            "team": team,
+            "name": name,
+            "description": description,
+            "kind": kind,
+            "owner": owner,
+            "dry_run": dry_run,
+            "yes": yes,
+        },
+        human=format_channel_create_human,
+        as_json_flag=as_json_flag,
+    )
+
+
+@channel.group("members", epilog=help_text.CHANNEL_MEMBERS_EPILOG)
+def channel_members_group() -> None:
+    """List the members of a channel, add or remove one, or change a role.
+
+    Needs `channel_manage_scopes = true` (Channel.Create, ChannelMember.ReadWrite.All and
+    TeamMember.Read.All, which may need tenant admin consent).
+    """
+
+
+@channel_members_group.command("list", epilog=help_text.CHANNEL_MEMBERS_LIST_EPILOG)
+@_TEAM_OPT
+@_CHANNEL_OPT
+@_JSON_OPT
+@click.pass_context
+def channel_members_list_cmd(
+    ctx: click.Context, team: str, channel_name: str, as_json_flag: bool
+) -> None:
+    """List a channel's members with their roles."""
+    _dispatch(
+        ctx,
+        "channel.members.list",
+        {"team": team, "channel": channel_name},
+        human=format_members_human,
+        as_json_flag=as_json_flag,
+    )
+
+
+@channel_members_group.command("add", epilog=help_text.CHANNEL_MEMBERS_ADD_EPILOG)
+@_TEAM_OPT
+@_CHANNEL_OPT
+@_USER_OPT
+@click.option(
+    "--role",
+    type=click.Choice(["member", "owner"]),
+    default="member",
+    show_default=True,
+    help="Role to give the person.",
+)
+@_DRY_RUN_OPT
+@_YES_OPT
+@_JSON_OPT
+@click.pass_context
+def channel_members_add_cmd(
+    ctx: click.Context,
+    team: str,
+    channel_name: str,
+    user: str,
+    role: str,
+    dry_run: bool,
+    yes: bool,
+    as_json_flag: bool,
+) -> None:
+    """Add a person to a channel (a guest must already be in the team)."""
+    _dispatch(
+        ctx,
+        "channel.members.add",
+        {
+            "team": team,
+            "channel": channel_name,
+            "user": user,
+            "role": role,
+            "dry_run": dry_run,
+            "yes": yes,
+        },
+        human=format_member_change_human,
+        as_json_flag=as_json_flag,
+    )
+
+
+@channel_members_group.command("remove", epilog=help_text.CHANNEL_MEMBERS_REMOVE_EPILOG)
+@_TEAM_OPT
+@_CHANNEL_OPT
+@_USER_OPT
+@_DRY_RUN_OPT
+@_YES_OPT
+@_JSON_OPT
+@click.pass_context
+def channel_members_remove_cmd(
+    ctx: click.Context,
+    team: str,
+    channel_name: str,
+    user: str,
+    dry_run: bool,
+    yes: bool,
+    as_json_flag: bool,
+) -> None:
+    """Remove a member from a channel."""
+    _dispatch(
+        ctx,
+        "channel.members.remove",
+        {"team": team, "channel": channel_name, "user": user, "dry_run": dry_run, "yes": yes},
+        human=format_member_change_human,
+        as_json_flag=as_json_flag,
+    )
+
+
+@channel_members_group.command("set-role", epilog=help_text.CHANNEL_MEMBERS_SET_ROLE_EPILOG)
+@_TEAM_OPT
+@_CHANNEL_OPT
+@_USER_OPT
+@click.option("--role", type=click.Choice(["member", "owner"]), required=True, help="The new role.")
+@_DRY_RUN_OPT
+@_YES_OPT
+@_JSON_OPT
+@click.pass_context
+def channel_members_set_role_cmd(
+    ctx: click.Context,
+    team: str,
+    channel_name: str,
+    user: str,
+    role: str,
+    dry_run: bool,
+    yes: bool,
+    as_json_flag: bool,
+) -> None:
+    """Make a channel member an owner or a plain member."""
+    _dispatch(
+        ctx,
+        "channel.members.set-role",
+        {
+            "team": team,
+            "channel": channel_name,
+            "user": user,
+            "role": role,
+            "dry_run": dry_run,
+            "yes": yes,
+        },
+        human=format_member_change_human,
+        as_json_flag=as_json_flag,
+    )
+
+
+@team.group("members", epilog=help_text.TEAM_MEMBERS_EPILOG)
+def team_members_group() -> None:
+    """Read a team's own members (needs channel_manage_scopes = true)."""
+
+
+@team_members_group.command("list", epilog=help_text.TEAM_MEMBERS_LIST_EPILOG)
+@_TEAM_OPT
+@_JSON_OPT
+@click.pass_context
+def team_members_list_cmd(ctx: click.Context, team: str, as_json_flag: bool) -> None:
+    """List a team's members with their roles; guests are marked `guest`."""
+    _dispatch(
+        ctx,
+        "team.members.list",
+        {"team": team},
+        human=format_members_human,
         as_json_flag=as_json_flag,
     )
 

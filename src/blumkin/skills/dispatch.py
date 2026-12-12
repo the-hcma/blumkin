@@ -27,6 +27,7 @@ from blumkin.read_state import record_read, seconds_since_read
 from blumkin.skills import (
     CHANNEL_EDIT_SKILLS,
     CHANNEL_FILES_SKILLS,
+    CHANNEL_MANAGE_SKILLS,
     CHANNEL_SKILLS,
     CHANNEL_WRITE_SKILLS,
     CONFIG_SKILLS,
@@ -226,6 +227,17 @@ _CHANNEL_FILES_HINT = (
     "granted it (a Microsoft-owned app such as the Azure CLI cannot), use an app registration "
     "of your own. "
     "Channels are Microsoft Teams only."
+)
+_CHANNEL_MANAGE_MESSAGE = (
+    "channel create / members and team members need the Teams scopes Channel.Create, "
+    "ChannelMember.ReadWrite.All and TeamMember.Read.All (plus the channel read scopes), which "
+    "are off. They may need tenant admin consent."
+)
+_CHANNEL_MANAGE_HINT = (
+    "Set channel_manage_scopes = true in config.toml once the tenant admin has consented to "
+    "Channel.Create, ChannelMember.ReadWrite.All and TeamMember.Read.All, delete the token "
+    "cache and auth record, then run `blumkin auth login`. Nothing was sent to Graph. Channels "
+    "are Microsoft Teams only."
 )
 _CHANNEL_WRITE_HINT = (
     "Set channel_write_scopes = true in config.toml, delete the token cache and auth record, "
@@ -576,6 +588,18 @@ _PREPROCESSORS: dict[str, Callable[[dict[str, Any], dict[str, Any], BlumkinConfi
 # --------------------------------------------------------------------------- gates
 
 
+# Skills whose ``--dry-run`` changes nothing, so it needs no ``--yes``.
+_DRY_RUN_SKIPS_CONSENT: frozenset[str] = frozenset(
+    {
+        "channel.create",
+        "channel.members.add",
+        "channel.members.remove",
+        "channel.members.set-role",
+        "tasks.delete",
+    }
+)
+
+
 def _consent_mode(skill_id: str, spec_args: list[dict[str, Any]]) -> str:
     if skill_id == "mail.auto-reply":
         return "auto_reply"
@@ -633,6 +657,15 @@ def _run_gates(
     ):
         raise ScopeAddonDisabledError(_CHANNEL_FILES_MESSAGE, hint=_CHANNEL_FILES_HINT)
 
+    # creating a channel and managing members need their own toggle (issue #942).
+    if (
+        skill_id in CHANNEL_MANAGE_SKILLS
+        and config.provider is ProviderKind.MICROSOFT
+        and config.account_type != "personal"
+        and not config.channel_manage_scopes
+    ):
+        raise ScopeAddonDisabledError(_CHANNEL_MANAGE_MESSAGE, hint=_CHANNEL_MANAGE_HINT)
+
     # drive skills reuse the same Microsoft grant (Files.ReadWrite via docs_scopes);
     # Google carries `drive` in its standard scope set (fail-fast in get_credentials).
     if (
@@ -663,7 +696,7 @@ def _run_gates(
     mode = _consent_mode(skill_id, spec_args)
     if (
         mode == "always"
-        and not (skill_id == "tasks.delete" and arguments.get("dry_run"))
+        and not (arguments.get("dry_run") is True and skill_id in _DRY_RUN_SKIPS_CONSENT)
         and not _consent_given(arguments)
     ):
         raise ConsentRequiredError("--yes is required for this command", hint=_YES_HINT_DEFAULT)
