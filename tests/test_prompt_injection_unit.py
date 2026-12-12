@@ -297,6 +297,20 @@ def test_other_surfaces_keep_flagging_a_lone_zero_width_space() -> None:
     assert scan_for_injection("Acme, 1 Main St\u200b, Springfield", location="x").matched is True
 
 
+def test_a_lone_space_in_a_link_label_keeps_the_unsafe_link_finding() -> None:
+    families = {f["family"] for f in _mail_findings_of("[\u200b](javascript:alert(1))")}
+    assert families == {FAMILY_LINK_LABEL_MISMATCH}
+    assert FAMILY_ZERO_WIDTH_CHARS not in families
+
+
+def test_a_space_after_an_accented_letter_is_still_inside_the_word() -> None:
+    assert _mail(subject=None, body="Cafe\u0301\u200bteria menu") is not None
+
+
+def test_one_space_in_the_subject_and_another_in_the_body_still_count() -> None:
+    assert _mail(subject="Invoice\u200b due", body="Pay\u200b now") is not None
+
+
 def _mail(*, subject: str | None, body: str | None) -> dict[str, Any] | None:
     return scan_mail_message(subject=subject, body=body)
 

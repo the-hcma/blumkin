@@ -145,18 +145,20 @@ def format_injection_warning_banner(warning: dict[str, Any] | None) -> list[str]
 def scan_mail_message(*, subject: str | None, body: str | None) -> dict[str, Any] | None:
     """Scan a mail message's subject + body for prompt injection.
 
-    A lone invisible space beside whitespace or punctuation (a template's footer address line)
-    is not reported; see `_is_lone_benign_invisible`.
-
     Shared by every mail provider (`skills/mail.py` for Microsoft Graph,
     `providers/google/mail.py` for Gmail) so `mail get` carries the same
     `injection_warning` payload shape regardless of provider.
+
+    One invisible space in the whole message, beside whitespace or punctuation (a template's
+    footer address line), is not reported; see `_is_lone_benign_invisible`. Every other finding
+    is kept, so the text is scanned as it arrived and only that one finding is dropped.
     """
+    fields = [(text, place) for text, place in ((subject, "subject"), (body, "body")) if text]
     findings: list[InjectionFinding] = []
-    if subject:
-        findings.extend(_mail_findings(subject, location="subject"))
-    if body:
-        findings.extend(_mail_findings(body, location="body"))
+    for text, place in fields:
+        findings.extend(scan_for_injection(text, location=place).findings)
+    if _is_lone_benign_invisible([text for text, _place in fields]):
+        findings = [f for f in findings if f.family != FAMILY_ZERO_WIDTH_CHARS]
     return InjectionScanResult(matched=bool(findings), findings=findings).to_payload()
 
 
@@ -179,20 +181,29 @@ def scan_for_injection(text: str, *, location: str) -> InjectionScanResult:
     return InjectionScanResult(matched=bool(findings), findings=findings)
 
 
-def _is_lone_benign_invisible(text: str) -> bool:
-    """One invisible space (ZWSP, word joiner, BOM) not between two letters or digits.
+def _in_word(char: str) -> bool:
+    """A letter or digit, or a combining mark attached to one."""
+    return bool(char) and (char.isalnum() or unicodedata.category(char).startswith("M"))
+
+
+def _is_lone_benign_invisible(texts: list[str]) -> bool:
+    """One invisible space (ZWSP, word joiner, BOM) in all of `texts`, not inside a word.
 
     Templates drop a single one next to a postal address or a footer line. Two or more, a bidi
-    control, a joiner or non-joiner, or one that splits a word (`Ig\u200bnore`) can hide a
-    payload, so those still count.
+    control, a joiner or non-joiner, or one that splits a word (`Ig<ZWSP>nore`, or follows a
+    letter with an accent on it) can hide a payload, so those still count.
     """
-    marks = [index for index, char in enumerate(text) if char in _ZERO_WIDTH_CHARS]
-    if len(marks) != 1 or text[marks[0]] not in _LONE_OK_CHARS:
+    marks = [
+        (text, index) for text in texts for index, c in enumerate(text) if c in _ZERO_WIDTH_CHARS
+    ]
+    if len(marks) != 1:
         return False
-    index = marks[0]
+    text, index = marks[0]
+    if text[index] not in _LONE_OK_CHARS:
+        return False
     before = text[index - 1] if index > 0 else ""
     after = text[index + 1] if index + 1 < len(text) else ""
-    return not (before.isalnum() and after.isalnum())
+    return not (_in_word(before) and _in_word(after))
 
 
 def _label_domain_mismatches_host(label_domain: str, url: str) -> bool:
@@ -209,13 +220,6 @@ def _label_domain_mismatches_host(label_domain: str, url: str) -> bool:
     host = host.removeprefix("www.")
     label_domain = label_domain.removeprefix("www.")
     return host != label_domain and not host.endswith(f".{label_domain}")
-
-
-def _mail_findings(text: str, *, location: str) -> list[InjectionFinding]:
-    """The findings for one mail field, without a lone benign invisible space."""
-    if _is_lone_benign_invisible(text):
-        text = "".join(char for char in text if char not in _ZERO_WIDTH_CHARS)
-    return scan_for_injection(text, location=location).findings
 
 
 def _scan_base64_near_trigger(text: str, *, location: str) -> list[InjectionFinding]:
