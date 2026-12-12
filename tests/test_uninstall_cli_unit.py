@@ -295,6 +295,47 @@ def test_cli_uninstall_mcp_specific_flags_target_each_client(monkeypatch) -> Non
     assert calls == ["mcp:copilot:user"]
 
 
+def test_cli_uninstall_mcp_grok_flag_targets_grok(monkeypatch) -> None:
+    calls = _wire(monkeypatch)
+    plan = _plan()
+    monkeypatch.setattr(
+        un,
+        "build_plan",
+        lambda **kwargs: un.Plan(
+            agent=plan.agent,
+            config=plan.config,
+            keyring=plan.keyring,
+            mcp=(
+                un.Target(
+                    category="mcp",
+                    client="grok",
+                    detail="grok user",
+                    label="grok user",
+                    present=True,
+                    scope="user",
+                ),
+                un.Target(
+                    category="mcp",
+                    client="claude",
+                    detail="claude user",
+                    label="claude user",
+                    present=True,
+                    scope="user",
+                ),
+            ),
+            package=plan.package,
+            _install=plan._install,
+            _keyring_probe_error=plan._keyring_probe_error,
+            _profiles=plan._profiles,
+        ),
+    )
+
+    result = _invoke(["uninstall", "--mcp-grok", "--yes", "--json"])
+
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    assert calls == ["mcp:grok:user"]
+
+
 def test_cli_uninstall_mcp_failure_sets_ok_false_and_exit_other(monkeypatch) -> None:
     def _remove_mcp(client: str, scope: un.Scope, *, cwd: Path | None = None) -> un.Outcome:
         return un.Outcome(

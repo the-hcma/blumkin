@@ -334,6 +334,35 @@ def test_grok_failed_add_restores_the_previous_entry(
     ]  # fmt: skip
 
 
+def test_grok_failed_add_restores_the_previous_environment_too(
+    home: Path, all_clients: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = home / ".grok" / "config.toml"
+    path.parent.mkdir()
+    path.write_text(
+        '[mcp_servers.blumkin]\ncommand = "/old/blumkin"\nargs = ["mcp", "serve"]\n'
+        '[mcp_servers.blumkin.env]\nBLUMKIN_CONFIG_DIR = "/tmp/cfg"\n'
+    )
+    calls: list[list[str]] = []
+
+    def _run(cmd: list[str], **_kw: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(list(cmd))
+        failing = cmd[:3] == ["grok", "mcp", "add"] and "--tool-names" in cmd
+        return subprocess.CompletedProcess(cmd, 1 if failing else 0, stdout="", stderr="boom")
+
+    monkeypatch.setattr(mi.subprocess, "run", _run)
+    (plan,) = mi.build_plan(
+        clients=["grok"], scope="user", binary="blumkin", serve=mi.ServeSpec(), cwd=home
+    )
+    with pytest.raises(mi.McpInstallError):
+        mi.apply_plan(plan, binary="blumkin")
+    restore = calls[-1]
+    assert restore[:6] == ["grok", "mcp", "add", "--scope", "user", "blumkin"]
+    sep = restore.index("--")
+    assert restore[6:sep] == ["-e", "BLUMKIN_CONFIG_DIR=/tmp/cfg"]
+    assert restore[sep:] == ["--", "/old/blumkin", "mcp", "serve"]
+
+
 def test_grok_remove_goes_through_grok_mcp_remove(
     home: Path, all_clients: None, fake_subprocess: list[list[str]]
 ) -> None:

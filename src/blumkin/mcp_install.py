@@ -398,13 +398,18 @@ def _remove_argv(client: str, scope: Scope) -> list[str]:
 def _restore_previous(plan: ClientPlan) -> bool:
     """Re-register the entry `plan.current`, preserving its keys. Returns success."""
     old = plan.current or {}
-    if plan.client == "grok":  # command and args only: `grok mcp add` is the one way in
+    if plan.client == "grok":
         argv = _client_add_argv(
             "grok",
             plan.scope,
             str(old.get("command", "")),
             [str(a) for a in old.get("args") or []],
         )
+        env = old.get("env")
+        if isinstance(env, dict):  # `-e KEY=value`, one flag per variable, before the `--`
+            sep = argv.index("--")
+            flags = [part for k, v in env.items() for part in ("-e", f"{k}={v}")]
+            argv = [*argv[:sep], *flags, *argv[sep:]]
         return _run(argv).returncode == 0
     if plan.client == "claude":  # add-json puts the exact object back (type / env / ...)
         proc = _run(["claude", "mcp", "add-json", "-s", plan.scope, "blumkin", json.dumps(old)])
@@ -512,7 +517,7 @@ def _apply_file(plan: ClientPlan) -> str:
     return "added" if plan.action == "add" else "updated"
 
 
-def _toml_parses(path: Path) -> bool:
+def toml_parses(path: Path) -> bool:
     """Whether ``path`` is absent or a readable TOML file (a malformed one is not "absent")."""
     if not path.is_file():
         return True
@@ -542,7 +547,7 @@ def remove_entry(client: str, scope: Scope, cwd: Path) -> Literal["removed", "ab
     if client == "grok":
         # Grok's config is TOML, which the JSON merge-out below cannot edit: only its own
         # `mcp remove` may change it.
-        if current_entry(client, scope, cwd) is None and _toml_parses(path):
+        if current_entry(client, scope, cwd) is None and toml_parses(path):
             return "absent"
         if not use_cli:
             raise McpInstallError(

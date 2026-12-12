@@ -290,6 +290,34 @@ def test_underscore_names_dispatch_to_the_same_skill() -> None:
     assert dotted.structured_content["error"] == "not_found"
 
 
+def test_underscore_names_word_instructions_and_errors_with_the_names_the_client_calls() -> None:
+    profiles = [
+        {"name": "a", "provider": "google", "email": "a@x.y", "tags": [], "is_default": False},
+        {"name": "b", "provider": "microsoft", "email": "b@x.y", "tags": [], "is_default": True},
+    ]
+    with patch("blumkin.mcp_server._safe_list_profiles", return_value=profiles):
+        server = build_server(tool_names="underscore")
+        dotted = build_server()
+    assert "`profiles.list`" in (dotted.instructions or "")
+    text = server.instructions or ""
+    assert "`profiles_list`" in text
+    assert "profiles.list" not in text
+
+    with (
+        patch("blumkin.mcp_server._safe_list_profiles", return_value=profiles),
+        patch("blumkin.mcp_server.load_config", return_value=_CFG),
+    ):
+        missing = _drive_server(server, lambda c: c.call_tool("mail_inbox", {}))
+        wrong = _drive_server(
+            server, lambda c: c.call_tool("calendar_create", {"profile": "a", "attendees": ["x"]})
+        )
+    assert "profiles_list" in missing.structured_content["message"]
+    assert "profiles.list" not in missing.structured_content["message"]
+    assert "calendar_update" in wrong.structured_content["hint"]
+    assert "calendar.update" not in wrong.structured_content["hint"]
+    assert wrong.structured_content["message"].startswith("calendar_create ")
+
+
 def test_cli_mcp_serve_passes_tool_names() -> None:
     from click.testing import CliRunner
 
@@ -300,7 +328,8 @@ def test_cli_mcp_serve_passes_tool_names() -> None:
         r = CliRunner().invoke(main, ["mcp", "serve", "--tool-names", "underscore"])
         assert r.exit_code == 0, r.output
         assert captured["tool_names"] == "underscore"
-        CliRunner().invoke(main, ["mcp", "serve"])
+        default = CliRunner().invoke(main, ["mcp", "serve"])
+        assert default.exit_code == 0, default.output
         assert captured["tool_names"] == "dotted"
 
 

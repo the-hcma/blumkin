@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import difflib
 import json
+import re
 import threading
 import time
 import tomllib
@@ -83,6 +84,16 @@ _JSON_TYPE = {
 }
 
 
+def _rename_ids(text: str, ids: list[str], style: str) -> str:
+    """``text`` with each tool id in it written the way a client of this ``style`` calls it."""
+    if style == "dotted" or not text:
+        return text
+    pattern = "|".join(re.escape(i) for i in sorted(ids, key=len, reverse=True))
+    return re.sub(
+        rf"(?<![\w.-])(?:{pattern})(?![\w-])", lambda m: tool_wire_name(m.group(), style), text
+    )
+
+
 def tool_wire_name(tool_id: str, style: str = "dotted") -> str:
     """The name a client sees for ``tool_id``: the id itself, or with underscores for dots."""
     return tool_id.replace(".", "_") if style == "underscore" else tool_id
@@ -121,6 +132,10 @@ def build_tools(
     return tools
 
 
+def names_of(tools: list[types.Tool]) -> list[str]:
+    return [tool.name for tool in tools]
+
+
 def build_server(
     *,
     profile: str | None = None,
@@ -153,6 +168,11 @@ def build_server(
     by_wire = {tool_wire_name(tool.name, tool_names): tool.name for tool in tools}
     if len(by_wire) != len(tools):
         raise ValueError(f"--tool-names {tool_names}: two tools would share a name")
+    all_ids = [*names_of(tools), _PROFILES_LIST_TOOL]
+
+    def client_text(text: str) -> str:
+        return _rename_ids(text, all_ids, tool_names)
+
     listed = [
         tool.model_copy(update={"name": wire}) if wire != tool.name else tool
         for tool in tools
@@ -172,6 +192,9 @@ def build_server(
     async def on_list_tools(_ctx: Any, _params: Any) -> types.ListToolsResult:
         return types.ListToolsResult(tools=listed)
 
+    def error_result(exc: BaseException) -> types.CallToolResult:
+        return _error_result(exc, rewrite=client_text)
+
     async def on_call_tool(_ctx: Any, params: Any) -> types.CallToolResult:
         if stale_check is not None:
             # Off the event-loop thread (`asyncio.to_thread`): `stale_check`
@@ -187,16 +210,16 @@ def build_server(
                 # actual failure mode (its in-memory socket/agent state no
                 # longer matches reality) previously surfaced misleadingly as
                 # `auth_required` instead of "restart me".
-                return _error_result(stale_error)
+                return error_result(stale_error)
         tool_id = by_wire.get(params.name, "")  # a name this server did not list is unknown
         if tool_id == _PROFILES_LIST_TOOL and _PROFILES_LIST_TOOL in names:
             if params.arguments:
-                return _error_result(
+                return error_result(
                     _unknown_argument_error(_PROFILES_LIST_TOOL, sorted(params.arguments), set())
                 )
             return _profiles_list_result(profiles, pinned_name=profile)
         if tool_id not in names:
-            return _error_result(LookupError(f"unknown tool: {params.name}"))
+            return error_result(LookupError(f"unknown tool: {params.name}"))
         args: dict[str, Any] = dict(params.arguments or {})
         # Per-call account selection (issue #227): a pinned server ignores it, a
         # multi-account server requires it, a single-account server may omit it.
@@ -208,23 +231,23 @@ def build_server(
                 names=profile_names,
             )
         except ValueError as exc:
-            return _error_result(exc)
+            return error_result(exc)
         # `yes` is the internal consent token; a client consents via `confirm`.
         # An inbound `yes` (e.g. `"yes": "false"`, truthy) would smuggle past the gate.
         if "yes" in args:
-            return _error_result(ValueError("pass `confirm`, not `yes`, to consent"))
+            return error_result(ValueError("pass `confirm`, not `yes`, to consent"))
         # An argument the skill does not declare would be dropped and the call would still
         # succeed (issue #456: attendees, end and teams on calendar.create): refuse it.
         unknown = _unknown_arguments(args, tool_props[tool_id])
         if unknown:
-            return _error_result(_unknown_argument_error(tool_id, unknown, tool_props[tool_id]))
+            return error_result(_unknown_argument_error(tool_id, unknown, tool_props[tool_id]))
         # The low-level Server does not type-check arguments against the schema, so
         # a model can send `"confirm": "false"` (truthy) or `"enable": "false"`.
         # Every property advertised as boolean must arrive as a real JSON bool -
         # `bool("false")` must never become a silent yes or a flipped flag.
         for key, value in args.items():
             if key in bool_props[tool_id] and not isinstance(value, bool):
-                return _error_result(ValueError(f"`{key}` must be a JSON boolean (true or false)"))
+                return error_result(ValueError(f"`{key}` must be a JSON boolean (true or false)"))
         if "confirm" in args:
             args["yes"] = args.pop("confirm")
         if "on" in args:
@@ -233,7 +256,7 @@ def build_server(
         try:
             payload = await run_skill(tool_id, args, config=load_config(profile=selected_profile))
         except Exception as exc:  # noqa: BLE001 - classify_exception owns the taxonomy
-            return _error_result(exc)
+            return error_result(exc)
         return types.CallToolResult(
             content=[types.TextContent(type="text", text=json.dumps(payload))],
             structured_content=payload,
@@ -242,7 +265,7 @@ def build_server(
     return Server(
         "blumkin",
         version=build_version(),
-        instructions=_server_instructions(profiles, pinned_name=profile),
+        instructions=client_text(_server_instructions(profiles, pinned_name=profile) or "") or None,
         on_list_tools=on_list_tools,
         on_call_tool=on_call_tool,
     )
@@ -300,13 +323,16 @@ def _annotations(skill: dict[str, Any]) -> types.ToolAnnotations:
     )
 
 
-def _error_result(exc: BaseException) -> types.CallToolResult:
+def _error_result(
+    exc: BaseException, *, rewrite: Callable[[str], str] = lambda text: text
+) -> types.CallToolResult:
+    """The tool-call error for ``exc``, its tool ids worded by ``rewrite`` for this client."""
     info = classify_exception(exc)
-    body: dict[str, Any] = {"ok": False, "error": info.slug, "message": info.message}
+    body: dict[str, Any] = {"ok": False, "error": info.slug, "message": rewrite(info.message)}
     if info.hint:
-        body["hint"] = info.hint
+        body["hint"] = rewrite(info.hint)
     if info.agent_instructions:
-        body["agent_instructions"] = info.agent_instructions
+        body["agent_instructions"] = rewrite(info.agent_instructions)
     if info.retry_after_seconds is not None:
         body["retry_after_seconds"] = info.retry_after_seconds
     return types.CallToolResult(
