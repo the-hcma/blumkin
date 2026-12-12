@@ -1178,3 +1178,23 @@ def test_rename_ids_leaves_an_email_that_starts_with_a_tool_id_alone() -> None:
         "a mail.inbox@example.com and mail_inbox"
     )
     assert _rename_ids("x@mail.inbox", ids, "underscore") == "x@mail.inbox"
+
+
+def test_underscore_names_never_rewrite_profile_names() -> None:
+    profiles = [
+        {"name": "mail.inbox", "provider": "google", "email": "m@x.y", "tags": [], "is_default": 0},
+        {"name": "work", "provider": "microsoft", "email": "w@x.y", "tags": [], "is_default": 1},
+    ]
+    with (
+        patch("blumkin.mcp_server._safe_list_profiles", return_value=profiles),
+        patch("blumkin.mcp_server.load_config", return_value=_CFG),
+    ):
+        server = build_server(tool_names="underscore")
+        tools = _drive_server(server, lambda c: c.list_tools()).tools
+        missing = _drive_server(server, lambda c: c.call_tool("mail_inbox", {}))
+    assert "mail.inbox (google" in (server.instructions or "")
+    assert "`profiles_list`" in (server.instructions or "")
+    inbox = next(t for t in tools if t.name == "mail_inbox")
+    assert "mail.inbox (google" in inbox.input_schema["properties"]["profile"]["description"]
+    assert "mail.inbox" in missing.structured_content["message"]  # the profile, listed as given
+    assert "profiles_list" in missing.structured_content["message"]

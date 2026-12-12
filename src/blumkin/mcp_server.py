@@ -207,8 +207,9 @@ def build_server(
     async def on_list_tools(_ctx: Any, _params: Any) -> types.ListToolsResult:
         return types.ListToolsResult(tools=listed)
 
-    def error_result(exc: BaseException) -> types.CallToolResult:
-        return _error_result(exc, rewrite=client_text)
+    # Only fixed text is reworded: tool descriptions and the hint for a known wrong guess. Profile
+    # names, emails and anything a skill put in a message are data and are never rewritten.
+    profiles_tool = tool_wire_name(_PROFILES_LIST_TOOL, tool_names)
 
     async def on_call_tool(_ctx: Any, params: Any) -> types.CallToolResult:
         if stale_check is not None:
@@ -225,12 +226,12 @@ def build_server(
                 # actual failure mode (its in-memory socket/agent state no
                 # longer matches reality) previously surfaced misleadingly as
                 # `auth_required` instead of "restart me".
-                return error_result(stale_error)
+                return _error_result(stale_error)
         tool_id = by_wire.get(params.name, "")  # a name this server did not list is unknown
         if tool_id == _PROFILES_LIST_TOOL and _PROFILES_LIST_TOOL in names:
             if params.arguments:
-                return error_result(
-                    _unknown_argument_error(_PROFILES_LIST_TOOL, sorted(params.arguments), set())
+                return _error_result(
+                    _unknown_argument_error(params.name, sorted(params.arguments), set())
                 )
             return _profiles_list_result(profiles, pinned_name=profile)
         if tool_id not in names:
@@ -245,25 +246,30 @@ def build_server(
                 pinned_name=profile,
                 multi=multi,
                 names=profile_names,
+                profiles_tool=profiles_tool,
             )
         except ValueError as exc:
-            return error_result(exc)
+            return _error_result(exc)
         # `yes` is the internal consent token; a client consents via `confirm`.
         # An inbound `yes` (e.g. `"yes": "false"`, truthy) would smuggle past the gate.
         if "yes" in args:
-            return error_result(ValueError("pass `confirm`, not `yes`, to consent"))
+            return _error_result(ValueError("pass `confirm`, not `yes`, to consent"))
         # An argument the skill does not declare would be dropped and the call would still
         # succeed (issue #456: attendees, end and teams on calendar.create): refuse it.
         unknown = _unknown_arguments(args, tool_props[tool_id])
         if unknown:
-            return error_result(_unknown_argument_error(tool_id, unknown, tool_props[tool_id]))
+            return _error_result(
+                _unknown_argument_error(
+                    params.name, unknown, tool_props[tool_id], tool_id=tool_id, rewrite=client_text
+                )
+            )
         # The low-level Server does not type-check arguments against the schema, so
         # a model can send `"confirm": "false"` (truthy) or `"enable": "false"`.
         # Every property advertised as boolean must arrive as a real JSON bool -
         # `bool("false")` must never become a silent yes or a flipped flag.
         for key, value in args.items():
             if key in bool_props[tool_id] and not isinstance(value, bool):
-                return error_result(ValueError(f"`{key}` must be a JSON boolean (true or false)"))
+                return _error_result(ValueError(f"`{key}` must be a JSON boolean (true or false)"))
         if "confirm" in args:
             args["yes"] = args.pop("confirm")
         if "on" in args:
@@ -272,7 +278,7 @@ def build_server(
         try:
             payload = await run_skill(tool_id, args, config=load_config(profile=selected_profile))
         except Exception as exc:  # noqa: BLE001 - classify_exception owns the taxonomy
-            return error_result(exc)
+            return _error_result(exc)
         return types.CallToolResult(
             content=[types.TextContent(type="text", text=json.dumps(payload))],
             structured_content=payload,
@@ -281,7 +287,9 @@ def build_server(
     return Server(
         "blumkin",
         version=build_version(),
-        instructions=client_text(_server_instructions(profiles, pinned_name=profile) or "") or None,
+        instructions=_server_instructions(
+            profiles, pinned_name=profile, profiles_tool=profiles_tool
+        ),
         on_list_tools=on_list_tools,
         on_call_tool=on_call_tool,
     )
@@ -339,16 +347,13 @@ def _annotations(skill: dict[str, Any]) -> types.ToolAnnotations:
     )
 
 
-def _error_result(
-    exc: BaseException, *, rewrite: Callable[[str], str] = lambda text: text
-) -> types.CallToolResult:
-    """The tool-call error for ``exc``, its tool ids worded by ``rewrite`` for this client."""
+def _error_result(exc: BaseException) -> types.CallToolResult:
     info = classify_exception(exc)
-    body: dict[str, Any] = {"ok": False, "error": info.slug, "message": rewrite(info.message)}
+    body: dict[str, Any] = {"ok": False, "error": info.slug, "message": info.message}
     if info.hint:
-        body["hint"] = rewrite(info.hint)
+        body["hint"] = info.hint
     if info.agent_instructions:
-        body["agent_instructions"] = rewrite(info.agent_instructions)
+        body["agent_instructions"] = info.agent_instructions
     if info.retry_after_seconds is not None:
         body["retry_after_seconds"] = info.retry_after_seconds
     return types.CallToolResult(
@@ -359,7 +364,12 @@ def _error_result(
 
 
 def _effective_profile(
-    requested: Any, *, pinned_name: str | None, multi: bool, names: set[str]
+    requested: Any,
+    *,
+    pinned_name: str | None,
+    multi: bool,
+    names: set[str],
+    profiles_tool: str = _PROFILES_LIST_TOOL,
 ) -> str | None:
     """Resolve the account for one call. Raises :class:`ValueError` (-> usage_error)
     when the client must choose and did not, or sent one to a pinned server."""
@@ -376,7 +386,7 @@ def _effective_profile(
     if multi:
         raise ValueError(
             "this blumkin server serves multiple accounts - pass `profile` (one of: "
-            f"{', '.join(sorted(names))}); call `profiles.list` for provider and email"
+            f"{', '.join(sorted(names))}); call `{profiles_tool}` for provider and email"
         )
     return None
 
@@ -532,7 +542,12 @@ async def _serve_async(
         await serve_streams(server, read_stream, write_stream)
 
 
-def _server_instructions(profiles: list[dict[str, Any]], *, pinned_name: str | None) -> str | None:
+def _server_instructions(
+    profiles: list[dict[str, Any]],
+    *,
+    pinned_name: str | None,
+    profiles_tool: str = _PROFILES_LIST_TOOL,
+) -> str | None:
     if pinned_name is not None:
         match = next((item for item in profiles if item["name"] == pinned_name), None)
         who = f" ({_profile_one_line(match)})" if match else ""
@@ -553,7 +568,7 @@ def _server_instructions(profiles: list[dict[str, Any]], *, pinned_name: str | N
         f"must set `profile` to one of:\n{listed}\n"
         "If the user's request does not clearly indicate which account (e.g. \"email my "
         'sister" with both a work and a personal profile), ask them which account to use '
-        "- do not guess or fall back to the default. Call `profiles.list` to re-read this set."
+        f"- do not guess or fall back to the default. Call `{profiles_tool}` to re-read this set."
     )
 
 
@@ -632,16 +647,27 @@ def _show_name(name: str) -> str:
     return cleaned if len(cleaned) <= 40 else cleaned[:40] + "..."
 
 
-def _unknown_argument_error(tool: str, unknown: list[str], known: set[str]) -> UnknownArgumentError:
-    """The usage error for `unknown` argument names: specific hints, then near misses."""
+def _unknown_argument_error(
+    tool: str,
+    unknown: list[str],
+    known: set[str],
+    *,
+    tool_id: str | None = None,
+    rewrite: Callable[[str], str] = lambda text: text,
+) -> UnknownArgumentError:
+    """The usage error for `unknown` argument names: specific hints, then near misses.
+
+    ``tool`` is the name the client called; ``tool_id`` (default: the same) keys the known wrong
+    guesses, and ``rewrite`` words the ids those fixed hints name the way this client calls them.
+    """
     shown = ", ".join(f"`{_show_name(name)}`" for name in unknown[:5])
     if len(unknown) > 5:
         shown += f" and {len(unknown) - 5} more"
     hints: list[str] = []
     for name in unknown[:5]:
-        specific = _ARGUMENT_HINTS.get((tool, name))
+        specific = _ARGUMENT_HINTS.get((tool_id or tool, name))
         if specific is not None:
-            hints.append(specific)
+            hints.append(rewrite(specific))
             continue
         close = difflib.get_close_matches(name, sorted(known), n=1, cutoff=0.6)
         if close:
