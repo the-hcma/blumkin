@@ -61,6 +61,14 @@ CLEAR_AFTER_MAX = 120
 CLEAR_AFTER_MIN = 5
 MAX_HELD_BYTES = 1 << 20
 PUMP_GRACE_SECONDS = 2.0
+#: `--expires` value to the SDK's duration, shortest first (the order is the policy order).
+SHARE_DURATIONS = {
+    "1h": "OneHour",
+    "1d": "OneDay",
+    "7d": "SevenDays",
+    "14d": "FourteenDays",
+    "30d": "ThirtyDays",
+}
 
 #: Builds an authenticated SDK client. Tests replace it with a fake; production uses `_connect`.
 ClientFactory = Callable[[BlumkinConfig], Awaitable[Any]]
@@ -299,6 +307,22 @@ TIMEOUT_SECONDS = 30.0
 
 
 @dataclass(frozen=True, slots=True)
+class SharePlan:
+    """What `share` would do: names and ids only, never a field value or the link."""
+
+    addresses: tuple[str, ...]
+    anyone: bool
+    expires: str
+    item_id: str
+    item_title: str
+    max_views: int | None
+    recipients: tuple[str, ...]
+    single_view: bool
+    vault_id: str
+    vault_title: str
+
+
+@dataclass(frozen=True, slots=True)
 class Tty:
     """A person at a real terminal: show text, read a line, read a line without echo."""
 
@@ -343,6 +367,40 @@ def check_put_request(title: str, names: Sequence[str], category: str) -> list[s
             "(`API token` and `API_token` collide).",
         )
     return ids
+
+
+def check_share_request(
+    recipients: Sequence[str], expires: str | None, *, anyone: bool
+) -> tuple[list[str], str | None]:
+    """Validate what `share` was asked for before any sign-in; the cleaned recipients and expiry.
+
+    Refusals carry fixed text: nothing typed here is echoed back.
+    """
+    if expires is not None and expires not in SHARE_DURATIONS:
+        raise SecretError(
+            KIND_USAGE,
+            "--expires is not one of the allowed durations (its text is not shown).",
+            hint=f"Use one of {', '.join(SHARE_DURATIONS)}.",
+        )
+    cleaned = [item.strip() for item in recipients]
+    if any(_EMAIL.fullmatch(item) is None for item in cleaned):
+        raise SecretError(
+            KIND_USAGE,
+            "A --to value is not an email address (its text is not shown).",
+            hint="Give each recipient as person@example.com.",
+        )
+    if anyone and cleaned:
+        raise SecretError(KIND_USAGE, "--anyone means no recipients: do not combine it with --to.")
+    if not anyone and not cleaned:
+        raise SecretError(
+            KIND_USAGE,
+            "A share needs at least one --to recipient.",
+            hint=(
+                "Name who may open it, as --to person@example.com. A link anyone can open "
+                "needs --anyone and a second confirmation."
+            ),
+        )
+    return cleaned, expires
 
 
 def check_vault_allowed(config: BlumkinConfig, vault: str) -> None:
@@ -398,6 +456,38 @@ def collect_put_values(
             raise SecretError(KIND_USAGE, "The two entries differ, so nothing was written.")
         values.append((name, first))
     return values
+
+
+def confirm_share(tty: Tty, plan: SharePlan) -> None:
+    """Show what will be shared, and require ``yes`` (and for ``--anyone`` a second answer).
+
+    Nothing shown is an item value. Anything but the exact word ends it without a link.
+    """
+    tty.write("")
+    tty.write("About to create a share link for an existing 1Password item:")
+    tty.write(f"  vault:      {plan.vault_title} (id {plan.vault_id})")
+    tty.write(f"  item:       {plan.item_title} (id {plan.item_id})")
+    tty.write(
+        "  recipients: ANYONE who has the link"
+        if plan.anyone
+        else f"  recipients: {', '.join(plan.recipients)} (each must verify their email)"
+    )
+    tty.write(f"  expires:    {plan.expires}")
+    if plan.single_view:
+        views = "once per recipient" + (" (the account's limit)" if plan.max_views == 1 else "")
+    elif plan.max_views is not None:
+        views = f"at most {plan.max_views} times (the account's limit)"
+    else:
+        views = "any number of times"
+    tty.write(f"  view:       {views}")
+    if tty.ask("Type yes to continue: ").strip() != "yes":
+        raise SecretError(KIND_ABORTED, "Not confirmed, so no link was created.")
+    if (
+        plan.anyone
+        and tty.ask("Anyone with the link can open it. Type anyone to confirm: ").strip()
+        != "anyone"
+    ):
+        raise SecretError(KIND_ABORTED, "Not confirmed, so no link was created.")
 
 
 def copy_reference(
@@ -465,6 +555,78 @@ def copy_reference(
     return label
 
 
+async def create_share(
+    config: BlumkinConfig,
+    vault: str,
+    plan: SharePlan,
+    *,
+    factory: ClientFactory | None = None,
+) -> str:
+    """Create the link for exactly the plan the person confirmed, and return it.
+
+    The vault and item are addressed by the confirmed ids, and the policy, expiry, view limit and
+    recipients are derived again: if anything differs from what was confirmed nothing is created.
+    The item is read in memory only (the SDK needs it), and its values and notes are scrubbed
+    from any error text.
+    """
+    check_vault_allowed(config, vault)
+    client = await _client(config, factory)
+    scrub: list[str] = []
+    creating = False
+    try:
+        try:
+            again, policy, valid = await _share_prepare(
+                client,
+                plan.vault_id,
+                plan.item_id,
+                plan.addresses,
+                plan.expires,
+                anyone=plan.anyone,
+                single_view=plan.single_view,
+            )
+        except SecretError as changed:
+            if changed.kind != KIND_USAGE:
+                raise
+            # What was confirmed is no longer allowed or no longer there: say so, not why.
+            raise SecretError(
+                KIND_ABORTED,
+                "The vault, item, policy or recipients changed while you were confirming, so no "
+                "link was created.",
+                hint="Run the command again to see and confirm what it would do now.",
+            ) from None
+        if again != plan:
+            raise SecretError(
+                KIND_ABORTED,
+                "The vault, item, policy or recipients changed while you were confirming, so no "
+                "link was created.",
+                hint="Run the command again to see and confirm what it would do now.",
+            )
+        sdk = _sdk_types()
+        full = await asyncio.wait_for(
+            client.items.get(plan.vault_id, plan.item_id), TIMEOUT_SECONDS
+        )
+        scrub = [
+            str(f.value) for f in (getattr(full, "fields", None) or []) if getattr(f, "value", None)
+        ]
+        notes = getattr(full, "notes", None)
+        if notes:
+            scrub.append(str(notes))
+        params = sdk.ItemShareParams(
+            recipients=None if plan.anyone else valid,
+            expire_after=sdk.ItemShareDuration(SHARE_DURATIONS[plan.expires]),
+            one_time_only=plan.single_view,
+        )
+        creating = True
+        link = await asyncio.wait_for(
+            client.items.shares.create(full, policy, params), TIMEOUT_SECONDS
+        )
+    except SecretError:
+        raise
+    except Exception as exc:
+        raise _share_error(exc, scrub, creating=creating) from None
+    return str(link)
+
+
 def disable_core_dumps() -> None:
     """Best effort: a crash must not write a core file that holds a value."""
     try:
@@ -482,6 +644,11 @@ def integration_version(full: str) -> str:
     found = re.match(r"\d+(?:\.\d+)*", full.strip())
     clean = found.group(0)[:20].rstrip(".") if found else ""
     return clean or INTEGRATION_FALLBACK_VERSION
+
+
+def is_email(text: str) -> bool:
+    """Whether ``text`` looks like an email address (so it is safe to repeat in a hint)."""
+    return _EMAIL.fullmatch(text.strip()) is not None
 
 
 def is_field_name(name: str) -> bool:
@@ -536,6 +703,31 @@ def parse_reference(reference: str) -> str:
             hint="Use op://<vault>/<item>/<field>, or op://<vault>/<item>/<section>/<field>.",
         )
     return match.group(1)
+
+
+async def prepare_share(
+    config: BlumkinConfig,
+    vault: str,
+    item: str,
+    recipients: Sequence[str],
+    expires: str | None,
+    *,
+    anyone: bool,
+    single_view: bool,
+    factory: ClientFactory | None = None,
+) -> SharePlan:
+    """Resolve the vault and item and check the account policy, before anyone is asked anything."""
+    check_vault_allowed(config, vault)
+    client = await _client(config, factory)
+    try:
+        plan, _, _ = await _share_prepare(
+            client, vault, item, recipients, expires, anyone=anyone, single_view=single_view
+        )
+    except SecretError:
+        raise
+    except Exception as exc:
+        raise _share_error(exc, []) from None
+    return plan
 
 
 async def put_secret(
@@ -740,13 +932,13 @@ def run_child(
     return status if status >= 0 else 128 - status
 
 
-def run_sync(awaitable: Awaitable[_T], *, wrote: bool = False) -> _T:
+def run_sync(awaitable: Awaitable[_T], *, link: bool = False, wrote: bool = False) -> _T:
     """Run one SDK coroutine to completion from the synchronous CLI, within a hard time limit.
 
     The SDK's native calls can block the event loop, so the per-call ``asyncio`` timeouts alone
     cannot be trusted to fire. The coroutine therefore runs in a daemon thread that is abandoned
     after ``HARD_TIMEOUT_SECONDS``, which lets the process exit instead of hanging. ``wrote`` marks
-    a write, whose timeout leaves the outcome unknown.
+    a write, whose timeout leaves the outcome unknown; ``link`` says that write was a share link.
     """
     outcome: list[tuple[bool, Any]] = []
 
@@ -764,6 +956,12 @@ def run_sync(awaitable: Awaitable[_T], *, wrote: bool = False) -> _T:
     try:
         thread.join(HARD_TIMEOUT_SECONDS)
     except KeyboardInterrupt:
+        if wrote and link:
+            raise SecretError(
+                KIND_ABORTED,
+                "Interrupted, so a link may or may not have been created.",
+                hint=_unknown_link().hint,
+            ) from None
         if wrote:
             # The worker may still create the item: the same unknown outcome as a timeout.
             raise SecretError(
@@ -776,6 +974,8 @@ def run_sync(awaitable: Awaitable[_T], *, wrote: bool = False) -> _T:
             ) from None
         raise
     if not outcome:
+        if wrote and link:
+            raise _unknown_link()
         raise _classify(TimeoutError(), scrub=(), wrote=wrote)
     succeeded, payload = outcome[0]
     if succeeded:
@@ -799,6 +999,10 @@ function run(argv) {
   return 'kept';
 }
 """
+_EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+_SESSION_ERRORS = frozenset(
+    {"AuthExpiredException", "DesktopSessionExpiredException", "RateLimitExceededException"}
+)
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _FIELD_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9 _.-]{0,63}$")
 _REFERENCE = re.compile(r"^op://([^/?#]+)/([^/?#]+)/([^/?#]+)(?:/([^/?#]+))?(?:\?[^#]*)?$")
@@ -883,6 +1087,16 @@ def _cleared_now(board: Pasteboard, count: int | None) -> str:
         return CLEARED if board.clear_if_unchanged(count, wait=True) else KEPT
     except OSError, subprocess.SubprocessError:
         return FAILED
+
+
+def _describe_recipient(recipient: Any) -> str:
+    """A validated recipient as shown to the person: an exact email, or a whole domain."""
+    inner = getattr(recipient, "parameters", None)
+    email = getattr(inner, "email", None)
+    if email:
+        return str(email)
+    domain = getattr(inner, "domain", None)
+    return f"everyone at {domain}" if domain else "a recipient"
 
 
 async def _client(config: BlumkinConfig, factory: ClientFactory | None) -> Any:
@@ -1066,6 +1280,152 @@ def _sdk_types() -> Any:
             hint=missing_extra_hint("onepassword", needs="`secret`"),
         ) from None
     return types
+
+
+def _share_error(exc: Exception, scrub: Sequence[str], *, creating: bool = False) -> SecretError:
+    """A sharing failure as a `SecretError`.
+
+    A permission refusal gets a sharing-specific hint, and a timeout while the link was being
+    created says the outcome is unknown (a link may exist) instead of suggesting a plain retry.
+    """
+    if creating and isinstance(exc, TimeoutError):
+        return _unknown_link()
+    error = _classify(exc, scrub=scrub)
+    lowered = error.message.lower()
+    if error.kind == KIND_FAILED and any(
+        word in lowered
+        for word in ("permission", "forbidden", "not allowed", "not authorized", "unauthorized")
+    ):
+        return SecretError(
+            KIND_AUTH,
+            error.message,
+            hint=(
+                "This sign-in may not be allowed to share items (a service account might not "
+                "be, and an admin policy may forbid it). Try the 1Password desktop app sign-in: "
+                "unset OP_SERVICE_ACCOUNT_TOKEN and set `onepassword_account`."
+            ),
+        )
+    return error
+
+
+async def _share_item(client: Any, vault_id: str, item: str) -> tuple[str, str]:
+    """The id and title of the item named by id or by an unambiguous title."""
+    overviews = await asyncio.wait_for(client.items.list(vault_id), TIMEOUT_SECONDS)
+    for overview in overviews:
+        if str(overview.id) == item:
+            return str(overview.id), str(overview.title)
+    matches = [overview for overview in overviews if str(overview.title) == item]
+    if len(matches) > 1:
+        ids = ", ".join(sorted(str(overview.id) for overview in matches))
+        raise SecretError(
+            KIND_USAGE,
+            f"{len(matches)} items in this vault are titled {item!r}.",
+            hint=f"Use one item id instead of the title: {ids}.",
+        )
+    if matches:
+        return str(matches[0].id), str(matches[0].title)
+    raise SecretError(
+        KIND_NOT_FOUND,
+        f"No item {item!r} in this vault.",
+        hint="Check the item title or id: `blumkin secret list --vault VAULT`.",
+    )
+
+
+async def _share_prepare(
+    client: Any,
+    vault: str,
+    item: str,
+    recipients: Sequence[str],
+    expires: str | None,
+    *,
+    anyone: bool,
+    single_view: bool,
+) -> tuple[SharePlan, Any, list[Any]]:
+    """Vault, item, account policy and recipients resolved and checked; nothing is created.
+
+    The plan holds what would really happen: the account's default expiry when none was asked,
+    its view limit applied, and the recipients as the SDK validated them (an exact email, or a
+    whole domain when the policy turns it into one).
+    """
+    vault_id, vault_title = await _resolve_vault(client, vault)
+    item_id, item_title = await _share_item(client, vault_id, item)
+    policy = await asyncio.wait_for(
+        client.items.shares.get_account_policy(vault_id, item_id), TIMEOUT_SECONDS
+    )
+    kinds = {_text(kind) for kind in policy.allowed_types}
+    if anyone and "Public" not in kinds:
+        raise SecretError(
+            KIND_USAGE,
+            "The account policy does not allow links that anyone can open.",
+            hint="Share with named recipients instead (--to person@example.com).",
+        )
+    if not anyone and "Authenticated" not in kinds:
+        raise SecretError(
+            KIND_USAGE,
+            "The account policy does not allow sharing with named recipients.",
+            hint="Ask the 1Password account owner to change the sharing policy.",
+        )
+    order = list(SHARE_DURATIONS.values())
+    maximum = _text(policy.max_expiry)
+    if expires is None:
+        wanted = _text(policy.default_expiry)
+        if order.index(wanted) > order.index(maximum):
+            wanted = maximum
+    else:
+        wanted = SHARE_DURATIONS[expires]
+        if order.index(wanted) > order.index(maximum):
+            longest = next(key for key, value in SHARE_DURATIONS.items() if value == maximum)
+            raise SecretError(
+                KIND_USAGE,
+                "The account policy does not allow a link that lasts that long.",
+                hint=f"The longest allowed here is {longest}.",
+            )
+    max_views = getattr(policy, "max_views", None)
+    valid: list[Any] = []
+    described: tuple[str, ...] = ()
+    if not anyone:
+        try:
+            valid = list(
+                await asyncio.wait_for(
+                    client.items.shares.validate_recipients(policy, list(recipients)),
+                    TIMEOUT_SECONDS,
+                )
+            )
+        except Exception as exc:
+            if isinstance(exc, TimeoutError) or type(exc).__name__ in _SESSION_ERRORS:
+                raise _share_error(exc, []) from None
+            raise SecretError(
+                KIND_USAGE,
+                "The account policy refused a recipient: "
+                + (_scrubbed(str(exc), ()) or type(exc).__name__),
+                hint="Check each --to address; the policy may limit who can be a recipient.",
+            ) from None
+        described = tuple(_describe_recipient(r) for r in valid)
+    plan = SharePlan(
+        addresses=tuple(recipients),
+        anyone=anyone,
+        expires=next(key for key, value in SHARE_DURATIONS.items() if value == wanted),
+        item_id=item_id,
+        item_title=item_title,
+        max_views=max_views,
+        recipients=described,
+        single_view=single_view or max_views == 1,
+        vault_id=vault_id,
+        vault_title=vault_title,
+    )
+    return plan, policy, valid
+
+
+def _unknown_link() -> SecretError:
+    """A share whose reply never came: a link may exist, and a retry could make a second one."""
+    return SecretError(
+        KIND_FAILED,
+        "1Password did not answer in time, so a link may or may not have been created.",
+        hint=(
+            "Check the item's sharing history in 1Password before retrying: a retry could leave "
+            "two active links, and this one was never shown."
+        ),
+    )
 
 
 def _text(value: Any) -> str:

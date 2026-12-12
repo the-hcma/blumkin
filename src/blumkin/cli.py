@@ -12616,6 +12616,121 @@ def secret_run(ctx: click.Context, env_specs: tuple[str, ...], command: tuple[st
     raise SystemExit(status)
 
 
+@secret.command("share", epilog=help_text.SECRET_SHARE_EPILOG)
+@click.option("--vault", required=True, help="Vault title or id, as listed in onepassword_vaults.")
+@click.option("--item", required=True, help="Item id, or its title when only one item has it.")
+@click.option(
+    "--to",
+    "recipients",
+    multiple=True,
+    help="Email of a person who may open the link (repeatable); they must verify it.",
+)
+@click.option(
+    "--expires",
+    default=None,
+    help=f"How long the link lasts: {', '.join(op_secrets.SHARE_DURATIONS)} "
+    "(default: the account's default expiry, never above its maximum).",
+)
+@click.option("--single-view", is_flag=True, help="Each recipient can open it only once.")
+@click.option(
+    "--anyone",
+    is_flag=True,
+    help="Make a link anyone can open (no recipients); asks a second confirmation.",
+)
+@click.option("--json", "as_json_flag", is_flag=True, hidden=True, help="Refused: no JSON form.")
+@click.pass_context
+def secret_share(
+    ctx: click.Context,
+    vault: str,
+    item: str,
+    recipients: tuple[str, ...],
+    expires: str | None,
+    single_view: bool,
+    anyone: bool,
+    as_json_flag: bool,
+) -> None:
+    """Create a 1Password share link for an item, for a person at a terminal to hand out.
+
+    Recipients are verified by email. The link is shown on the terminal only: never in JSON, a
+    log or the clipboard. It is a capability, not the secret. No item value is shown; the item is
+    read in memory only because the SDK needs it to create the link.
+    """
+    as_json = _as_json(ctx, as_json_flag)
+    op_secrets.disable_core_dumps()
+    config = _load_config()
+    ask_the_user = (
+        "Ask the user to run this themselves in their own terminal window (not through the "
+        "agent's shell, and not with the `!` prefix, which gives no real terminal): "
+        "blumkin secret share "
+        f"--vault {shlex.quote(vault)} --item {shlex.quote(item)}"
+        + "".join(
+            # Only an email-shaped value is repeated: anything else might be typed by mistake.
+            f" --to {shlex.quote(r.strip()) if op_secrets.is_email(r) else 'EMAIL'}"
+            for r in recipients
+        )
+        + (f" --expires {expires}" if expires in op_secrets.SHARE_DURATIONS else "")
+        + (" --single-view" if single_view else "")
+        + (" --anyone" if anyone else "")
+    )
+    try:
+        if as_json:
+            raise op_secrets.SecretError(
+                op_secrets.KIND_USAGE,
+                "`secret share` has no --json form: the link is shown on the terminal only.",
+                hint="Run it without --json, in your own terminal window.",
+            )
+        tty = op_secrets.real_tty()
+        if tty is None:
+            raise op_secrets.SecretError(
+                op_secrets.KIND_HUMAN_REQUIRED,
+                "Sharing an item is for a person at a terminal: an agent cannot confirm it, and "
+                "the link must not pass through one.",
+                hint=ask_the_user,
+            )
+        op_secrets.check_vault_allowed(config, vault)
+        cleaned, checked_expires = op_secrets.check_share_request(
+            recipients, expires, anyone=anyone
+        )
+        # Resolve the vault, item, policy and recipients first so nobody confirms for nothing.
+        plan = op_secrets.run_sync(
+            op_secrets.prepare_share(
+                config,
+                vault,
+                item,
+                cleaned,
+                checked_expires,
+                anyone=anyone,
+                single_view=single_view,
+            )
+        )
+        op_secrets.confirm_share(tty, plan)
+        link = op_secrets.run_sync(
+            op_secrets.create_share(config, vault, plan), link=True, wrote=True
+        )
+        shared = plan
+        if op_secrets.real_tty() is None:
+            # The terminal went away while the link was being made: never print it elsewhere.
+            raise op_secrets.SecretError(
+                op_secrets.KIND_FAILED,
+                "The terminal closed before the link could be shown, so it was not printed.",
+                hint="Check the item's sharing history in 1Password, revoke the link, and retry.",
+            )
+    except op_secrets.SecretError as exc:
+        _secret_fail(exc, as_json=as_json)
+    # The link goes to the terminal only (never JSON, a log or the clipboard).
+    emit_lines(
+        [
+            f"Share link for {shared.item_title!r} (it expires in {shared.expires}):",
+            link,
+            "This link is a capability, not the secret itself: anyone it admits can open the "
+            "item, so send it only to the recipient."
+            if shared.anyone
+            else "This link is a capability, not the secret itself. Each recipient must verify "
+            "their email to open it, and it stops working after the expiry.",
+        ]
+    )
+
+
 @main.group(epilog=help_text.TASKS_EPILOG)
 def tasks() -> None:
     """Named reusable prompt templates from `~/.config/blumkin/tasks/*.md`.
