@@ -257,6 +257,53 @@ def test_emit_cooldown_surfaces_too_soon_with_agent_instructions(tmp_path) -> No
     prov.mail_send_draft.assert_not_awaited()
 
 
+def test_underscore_names_list_every_tool_with_a_name_grok_admits() -> None:
+    import re
+
+    server = build_server(tool_names="underscore")
+    listed = {t.name for t in _drive_server(server, lambda c: c.list_tools()).tools}
+    dotted = {t.name for t in _list_tools().values()}
+    assert len(listed) == len(dotted)  # no two tools collapse into one name
+    assert all(re.fullmatch(r"[A-Za-z0-9_-]+", name) for name in listed)
+    assert "mail_inbox" in listed
+    assert "mail.inbox" not in listed
+    assert {name.replace(".", "_") for name in dotted} == listed
+
+
+def test_the_default_names_stay_dotted() -> None:
+    assert "mail.inbox" in _list_tools()
+    assert "channel.attachments.download" in _list_tools()
+
+
+def test_underscore_names_dispatch_to_the_same_skill() -> None:
+    server = build_server(tool_names="underscore")
+    with (
+        patch("blumkin.mcp_server.load_config", return_value=_CFG),
+        patch("blumkin.mcp_server.run_skill", new=AsyncMock(return_value={"ok": True})) as run,
+    ):
+        ok = _drive_server(server, lambda c: c.call_tool("mail_inbox", {}))
+        dotted = _drive_server(server, lambda c: c.call_tool("mail.inbox", {}))
+    assert ok.is_error is not True
+    assert run.await_args is not None
+    assert run.await_args.args[0] == "mail.inbox"  # the skill id, not the renamed tool
+    assert dotted.is_error is True  # this server only lists the underscore names
+    assert dotted.structured_content["error"] == "not_found"
+
+
+def test_cli_mcp_serve_passes_tool_names() -> None:
+    from click.testing import CliRunner
+
+    captured: dict[str, Any] = {}
+    with patch("blumkin.mcp_server.serve", lambda **kw: captured.update(kw)):
+        from blumkin.cli import main
+
+        r = CliRunner().invoke(main, ["mcp", "serve", "--tool-names", "underscore"])
+        assert r.exit_code == 0, r.output
+        assert captured["tool_names"] == "underscore"
+        CliRunner().invoke(main, ["mcp", "serve"])
+        assert captured["tool_names"] == "dotted"
+
+
 def test_unknown_tool_is_a_domain_error() -> None:
     with patch("blumkin.mcp_server.load_config", return_value=_CFG):
         result = _drive(lambda c: c.call_tool("calendar.telepathy", {}))

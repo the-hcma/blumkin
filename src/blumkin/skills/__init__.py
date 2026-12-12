@@ -2797,6 +2797,12 @@ SKILLS: list[SkillSpec] = [
             {"name": "--profile", "required": False, "type": "string"},
             {"name": "--read-only", "required": False, "type": "flag"},
             {"name": "--only", "required": False, "type": "string", "multiple": True},
+            {
+                "name": "--tool-names",
+                "required": False,
+                "type": "enum",
+                "values": ["dotted", "underscore"],
+            },
         ],
     ),
     SkillSpec(

@@ -1,6 +1,6 @@
 """A thin stdio MCP adapter: one tool per blumkin skill, dispatched through run_skill.
 
-The MCP host (Claude Code, Cursor CLI, GitHub Copilot CLI) spawns
+The MCP host (Claude Code, Cursor, GitHub Copilot CLI, Grok) spawns
 ``blumkin mcp serve`` as a child process, speaks JSON-RPC over stdin/stdout, and
 reaps it on session close. There is no daemon and no new auth surface - the same
 on-disk token cache and ``load_config`` the CLI uses.
@@ -66,6 +66,9 @@ _CONFIRM_SKILLS = frozenset({"mail.auto-reply", "meeting.transcription", "tasks.
 # A synthetic read-only tool (not a catalog skill) so an agent can enumerate the
 # accounts this server can act as without shell access - issue #227.
 _PROFILES_LIST_TOOL = "profiles.list"
+# `--tool-names underscore`: Grok skips any tool whose name is not ASCII letters, digits,
+# underscores and hyphens, so a dotted id is offered with its dots turned into underscores.
+TOOL_NAME_STYLES = ("dotted", "underscore")
 _JSON_TYPE = {
     "string": "string",
     "path": "string",
@@ -78,6 +81,11 @@ _JSON_TYPE = {
     "int": "integer",
     "flag": "boolean",
 }
+
+
+def tool_wire_name(tool_id: str, style: str = "dotted") -> str:
+    """The name a client sees for ``tool_id``: the id itself, or with underscores for dots."""
+    return tool_id.replace(".", "_") if style == "underscore" else tool_id
 
 
 def build_tools(
@@ -119,6 +127,7 @@ def build_server(
     read_only: bool = False,
     only: tuple[str, ...] = (),
     stale_check: Callable[[], ServerOutdatedError | None] | None = None,
+    tool_names: str = "dotted",
 ) -> Server:
     """Build the low-level MCP `Server`.
 
@@ -139,6 +148,16 @@ def build_server(
     multi = not pinned and len(profiles) >= 2
     profile_names = {item["name"] for item in profiles}
     tools = build_tools(read_only=read_only, only=only, profiles=profiles, pinned=pinned)
+    # Handlers, hints and the schema tables all key on the dotted id. Only the names a client
+    # lists and calls change, and a called name is mapped back to its id before anything else.
+    by_wire = {tool_wire_name(tool.name, tool_names): tool.name for tool in tools}
+    if len(by_wire) != len(tools):
+        raise ValueError(f"--tool-names {tool_names}: two tools would share a name")
+    listed = [
+        tool.model_copy(update={"name": wire}) if wire != tool.name else tool
+        for tool in tools
+        for wire in (tool_wire_name(tool.name, tool_names),)
+    ]
     names = {tool.name for tool in tools}
     tool_props = {tool.name: set(tool.input_schema["properties"]) for tool in tools}
     bool_props = {
@@ -151,7 +170,7 @@ def build_server(
     }
 
     async def on_list_tools(_ctx: Any, _params: Any) -> types.ListToolsResult:
-        return types.ListToolsResult(tools=tools)
+        return types.ListToolsResult(tools=listed)
 
     async def on_call_tool(_ctx: Any, params: Any) -> types.CallToolResult:
         if stale_check is not None:
@@ -169,13 +188,14 @@ def build_server(
                 # longer matches reality) previously surfaced misleadingly as
                 # `auth_required` instead of "restart me".
                 return _error_result(stale_error)
-        if params.name == _PROFILES_LIST_TOOL and _PROFILES_LIST_TOOL in names:
+        tool_id = by_wire.get(params.name, "")  # a name this server did not list is unknown
+        if tool_id == _PROFILES_LIST_TOOL and _PROFILES_LIST_TOOL in names:
             if params.arguments:
                 return _error_result(
                     _unknown_argument_error(_PROFILES_LIST_TOOL, sorted(params.arguments), set())
                 )
             return _profiles_list_result(profiles, pinned_name=profile)
-        if params.name not in names:
+        if tool_id not in names:
             return _error_result(LookupError(f"unknown tool: {params.name}"))
         args: dict[str, Any] = dict(params.arguments or {})
         # Per-call account selection (issue #227): a pinned server ignores it, a
@@ -195,17 +215,15 @@ def build_server(
             return _error_result(ValueError("pass `confirm`, not `yes`, to consent"))
         # An argument the skill does not declare would be dropped and the call would still
         # succeed (issue #456: attendees, end and teams on calendar.create): refuse it.
-        unknown = _unknown_arguments(args, tool_props[params.name])
+        unknown = _unknown_arguments(args, tool_props[tool_id])
         if unknown:
-            return _error_result(
-                _unknown_argument_error(params.name, unknown, tool_props[params.name])
-            )
+            return _error_result(_unknown_argument_error(tool_id, unknown, tool_props[tool_id]))
         # The low-level Server does not type-check arguments against the schema, so
         # a model can send `"confirm": "false"` (truthy) or `"enable": "false"`.
         # Every property advertised as boolean must arrive as a real JSON bool -
         # `bool("false")` must never become a silent yes or a flipped flag.
         for key, value in args.items():
-            if key in bool_props[params.name] and not isinstance(value, bool):
+            if key in bool_props[tool_id] and not isinstance(value, bool):
                 return _error_result(ValueError(f"`{key}` must be a JSON boolean (true or false)"))
         if "confirm" in args:
             args["yes"] = args.pop("confirm")
@@ -213,9 +231,7 @@ def build_server(
             on = args.pop("on")
             args["on"], args["off"] = on, not on
         try:
-            payload = await run_skill(
-                params.name, args, config=load_config(profile=selected_profile)
-            )
+            payload = await run_skill(tool_id, args, config=load_config(profile=selected_profile))
         except Exception as exc:  # noqa: BLE001 - classify_exception owns the taxonomy
             return _error_result(exc)
         return types.CallToolResult(
@@ -233,12 +249,18 @@ def build_server(
 
 
 def serve(
-    *, profile: str | None = None, read_only: bool = False, only: tuple[str, ...] = ()
+    *,
+    profile: str | None = None,
+    read_only: bool = False,
+    only: tuple[str, ...] = (),
+    tool_names: str = "dotted",
 ) -> None:
     """Run the stdio MCP server; blocks until the client disconnects."""
     import anyio
 
-    anyio.run(lambda: _serve_async(profile=profile, read_only=read_only, only=only))
+    anyio.run(
+        lambda: _serve_async(profile=profile, read_only=read_only, only=only, tool_names=tool_names)
+    )
 
 
 async def serve_streams(server: Server, read_stream: Any, write_stream: Any) -> None:
@@ -452,10 +474,18 @@ def _selected(tool_id: str, only: tuple[str, ...]) -> bool:
     return not only or any(tool_id == p or tool_id.startswith(f"{p}.") for p in only)
 
 
-async def _serve_async(*, profile: str | None, read_only: bool, only: tuple[str, ...]) -> None:
+async def _serve_async(
+    *, profile: str | None, read_only: bool, only: tuple[str, ...], tool_names: str = "dotted"
+) -> None:
     running_build = build_version()
     stale_check = _stale_server_checker(running_build)
-    server = build_server(profile=profile, read_only=read_only, only=only, stale_check=stale_check)
+    server = build_server(
+        profile=profile,
+        read_only=read_only,
+        only=only,
+        stale_check=stale_check,
+        tool_names=tool_names,
+    )
     async with stdio_server() as (read_stream, write_stream):
         await serve_streams(server, read_stream, write_stream)
 

@@ -68,7 +68,7 @@ blumkin upgrade
 
 Detects how `blumkin` is installed and acts to match: `pipx upgrade blumkin` for a pipx app, `uv tool upgrade blumkin` for a uv tool, and for an editable `-e <path>` install (or a bare source checkout) the `git pull --ff-only` plus `--force` reinstall a package upgrade cannot do — printed to run yourself, or run for you with `blumkin upgrade --yes`. `from:` / `to:` are the on-disk `blumkin --version` before and after; an unmanaged install is reported, not touched.
 
-`blumkin uninstall` tears blumkin down in independent categories, each with its own confirm: `--agent`, `--mcp` (or one client at a time with `--mcp-claude`, `--mcp-cursor`, `--mcp-copilot`), `--package`, `--config` and `--keyring`. `--dry-run` lists what would be removed and removes nothing, and `--yes` only skips the prompts, it never implies removing everything.
+`blumkin uninstall` tears blumkin down in independent categories, each with its own confirm: `--agent`, `--mcp` (or one client at a time with `--mcp-claude`, `--mcp-cursor`, `--mcp-copilot`, `--mcp-grok`), `--package`, `--config` and `--keyring`. `--dry-run` lists what would be removed and removes nothing, and `--yes` only skips the prompts, it never implies removing everything.
 
 ### From a clone (developing blumkin)
 
@@ -90,7 +90,7 @@ scripts/dev/blumkin mail inbox      # the in-repo code against your real config
 
 On macOS, `uv sync`/`uv tool install` compile the `blumkin-agent` daemon (see [`rust-agent/README.md`](./rust-agent/README.md)) via a `hatchling` build hook (`hatch_build.py`) — a Rust toolchain (`brew install rust` or [rustup](https://rustup.rs)) must be on `PATH`. No toolchain, or a non-macOS platform, degrades gracefully: the install still succeeds, just without that binary.
 
-To expose every skill as a typed **MCP tool** for MCP-aware agents, run **`blumkin mcp install`** — a guided setup that registers `blumkin mcp serve` with Claude Code, Cursor, and the GitHub Copilot CLI, confirming each. `mcp` is a core dependency (no extra install step needed). See [`docs/agent-integration.md`](./docs/agent-integration.md#mcp-server).
+To expose every skill as a typed **MCP tool** for MCP-aware agents, run **`blumkin mcp install`** — a guided setup that registers `blumkin mcp serve` with Claude Code, Cursor, the GitHub Copilot CLI, and Grok, confirming each. `mcp` is a core dependency (no extra install step needed). See [`docs/agent-integration.md`](./docs/agent-integration.md#mcp-server).
 
 To use blumkin from agent sessions in **other** repos (Cursor personal skill, or Copilot CLI instructions), see [`docs/agent-integration.md`](./docs/agent-integration.md). For cutting a release, see [`docs/RELEASING.md`](./docs/RELEASING.md).
 

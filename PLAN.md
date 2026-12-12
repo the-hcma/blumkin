@@ -314,10 +314,10 @@ Full integration guidance (skill vs MCP, Cursor / Copilot CLIs): **§6**.
 
 **Decision (issue #113): ship both — the Agent Skill *and* a thin stdio MCP adapter.**
 
-The MCP adapter is not a second surface: `blumkin mcp serve` derives its tools 1:1 from `skills_catalog()` and calls the same `run_skill` / `classify_exception` seam the CLI callbacks call, so there is no second Graph implementation and nothing to drift. It is an ephemeral stdio process the host spawns and reaps per session (Claude Code, Cursor CLI, GitHub Copilot CLI are all MCP-native stdio clients now) — not a daemon — and it reuses the CLI's on-disk token cache, so there is no new auth surface. The CLI-only verbs (`auth *`, `doctor`, `skills *`, `mail signature`, `mcp serve`) are not exposed; every tool whose CLI form needs `--yes` requires a server-enforced `confirm: true` argument (the MCP mirror of `--yes`). `--read-only` / `--only <prefix>` narrow the tool set.
+The MCP adapter is not a second surface: `blumkin mcp serve` derives its tools 1:1 from `skills_catalog()` and calls the same `run_skill` / `classify_exception` seam the CLI callbacks call, so there is no second Graph implementation and nothing to drift. It is an ephemeral stdio process the host spawns and reaps per session (Claude Code, Cursor, GitHub Copilot CLI, Grok are all MCP-native stdio clients now) — not a daemon — and it reuses the CLI's on-disk token cache, so there is no new auth surface. The CLI-only verbs (`auth *`, `doctor`, `skills *`, `mail signature`, `mcp serve`) are not exposed; every tool whose CLI form needs `--yes` requires a server-enforced `confirm: true` argument (the MCP mirror of `--yes`). `--read-only` / `--only <prefix>` narrow the tool set.
 
 ```text
-  Claude Code / Cursor CLI / Copilot CLI
+  Claude Code / Cursor / Copilot CLI / Grok
        │
        ├─ shell: blumkin calendar today --json   (Agent Skill path)
        │

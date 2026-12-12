@@ -442,7 +442,7 @@ To test unreleased changes through an MCP client, run the server from the checko
 blumkin mcp install
 ```
 
-Detects Claude Code, Cursor, and GitHub Copilot CLI, asks whether to write **user** scope (every repo) or **project** scope (this directory), offers the serve options, then confirms each client before touching it:
+Detects Claude Code, Cursor, GitHub Copilot CLI, and Grok (`grok` on `PATH`; the `cursor-agent` command is Grok, so it is not taken for Cursor), asks whether to write **user** scope (every repo) or **project** scope (this directory), offers the serve options, then confirms each client before touching it:
 
 ```
 Scope (user = every repo, project = this directory) [user]:
@@ -450,9 +450,10 @@ Restrict to read-only (non-mutating) tools? [y/N]:
 Add blumkin for Claude Code -> claude mcp add (scope: user) [Y/n]:
 Add blumkin for Cursor -> ~/.cursor/mcp.json [Y/n]:
 Add blumkin for GitHub Copilot CLI -> copilot mcp add (scope: user) [Y/n]:
+Add blumkin for Grok -> grok mcp add (scope: user) [Y/n]:
 ```
 
-It uses each client's own `mcp add` where it has one — `claude mcp add` at either scope, `copilot mcp add` at user scope — and merges the entry into the JSON config otherwise (Cursor at either scope; Copilot at project scope → `.mcp.json`), leaving any other servers alone. **Re-running is safe** — an entry that already matches is reported "already current", a stale one (say, after the `blumkin` binary moved) is updated. Non-interactive: `blumkin mcp install --yes --scope user` (or `--client cursor`, `--read-only`, `--profile work`, `--only calendar --only mail`, `--force`).
+It uses each client's own `mcp add` where it has one — `claude mcp add` and `grok mcp add` at either scope, `copilot mcp add` at user scope — and merges the entry into the JSON config otherwise (Cursor at either scope; Copilot at project scope → `.mcp.json`), leaving any other servers alone. **Re-running is safe** — an entry that already matches is reported "already current", a stale one (say, after the `blumkin` binary moved) is updated. Non-interactive: `blumkin mcp install --yes --scope user` (or `--client cursor`, `--read-only`, `--profile work`, `--only calendar --only mail`, `--force`).
 
 The server speaks the MCP handshake protocol (`initialize`) only (issue #563). A client that opens with a request carrying the newer 2026-07-28 per-request envelope is answered with an error it can recover from, and its `initialize` is then accepted on the same connection; this is what lets GitHub Copilot CLI connect. The cost is that a client which speaks only the 2026-07-28 era and never sends `initialize` cannot use the stdio server until the SDK lets a probe fall back to the handshake.
 
@@ -477,7 +478,14 @@ claude mcp add --transport stdio blumkin -- blumkin mcp serve
 { "mcpServers": { "blumkin": { "type": "stdio", "command": "blumkin", "args": ["mcp", "serve"], "tools": ["*"] } } }
 ```
 
-Serve options: `--profile <name>` acts as that profile; `--read-only` exposes only non-mutating tools; `--only <prefix>` (repeatable) keeps only tools under an id prefix, e.g. `blumkin mcp serve --only calendar --only mail`.
+```bash
+# Grok — writes [mcp_servers.blumkin] in ~/.grok/config.toml (--scope project: ./.grok/config.toml)
+grok mcp add --scope user blumkin -- blumkin mcp serve --tool-names underscore
+```
+
+Grok admits a tool only when its name is ASCII letters, digits, underscores and hyphens, and skips a dotted id such as `mail.inbox` (the rest of the server's tools still load). The Grok entry therefore starts the server with `--tool-names underscore`, which lists every tool with its dots turned into underscores (`mail_inbox`, `channel_attachments_download`) and accepts only those names; every other client keeps the dotted ids. `blumkin mcp install` adds the flag itself.
+
+Serve options: `--profile <name>` acts as that profile; `--read-only` exposes only non-mutating tools; `--only <prefix>` (repeatable) keeps only tools under an id prefix, e.g. `blumkin mcp serve --only calendar --only mail`; `--tool-names underscore` renames the tools for clients that skip a dotted name (Grok).
 
 ### Choosing the account per call
 
