@@ -1,6 +1,6 @@
 # Agent onboarding: run blumkin from the source tree
 
-This guide is for an AI agent (Claude Code, Copilot CLI, Cursor or similar) that has been pointed at a blumkin checkout and has to get it working: from a clean machine, from a config with no profiles, or from a fully configured one. Follow the steps in order and stop at every line marked **STOP: ask the user**, because those steps need a human (a browser sign-in, a secret, a consent screen).
+This guide is for an AI agent (Claude Code, Copilot CLI, Grok or similar) that has been pointed at a blumkin checkout and has to get it working: from a clean machine, from a config with no profiles, or from a fully configured one. Follow the steps in order and stop at every line marked **STOP: ask the user**, because those steps need a human (a browser sign-in, a secret, a consent screen).
 
 The agent never needs `blumkin` installed. It runs the checkout through the launcher, `scripts/dev/blumkin`, which runs the in-repo code with `uv run --frozen` and needs no install step. Everywhere the `blumkin` skill says `blumkin <args>`, run `scripts/dev/blumkin <args>`. Do not run `uv run blumkin` yourself and do not reinstall to get the checkout.
 
@@ -153,7 +153,7 @@ scripts/dev/blumkin --profile <name> mail delete-draft --id <draft id from the o
 Register the launcher with the agent's client:
 
 ```bash
-scripts/dev/blumkin mcp install --client claude --scope user --yes      # or cursor, copilot; --scope project for this directory
+scripts/dev/blumkin mcp install --client claude --scope user --yes      # or grok, copilot; --scope project for this directory
 ```
 
 **STOP: ask the user** to approve changing their client registration first. Without a terminal the command needs `--scope` and `--yes`; on a terminal it prompts per client. With no `--client`, every detected client is written; name the one you mean. Options: `--profile <name>` pins the account (the global `--profile <name>` before `mcp install` does the same), `--read-only` registers a server with no mutating tools, `--only <prefix>` limits the tool families, and `--json` gives machine-readable output. Re-running is safe; an entry that already matches is left alone. `mcp install` runs without a config, since registering needs no credentials, but the server has no account to serve until sections 3 to 5 are done.
@@ -174,7 +174,7 @@ Per client:
 
 - **Claude Code** does not read `.agents/skills/`, so the `blumkin` and `blumkin-dev` skills are not loaded automatically (tracked in #565): this guide and the skill files are the entry point, and you may have to open them yourself. Tools appear as `mcp__<server>__<tool>` with dots turned into underscores, for example `mcp__blumkin__mail_inbox`. A non-interactive check is `claude -p "<prompt>" --mcp-config <file> --strict-mcp-config --allowedTools "mcp__<server>__mail_inbox"`.
 - **Copilot CLI** has a known connection problem with the MCP server (#563).
-- **Cursor** reads `.agents/skills/` and `.cursor/rules/`.
+- **Grok** skips a tool whose name has a dot, so `mcp install --client grok` registers the server with `--tool-names underscore` and its tools appear as `mail_inbox`, not `mail.inbox`.
 
 On a server that is not pinned with `--profile`, every account-scoped tool takes a `profile` argument when more than one profile is configured (`profiles.list` takes none). A server registered with `--profile` omits the argument and rejects an explicit one.
 

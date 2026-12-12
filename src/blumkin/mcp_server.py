@@ -1,6 +1,6 @@
 """A thin stdio MCP adapter: one tool per blumkin skill, dispatched through run_skill.
 
-The MCP host (Claude Code, Cursor, GitHub Copilot CLI, Grok) spawns
+The MCP host (Claude Code, GitHub Copilot CLI, Grok) spawns
 ``blumkin mcp serve`` as a child process, speaks JSON-RPC over stdin/stdout, and
 reaps it on session close. There is no daemon and no new auth surface - the same
 on-disk token cache and ``load_config`` the CLI uses.

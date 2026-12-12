@@ -1,9 +1,9 @@
 """Guided install of the blumkin MCP server into agent CLIs.
 
-``blumkin mcp install`` detects Claude Code, Cursor, GitHub Copilot CLI, and Grok, then
+``blumkin mcp install`` detects Claude Code, GitHub Copilot CLI, and Grok, then
 registers ``blumkin mcp serve`` with each - through the client's own ``mcp add``
 command where it has one (Claude, Grok, Copilot at user scope), or a direct merge into
-its JSON config (Cursor, and Copilot at project scope).
+its JSON config (Copilot at project scope).
 
 Idempotent: an entry that already matches the requested shape is left untouched
 (``unchanged``); one that differs is rewritten (``update``); a missing one is
@@ -27,10 +27,9 @@ from blumkin.version import running_command_path
 Scope = Literal["user", "project"]
 Action = Literal["add", "update", "unchanged"]
 
-CLIENTS: tuple[str, ...] = ("claude", "cursor", "copilot", "grok")
+CLIENTS: tuple[str, ...] = ("claude", "copilot", "grok")
 _LABELS = {
     "claude": "Claude Code",
-    "cursor": "Cursor",
     "copilot": "GitHub Copilot CLI",
     "grok": "Grok",
 }
@@ -96,11 +95,6 @@ def detect(clients: tuple[str, ...] = CLIENTS) -> set[str]:
     found: set[str] = set()
     if shutil.which("claude"):
         found.add("claude")
-    # `cursor-agent` is not a sign of the editor: on some installs it launches Grok, and
-    # `cursor-agent mcp enable` would then talk to Grok (issue #964).
-    # Only the `cursor` binary or ~/.cursor counts.
-    if shutil.which("cursor") or (Path.home() / ".cursor").is_dir():
-        found.add("cursor")
     if shutil.which("copilot"):
         found.add("copilot")
     if shutil.which("grok"):
@@ -217,8 +211,6 @@ def config_path(client: str, scope: Scope, cwd: Path) -> Path | None:
         return (cwd / ".mcp.json") if project else (home / ".claude.json")
     if client == "copilot":
         return (cwd / ".mcp.json") if project else (home / ".copilot" / "mcp-config.json")
-    if client == "cursor":
-        return (cwd / ".cursor" / "mcp.json") if project else (home / ".cursor" / "mcp.json")
     if client == "grok":
         return (cwd / ".grok" / "config.toml") if project else (home / ".grok" / "config.toml")
     return None
@@ -467,8 +459,8 @@ def _reject_symlinked_target(path: Path) -> None:
     """Refuse ``path`` or any parent (down to the filesystem root) that is a
     symlink.
 
-    Called for **project scope** only: a freshly cloned repo can ship ``.cursor``
-    or ``.mcp.json`` as a link, and the write would then clobber the link's real
+    Called for **project scope** only: a freshly cloned repo can ship ``.mcp.json`` or
+    ``.grok`` as a link, and the write would then clobber the link's real
     target. A user-scope config the operator symlinked into their own dotfiles is
     their choice and left alone.
     """
@@ -488,11 +480,10 @@ def _reject_symlinked_target(path: Path) -> None:
 def _apply_file(plan: ClientPlan) -> str:
     path = plan.config_path
     assert path is not None  # config_path covers every client
-    if plan.scope == "project":
-        _reject_symlinked_target(path)
-    # A user-scope config the operator symlinked into their dotfiles: honour the
-    # link, write to its real target rather than replacing the symlink with a file.
-    target = path.resolve() if plan.scope == "user" and path.is_symlink() else path
+    # Only Copilot at project scope is merged as a file, and a cloned repo can ship its
+    # `.mcp.json` (or a parent) as a link.
+    _reject_symlinked_target(path)
+    target = path
     data = _read_config(path)  # strict: refuses an existing file it cannot parse
     servers = data.get("mcpServers")
     if not isinstance(servers, dict):
@@ -541,7 +532,7 @@ def remove_entry(client: str, scope: Scope, cwd: Path) -> Literal["removed", "ab
 
     Mirrors ``apply_plan``'s two write paths in reverse: ``claude`` and ``grok`` (both
     scopes) and ``copilot`` (user scope) go through their own ``mcp remove`` command;
-    Cursor, and Copilot at project scope, go through a direct JSON merge-out,
+    Copilot at project scope goes through a direct JSON merge-out,
     leaving every other server in that config file untouched. Raises
     ``McpInstallError`` on failure, matching ``apply_plan``'s error contract.
     """

@@ -3,7 +3,7 @@
 **Last updated:** 2026-09-12.
 **Purpose:** Track the one open cross-cutting item this repo can't close itself —
 the delegated-scope grant follow-up — so `auth.py` / `cli.py` / `dispatch.py` /
-the Cursor skill have one place to point to. For everything else (what's
+the agent skill have one place to point to. For everything else (what's
 shipped, current command surface, design rationale), read `README.md`,
 `CHANGELOG.md`, and `docs/DECISIONS.md` — they track current state; this file
 does not.

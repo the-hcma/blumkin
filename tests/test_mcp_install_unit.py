@@ -23,7 +23,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.fixture
 def all_clients(monkeypatch: pytest.MonkeyPatch) -> None:
-    binaries = {"blumkin", "claude", "copilot", "cursor", "grok"}
+    binaries = {"blumkin", "claude", "copilot", "grok"}
     monkeypatch.setattr(
         mi.shutil, "which", lambda name: f"/usr/bin/{name}" if name in binaries else None
     )
@@ -60,7 +60,7 @@ def test_serve_spec_args() -> None:
 
 
 def test_desired_entry_copilot_carries_stdio_and_tools() -> None:
-    assert mi.desired_entry("cursor", "blumkin", mi.ServeSpec()) == {
+    assert mi.desired_entry("claude", "blumkin", mi.ServeSpec()) == {
         "command": "blumkin",
         "args": ["mcp", "serve"],
     }
@@ -72,11 +72,22 @@ def test_desired_entry_copilot_carries_stdio_and_tools() -> None:
     }
 
 
-def test_detect_reads_which_and_cursor_dir(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_detect_reads_which(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(mi.shutil, "which", lambda name: "/x" if name == "claude" else None)
     assert mi.detect() == {"claude"}
+    monkeypatch.setattr(mi.shutil, "which", lambda name: "/x")
+    assert mi.detect() == {"claude", "copilot", "grok"}
+
+
+def test_detect_knows_nothing_of_cursor(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Cursor is deprecated in favour of Grok: neither its binaries nor a ~/.cursor directory
+    # count as a client, and it is not one `mcp install` can register with.
     (home / ".cursor").mkdir()
-    assert mi.detect() == {"claude", "cursor"}  # a bare ~/.cursor dir counts
+    monkeypatch.setattr(
+        mi.shutil, "which", lambda name: "/x" if name in ("cursor", "cursor-agent") else None
+    )
+    assert mi.detect() == set()
+    assert "cursor" not in mi.CLIENTS
 
 
 def test_config_path_matrix(home: Path) -> None:
@@ -85,8 +96,6 @@ def test_config_path_matrix(home: Path) -> None:
     assert mi.config_path("claude", "project", cwd) == cwd / ".mcp.json"
     assert mi.config_path("copilot", "user", cwd) == home / ".copilot" / "mcp-config.json"
     assert mi.config_path("copilot", "project", cwd) == cwd / ".mcp.json"
-    assert mi.config_path("cursor", "user", cwd) == home / ".cursor" / "mcp.json"
-    assert mi.config_path("cursor", "project", cwd) == cwd / ".cursor" / "mcp.json"
 
 
 def test_build_plan_classifies_add_unchanged_update(home: Path, all_clients: None) -> None:
@@ -95,21 +104,20 @@ def test_build_plan_classifies_add_unchanged_update(home: Path, all_clients: Non
     serve = mi.ServeSpec()
 
     (plan,) = mi.build_plan(
-        clients=["cursor"], scope="project", binary="blumkin", serve=serve, cwd=cwd
+        clients=["copilot"], scope="project", binary="blumkin", serve=serve, cwd=cwd
     )
     assert plan.action == "add"
 
-    (cwd / ".cursor").mkdir()
-    (cwd / ".cursor" / "mcp.json").write_text(
-        json.dumps({"mcpServers": {"blumkin": mi.desired_entry("cursor", "blumkin", serve)}})
+    (cwd / ".mcp.json").write_text(
+        json.dumps({"mcpServers": {"blumkin": mi.desired_entry("copilot", "blumkin", serve)}})
     )
     (plan,) = mi.build_plan(
-        clients=["cursor"], scope="project", binary="blumkin", serve=serve, cwd=cwd
+        clients=["copilot"], scope="project", binary="blumkin", serve=serve, cwd=cwd
     )
     assert plan.action == "unchanged"
 
     (plan,) = mi.build_plan(
-        clients=["cursor"],
+        clients=["copilot"],
         scope="project",
         binary="blumkin",
         serve=mi.ServeSpec(read_only=True),
@@ -146,12 +154,12 @@ def test_apply_file_merges_into_an_empty_placeholder_config(
     monkeypatch.setattr(mi.shutil, "which", lambda _n: None)
     cwd = home / "repo"
     cwd.mkdir()
-    path = cwd / ".cursor" / "mcp.json"
-    path.parent.mkdir()
+    path = cwd / ".mcp.json"
+    path.parent.mkdir(exist_ok=True)
     path.write_text(placeholder)  # 0-byte / whitespace-only placeholder (issue #198)
     path.chmod(0o644)  # a client-dropped placeholder carries default umask perms
     (plan,) = mi.build_plan(
-        clients=["cursor"], scope="project", binary="blumkin", serve=mi.ServeSpec(), cwd=cwd
+        clients=["copilot"], scope="project", binary="blumkin", serve=mi.ServeSpec(), cwd=cwd
     )
     assert mi.apply_plan(plan, binary="blumkin") == "added"
     assert json.loads(path.read_text())["mcpServers"]["blumkin"]["args"] == ["mcp", "serve"]
@@ -163,11 +171,11 @@ def test_apply_file_preserves_other_servers(home: Path, monkeypatch: pytest.Monk
     monkeypatch.setattr(mi.shutil, "which", lambda _n: None)
     cwd = home / "repo"
     cwd.mkdir()
-    path = cwd / ".cursor" / "mcp.json"
-    path.parent.mkdir()
+    path = cwd / ".mcp.json"
+    path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps({"mcpServers": {"other": {"command": "x"}}}))
     (plan,) = mi.build_plan(
-        clients=["cursor"], scope="project", binary="blumkin", serve=mi.ServeSpec(), cwd=cwd
+        clients=["copilot"], scope="project", binary="blumkin", serve=mi.ServeSpec(), cwd=cwd
     )
     assert mi.apply_plan(plan, binary="blumkin") == "added"
     data = json.loads(path.read_text())
@@ -179,11 +187,11 @@ def test_apply_file_refuses_a_malformed_config(home: Path, monkeypatch: pytest.M
     monkeypatch.setattr(mi.shutil, "which", lambda _n: None)
     cwd = home / "repo"
     cwd.mkdir()
-    path = cwd / ".cursor" / "mcp.json"
-    path.parent.mkdir()
+    path = cwd / ".mcp.json"
+    path.parent.mkdir(exist_ok=True)
     path.write_text('{ "mcpServers": { "other": {} },')  # trailing comma - invalid
     (plan,) = mi.build_plan(
-        clients=["cursor"], scope="project", binary="blumkin", serve=mi.ServeSpec(), cwd=cwd
+        clients=["copilot"], scope="project", binary="blumkin", serve=mi.ServeSpec(), cwd=cwd
     )
     with pytest.raises(mi.McpInstallError, match="not valid JSON"):
         mi.apply_plan(plan, binary="blumkin")
@@ -196,10 +204,9 @@ def test_apply_file_refuses_a_symlinked_target(home: Path, monkeypatch: pytest.M
     cwd.mkdir()
     victim = home / "secret"
     victim.write_text("do not touch")
-    (cwd / ".cursor").mkdir()
-    (cwd / ".cursor" / "mcp.json").symlink_to(victim)
+    (cwd / ".mcp.json").symlink_to(victim)
     (plan,) = mi.build_plan(
-        clients=["cursor"], scope="project", binary="blumkin", serve=mi.ServeSpec(), cwd=cwd
+        clients=["copilot"], scope="project", binary="blumkin", serve=mi.ServeSpec(), cwd=cwd
     )
     with pytest.raises(mi.McpInstallError, match="symlink"):
         mi.apply_plan(plan, binary="blumkin")
@@ -218,30 +225,6 @@ def test_build_plan_updates_a_copilot_entry_missing_type(home: Path, all_clients
     assert plan.action == "update"
 
 
-def test_apply_file_cursor_never_runs_the_cursor_agent_cli(
-    home: Path, monkeypatch: pytest.MonkeyPatch, fake_subprocess: list[list[str]]
-) -> None:
-    # On some installs `cursor-agent` launches Grok, which `mcp enable blumkin` would then reach.
-    monkeypatch.setattr(mi.shutil, "which", lambda name: f"/usr/bin/{name}")
-    cwd = home / "repo"
-    cwd.mkdir()
-    (plan,) = mi.build_plan(
-        clients=["cursor"], scope="project", binary="blumkin", serve=mi.ServeSpec(), cwd=cwd
-    )
-    mi.apply_plan(plan, binary="blumkin")
-    assert (cwd / ".cursor" / "mcp.json").is_file()
-    assert fake_subprocess == []
-
-
-def test_detect_does_not_take_cursor_agent_for_cursor_or_grok(
-    home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(mi.shutil, "which", lambda name: "/x" if name == "cursor-agent" else None)
-    assert mi.detect() == set()
-    monkeypatch.setattr(mi.shutil, "which", lambda name: "/x" if name == "grok" else None)
-    assert mi.detect() == {"grok"}
-
-
 def test_grok_config_paths_and_entry_shape(home: Path) -> None:
     cwd = Path("/repo")
     assert mi.config_path("grok", "user", cwd) == home / ".grok" / "config.toml"
@@ -252,7 +235,7 @@ def test_grok_config_paths_and_entry_shape(home: Path) -> None:
     }
     # Every other client keeps the dotted ids.
     assert "--tool-names" not in mi.desired_entry("claude", "blumkin", mi.ServeSpec())["args"]
-    assert "--tool-names" not in mi.desired_entry("cursor", "blumkin", mi.ServeSpec())["args"]
+    assert "--tool-names" not in mi.desired_entry("copilot", "blumkin", mi.ServeSpec())["args"]
 
 
 @pytest.mark.parametrize("scope", ["user", "project"])
@@ -338,7 +321,7 @@ def test_grok_failed_add_restores_the_previous_environment_too(
     home: Path, all_clients: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path = home / ".grok" / "config.toml"
-    path.parent.mkdir()
+    path.parent.mkdir(exist_ok=True)
     path.write_text(
         '[mcp_servers.blumkin]\ncommand = "/old/blumkin"\nargs = ["mcp", "serve"]\n'
         '[mcp_servers.blumkin.env]\nBLUMKIN_CONFIG_DIR = "/tmp/cfg"\n'
@@ -532,26 +515,6 @@ def test_apply_cli_claude_project_scope_refuses_a_symlink(
     assert victim.read_text() == "keep me"
 
 
-def test_apply_file_user_scope_honours_a_dotfile_symlink(
-    home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(mi.shutil, "which", lambda _n: None)
-    dotfiles = home / "dotfiles"
-    dotfiles.mkdir()
-    real = dotfiles / "cursor-mcp.json"
-    real.write_text(json.dumps({"mcpServers": {"other": {"command": "x"}}}))
-    (home / ".cursor").mkdir()
-    (home / ".cursor" / "mcp.json").symlink_to(real)
-    (plan,) = mi.build_plan(
-        clients=["cursor"], scope="user", binary="blumkin", serve=mi.ServeSpec(), cwd=home
-    )
-    assert mi.apply_plan(plan, binary="blumkin") == "added"
-    assert (home / ".cursor" / "mcp.json").is_symlink()  # link preserved
-    data = json.loads(real.read_text())  # real target updated
-    assert data["mcpServers"]["other"] == {"command": "x"}
-    assert "blumkin" in data["mcpServers"]
-
-
 def test_apply_cli_reports_when_restore_also_fails(
     home: Path, all_clients: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -581,13 +544,13 @@ def test_apply_file_write_is_atomic_and_cleans_up(
     monkeypatch.setattr(mi.shutil, "which", lambda _n: None)
     cwd = home / "repo"
     cwd.mkdir()
-    path = cwd / ".cursor" / "mcp.json"
-    path.parent.mkdir()
+    path = cwd / ".mcp.json"
+    path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps({"mcpServers": {"other": {"command": "x"}}}))
 
     monkeypatch.setattr(mi.os, "replace", lambda *_a: (_ for _ in ()).throw(OSError("disk full")))
     (plan,) = mi.build_plan(
-        clients=["cursor"], scope="project", binary="blumkin", serve=mi.ServeSpec(), cwd=cwd
+        clients=["copilot"], scope="project", binary="blumkin", serve=mi.ServeSpec(), cwd=cwd
     )
     with pytest.raises(mi.McpInstallError, match="could not write"):
         mi.apply_plan(plan, binary="blumkin")
@@ -626,21 +589,21 @@ def _invoke(args: list[str], **kw: Any) -> Any:
     return CliRunner().invoke(main, args, **kw)
 
 
-_CURSOR_PROJECT = ["mcp", "install", "--client", "cursor", "--scope", "project", "--yes"]
+_COPILOT_PROJECT = ["mcp", "install", "--client", "copilot", "--scope", "project", "--yes"]
 
 
 def test_cli_install_writes_and_is_idempotent(
     home: Path, all_clients: None, fake_subprocess: list[list[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(home)
-    first = _invoke([*_CURSOR_PROJECT, "--json"])
+    first = _invoke([*_COPILOT_PROJECT, "--json"])
     assert first.exit_code == EXIT_SUCCESS, first.output
     payload = json.loads(first.output)
     assert payload["ok"] is True
     assert payload["clients"][0]["action"] == "added"
-    assert (home / ".cursor" / "mcp.json").is_file()
+    assert (home / ".mcp.json").is_file()
 
-    again = _invoke([*_CURSOR_PROJECT, "--json"])
+    again = _invoke([*_COPILOT_PROJECT, "--json"])
     assert json.loads(again.output)["clients"][0]["action"] == "unchanged"
 
 
@@ -657,7 +620,7 @@ def test_a_dev_run_does_not_claim_blumkin_is_missing_from_path(
     monkeypatch.chdir(home)
     monkeypatch.setenv("BLUMKIN_DEV", "1")
     monkeypatch.setenv("BLUMKIN_DEV_LAUNCHER", str(launcher))
-    result = _invoke(_CURSOR_PROJECT)
+    result = _invoke(_COPILOT_PROJECT)
     assert result.exit_code == EXIT_SUCCESS, result.output
     assert "is not on PATH" not in result.output
     assert f"registering the dev launcher {launcher}" in result.output
@@ -670,7 +633,7 @@ def test_a_dev_run_hints_at_the_launcher_not_a_bare_blumkin(
     launcher.write_text("#!/bin/sh\n")
     monkeypatch.setenv("BLUMKIN_DEV", "1")
     monkeypatch.setenv("BLUMKIN_DEV_LAUNCHER", str(launcher))
-    result = _invoke(["mcp", "install", "--client", "cursor", "--scope", "user", "--json"])
+    result = _invoke(["mcp", "install", "--client", "copilot", "--scope", "user", "--json"])
     assert result.exit_code == EXIT_USAGE
     hint = json.loads(result.output)["hint"]
     assert f"`{launcher} mcp install --yes --scope user`" in hint
@@ -686,7 +649,7 @@ def test_the_launcher_hint_quotes_a_path_with_spaces(
     launcher.write_text("#!/bin/sh\n")
     monkeypatch.setenv("BLUMKIN_DEV", "1")
     monkeypatch.setenv("BLUMKIN_DEV_LAUNCHER", str(launcher))
-    result = _invoke(["mcp", "install", "--client", "cursor", "--scope", "user", "--json"])
+    result = _invoke(["mcp", "install", "--client", "copilot", "--scope", "user", "--json"])
     hint = json.loads(result.output)["hint"]
     assert f"`'{launcher}' mcp install --yes --scope user`" in hint
 
@@ -720,12 +683,12 @@ def test_installing_from_a_linked_worktree_warns_and_reports_the_real_command(
     monkeypatch.chdir(home)
     monkeypatch.setenv("BLUMKIN_DEV", "1")
     monkeypatch.setenv("BLUMKIN_DEV_LAUNCHER", str(launcher))
-    payload = json.loads(_invoke([*_CURSOR_PROJECT, "--json"]).output)
+    payload = json.loads(_invoke([*_COPILOT_PROJECT, "--json"]).output)
     assert payload["serve"][0] == str(launcher)
     assert payload["serve"][1:] == ["mcp", "serve"]
     (warning,) = payload["warnings"]
     assert "worktree" in warning and "removed" in warning
-    human = _invoke(_CURSOR_PROJECT).output
+    human = _invoke(_COPILOT_PROJECT).output
     assert "warning:" in human and "worktree" in human
 
 
@@ -787,7 +750,7 @@ def test_the_human_server_line_quotes_a_launcher_path_with_spaces(
     monkeypatch.chdir(home)
     monkeypatch.setenv("BLUMKIN_DEV", "1")
     monkeypatch.setenv("BLUMKIN_DEV_LAUNCHER", str(launcher))
-    out = _invoke(_CURSOR_PROJECT).output
+    out = _invoke(_COPILOT_PROJECT).output
     assert f"server: '{launcher}' mcp serve" in out
 
 
@@ -810,10 +773,10 @@ def test_installing_from_a_plain_clone_or_a_release_does_not_warn(
     monkeypatch.chdir(home)
     monkeypatch.setenv("BLUMKIN_DEV", "1")
     monkeypatch.setenv("BLUMKIN_DEV_LAUNCHER", str(_worktree_launcher(tmp_path, linked=False)))
-    assert json.loads(_invoke([*_CURSOR_PROJECT, "--json"]).output)["warnings"] == []
+    assert json.loads(_invoke([*_COPILOT_PROJECT, "--json"]).output)["warnings"] == []
     monkeypatch.delenv("BLUMKIN_DEV")
     monkeypatch.delenv("BLUMKIN_DEV_LAUNCHER")
-    released = json.loads(_invoke([*_CURSOR_PROJECT, "--json"]).output)
+    released = json.loads(_invoke([*_COPILOT_PROJECT, "--json"]).output)
     assert released["warnings"] == [] and released["serve"][:1] == ["blumkin"]
 
 
@@ -826,7 +789,7 @@ def test_cli_install_no_client_detected_is_usage_error(monkeypatch: pytest.Monke
 
 
 def test_cli_install_without_scope_non_interactive_is_usage_error(all_clients: None) -> None:
-    result = _invoke(["mcp", "install", "--client", "cursor", "--yes", "--json"])
+    result = _invoke(["mcp", "install", "--client", "copilot", "--yes", "--json"])
     assert result.exit_code == EXIT_USAGE
     assert "scope is required" in json.loads(result.output)["message"]
 
@@ -834,7 +797,7 @@ def test_cli_install_without_scope_non_interactive_is_usage_error(all_clients: N
 def test_cli_install_non_tty_without_yes_is_usage_error(all_clients: None) -> None:
     # CliRunner gives a non-TTY stdin/stdout: writing every client's config
     # without the per-client prompt must require an explicit --yes.
-    result = _invoke(["mcp", "install", "--client", "cursor", "--scope", "user", "--json"])
+    result = _invoke(["mcp", "install", "--client", "copilot", "--scope", "user", "--json"])
     assert result.exit_code == EXIT_USAGE
     assert "--yes" in json.loads(result.output)["message"]
 
@@ -861,14 +824,14 @@ def test_cli_status_lists_registrations(
     home: Path, all_clients: None, fake_subprocess: list[list[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(home)
-    _invoke(_CURSOR_PROJECT)
+    _invoke(_COPILOT_PROJECT)
     result = _invoke(["mcp", "status", "--json"])
     assert result.exit_code == EXIT_SUCCESS
     payload = json.loads(result.output)
-    assert "cursor" in payload["detected"]
-    cursor_regs = [r for r in payload["registrations"] if r["client"] == "cursor"]
-    assert cursor_regs and cursor_regs[0]["args"] == ["mcp", "serve"]
-    assert cursor_regs[0]["resolves_to_blumkin"] is True
+    assert "copilot" in payload["detected"]
+    copilot_regs = [r for r in payload["registrations"] if r["client"] == "copilot"]
+    assert copilot_regs and copilot_regs[0]["args"] == ["mcp", "serve"]
+    assert copilot_regs[0]["resolves_to_blumkin"] is True
 
 
 def test_cli_status_empty_and_stale(
@@ -878,8 +841,7 @@ def test_cli_status_empty_and_stale(
     empty = _invoke(["mcp", "status"])
     assert "no client has blumkin registered" in empty.output
 
-    (home / ".cursor").mkdir()
-    (home / ".cursor" / "mcp.json").write_text(
+    (home / ".claude.json").write_text(
         json.dumps({"mcpServers": {"blumkin": {"command": "/dead/bin/blumkin", "args": []}}})
     )
     stale = _invoke(["mcp", "status", "--json"])
@@ -892,8 +854,8 @@ def test_cli_install_force_reapplies_a_matching_entry(
     home: Path, all_clients: None, fake_subprocess: list[list[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(home)
-    _invoke([*_CURSOR_PROJECT, "--json"])
-    forced = _invoke([*_CURSOR_PROJECT, "--force", "--json"])
+    _invoke([*_COPILOT_PROJECT, "--json"])
+    forced = _invoke([*_COPILOT_PROJECT, "--force", "--json"])
     assert json.loads(forced.output)["clients"][0]["action"] == "updated"
 
 
@@ -908,11 +870,11 @@ def test_cli_install_interactive_decline_skips_without_writing(
 ) -> None:
     monkeypatch.chdir(home)
     _tty(monkeypatch)
-    # scope prompt -> project; read-only? -> n; families -> blank; confirm cursor -> n
-    result = _invoke(["mcp", "install", "--client", "cursor"], input="project\nn\n\nn\n")
+    # scope prompt -> project; read-only? -> n; families -> blank; confirm copilot -> n
+    result = _invoke(["mcp", "install", "--client", "copilot"], input="project\nn\n\nn\n")
     assert result.exit_code == EXIT_SUCCESS
     assert "skipped" in result.output
-    assert not (home / ".cursor" / "mcp.json").exists()
+    assert not (home / ".mcp.json").exists()
 
 
 def test_cli_install_interactive_confirm_writes(
@@ -920,10 +882,10 @@ def test_cli_install_interactive_confirm_writes(
 ) -> None:
     monkeypatch.chdir(home)
     _tty(monkeypatch)
-    result = _invoke(["mcp", "install", "--client", "cursor"], input="project\nn\n\ny\n")
+    result = _invoke(["mcp", "install", "--client", "copilot"], input="project\nn\n\ny\n")
     assert result.exit_code == EXIT_SUCCESS
     assert "added" in result.output
-    assert (home / ".cursor" / "mcp.json").is_file()
+    assert (home / ".mcp.json").is_file()
 
 
 def test_apply_file_keeps_a_locked_down_file_private(
@@ -987,14 +949,14 @@ def test_remove_entry_file_driven_preserves_other_servers(
     monkeypatch.setattr(mi.shutil, "which", lambda _n: None)
     cwd = home / "repo"
     cwd.mkdir()
-    path = cwd / ".cursor" / "mcp.json"
-    path.parent.mkdir()
+    path = cwd / ".mcp.json"
+    path.parent.mkdir(exist_ok=True)
     path.write_text(
         json.dumps({"mcpServers": {"blumkin": {"command": "blumkin"}, "other": {"command": "x"}}})
     )
     path.chmod(0o600)
 
-    assert mi.remove_entry("cursor", "project", cwd) == "removed"
+    assert mi.remove_entry("copilot", "project", cwd) == "removed"
     assert json.loads(path.read_text()) == {"mcpServers": {"other": {"command": "x"}}}
     assert path.stat().st_mode & 0o777 == 0o600
 
@@ -1005,8 +967,8 @@ def test_remove_entry_file_driven_write_is_atomic_and_cleans_up(
     monkeypatch.setattr(mi.shutil, "which", lambda _n: None)
     cwd = home / "repo"
     cwd.mkdir()
-    path = cwd / ".cursor" / "mcp.json"
-    path.parent.mkdir()
+    path = cwd / ".mcp.json"
+    path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps({"mcpServers": {"blumkin": {"command": "blumkin"}}}))
 
     def _boom(src: str, dst: str) -> None:
@@ -1015,7 +977,7 @@ def test_remove_entry_file_driven_write_is_atomic_and_cleans_up(
     monkeypatch.setattr(mi.os, "replace", _boom)
 
     with pytest.raises(mi.McpInstallError, match="could not write"):
-        mi.remove_entry("cursor", "project", cwd)
+        mi.remove_entry("copilot", "project", cwd)
 
     assert json.loads(path.read_text()) == {"mcpServers": {"blumkin": {"command": "blumkin"}}}
     assert list(path.parent.glob(".*.blumkin-*")) == []
@@ -1075,11 +1037,11 @@ def test_remove_entry_file_driven_invalid_servers_returns_absent(
     monkeypatch.setattr(mi.shutil, "which", lambda _n: None)
     cwd = home / "repo"
     cwd.mkdir()
-    path = cwd / ".cursor" / "mcp.json"
-    path.parent.mkdir()
+    path = cwd / ".mcp.json"
+    path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps({"mcpServers": []}))
 
-    assert mi.remove_entry("cursor", "project", cwd) == "absent"
+    assert mi.remove_entry("copilot", "project", cwd) == "absent"
     assert json.loads(path.read_text()) == {"mcpServers": []}
 
 
@@ -1089,12 +1051,12 @@ def test_remove_entry_file_driven_invalid_json_raises(
     monkeypatch.setattr(mi.shutil, "which", lambda _n: None)
     cwd = home / "repo"
     cwd.mkdir()
-    path = cwd / ".cursor" / "mcp.json"
-    path.parent.mkdir()
+    path = cwd / ".mcp.json"
+    path.parent.mkdir(exist_ok=True)
     path.write_text("{ not json")
 
     with pytest.raises(mi.McpInstallError, match="not valid JSON"):
-        mi.remove_entry("cursor", "project", cwd)
+        mi.remove_entry("copilot", "project", cwd)
 
 
 def test_remove_entry_cli_clients_fall_back_to_file_when_binary_is_missing(
@@ -1113,14 +1075,13 @@ def test_remove_entry_user_scope_honours_a_dotfile_symlink(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(mi.shutil, "which", lambda _n: None)
-    real = home / "dotfiles" / "cursor-mcp.json"
+    real = home / "dotfiles" / "claude.json"
     real.parent.mkdir(parents=True)
     real.write_text(json.dumps({"mcpServers": {"blumkin": {"command": "blumkin"}}}))
-    path = home / ".cursor" / "mcp.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path = home / ".claude.json"
     path.symlink_to(real)
 
-    assert mi.remove_entry("cursor", "user", home) == "removed"
+    assert mi.remove_entry("claude", "user", home) == "removed"
     assert path.is_symlink()
     assert json.loads(real.read_text()) == {"mcpServers": {}}
 

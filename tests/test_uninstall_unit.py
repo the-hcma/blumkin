@@ -86,9 +86,8 @@ def test_build_plan_reports_present_targets(
         lambda *args, **kwargs: (_ for _ in ()).throw(AgentUnavailableError("down")),
     )
     monkeypatch.setenv("HOME", str(tmp_path))
-    cursor_user = tmp_path / ".cursor" / "mcp.json"
-    cursor_user.parent.mkdir(parents=True)
-    cursor_user.write_text(json.dumps({"mcpServers": {"blumkin": {"command": "blumkin"}}}))
+    claude_user = tmp_path / ".claude.json"
+    claude_user.write_text(json.dumps({"mcpServers": {"blumkin": {"command": "blumkin"}}}))
     monkeypatch.setattr(
         uninstall,
         "detect_install",
@@ -110,7 +109,7 @@ def test_build_plan_reports_present_targets(
     assert any(
         target.present
         for target in plan.mcp
-        if target.client == "cursor" and target.scope == "user"
+        if target.client == "claude" and target.scope == "user"
     )
     assert plan.package.present is True
     assert plan.config.present is True
@@ -238,7 +237,7 @@ def test_remove_mcp_wraps_removed_and_absent(
 ) -> None:
     monkeypatch.setattr(uninstall, "remove_entry", lambda *args, **kwargs: result)
 
-    assert uninstall.remove_mcp("cursor", "user", cwd=tmp_path).outcome == expected
+    assert uninstall.remove_mcp("claude", "user", cwd=tmp_path).outcome == expected
 
 
 def test_remove_mcp_wraps_failures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -247,7 +246,7 @@ def test_remove_mcp_wraps_failures(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr(uninstall, "remove_entry", _boom)
 
-    assert uninstall.remove_mcp("cursor", "user", cwd=tmp_path).outcome == "failed"
+    assert uninstall.remove_mcp("claude", "user", cwd=tmp_path).outcome == "failed"
 
 
 def test_remove_package_covers_success_failure_and_not_present(

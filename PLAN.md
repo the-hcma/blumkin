@@ -15,7 +15,7 @@ Blumkin = delegated Graph access **as the signed-in user**.
 Agents re-implement Graph auth and one-off scripts. Blumkin exposes proven flows as **stable skills** any agent can shell.
 
 ```text
-Agent (Cursor / Copilot / Claude / …)
+Agent (Grok / Copilot / Claude / …)
     →  blumkin <group> <action> [args] [--json]
     →  Microsoft Graph (delegated, signed-in user)
     →  stdout (+ exit code)
@@ -297,13 +297,13 @@ Resolves via `GET /me/onlineMeetings` filtered by the event join URL — **organ
 3. On `auth_required` / exit `3` → ask user to `blumkin auth login`  
 4. On `missing_scope` / exit `4` → point at private-lab Identity follow-up notes (not public WO numbers)  
 
-Full integration guidance (skill vs MCP, Cursor / Copilot CLIs): **§6**.
+Full integration guidance (skill vs MCP, Grok / Copilot CLIs): **§6**.
 
 ---
 
-## 6. Agent integration — Cursor Agent CLI & Copilot CLI
+## 6. Agent integration — Grok & Copilot CLI
 
-**Target UX:** from a terminal agent session (`cursor agent` / Cursor CLI, or **GitHub Copilot CLI**), say “what’s on my calendar today?” and the agent runs Blumkin — not raw Graph SDK code.
+**Target UX:** from a terminal agent session (**Grok**, or **GitHub Copilot CLI**), say “what’s on my calendar today?” and the agent runs Blumkin — not raw Graph SDK code.
 
 ### 6.1 Skill vs MCP — recommendation
 
@@ -327,7 +327,7 @@ The MCP adapter is not a second surface: `blumkin mcp serve` derives its tools 1
          run_skill()  ──►  provider (delegated Graph / Google)
 ```
 
-### 6.2 Cursor Agent CLI
+### 6.2 Skill + shell (Grok, Pi and other CLI agents)
 
 | Piece | Role |
 |-------|------|
@@ -354,7 +354,7 @@ description: >-
 5. Auth errors → tell user to run `blumkin auth login` on this machine.
 ```
 
-Cursor Agent CLI then uses its normal **shell tool** — no MCP required.
+The agent then uses its normal **shell tool** — no MCP required.
 
 Also useful: a short note in **user rules** or repo `AGENTS.md`: “For M365 and Google Workspace actions on this machine, use Blumkin.”
 
@@ -371,7 +371,7 @@ Same pattern:
 
 Do **not** depend on Copilot “knowing” Graph APIs. Depend on Blumkin’s stable CLI + `--json` contract.
 
-Auth stays **on the machine** where the Copilot CLI runs (same token cache as Cursor). Headless CI agents without a browser need a prior `blumkin auth login` on that host (or we document device limitations).
+Auth stays **on the machine** where the Copilot CLI runs (same token cache as every other client). Headless CI agents without a browser need a prior `blumkin auth login` on that host (or we document device limitations).
 
 ### 6.4 What we ship for integration (phased)
 
@@ -379,7 +379,7 @@ Auth stays **on the machine** where the Copilot CLI runs (same token cache as Cu
 |-------------|--------|
 | Stable `blumkin skills list --json` + exit codes | 1–2 ✅ |
 | `.agents/skills/blumkin/SKILL.md` (project) | 5 ✅ |
-| Optional install notes: personal skill symlink / copy to `~/.cursor/skills/` | 5 ✅ |
+| Optional install notes: personal skill symlink / copy to `~/.agents/skills/` | 5 ✅ |
 | Copilot instructions snippet in `docs/agent-integration.md` | 5 ✅ |
 | `blumkin mcp serve` — stdio MCP adapter over `run_skill` (issue #113) | shipped |
 
@@ -486,7 +486,7 @@ No separate required checks named only `Ruff` / `Pyright` / `Backend Lint`.
 - [x] Port auth/cache pattern from the private Graph lab  
 - [x] Ruff/pyright/pytest wired; `.github/ci/python-static` + hermetic pytest + secret-scan  
 - [x] First skill: `calendar.today` (M1 Graph scopes: `Calendars.ReadWrite`, `User.Read`)  
-- [x] Project Cursor skill: `.agents/skills/blumkin/SKILL.md`  
+- [x] Project agent skill: `.agents/skills/blumkin/SKILL.md`  
 
 ### Phase 2 — Read skills
 - [x] `calendar.view|freebusy` (today already shipped)  
@@ -504,7 +504,7 @@ No separate required checks named only `Ruff` / `Pyright` / `Backend Lint`.
 - [x] Implement `chat.send|edit|delete`, `meeting.get|transcription` (hermetic / mocked tests)  
 - [ ] **TODO (validate live):** after grant — update Entra client scopes, wipe token cache + auth record under the effective config dir (`BLUMKIN_CONFIG_DIR`, else `$XDG_CONFIG_HOME/blumkin` if set, else `~/.config/blumkin/`), re-login, confirm consent includes `Chat.ReadWrite` + `OnlineMeetings.ReadWrite`, then smoke chat write + meeting transcription against Graph  
 
-### Phase 5 — Agent DX (Cursor Agent CLI + Copilot CLI)
+### Phase 5 — Agent DX (Grok + Copilot CLI)
 - [x] Freeze `skills list --json` schema — [`docs/agent-integration.md`](./docs/agent-integration.md), pinned by `tests/test_skills_schema.py`  
 - [x] Ship `.agents/skills/blumkin/SKILL.md` (shell-first; see §6)  
 - [x] Document personal `~/.agents/skills/blumkin/` install + Copilot CLI custom-instructions snippet — [`docs/agent-integration.md`](./docs/agent-integration.md)  
@@ -514,7 +514,7 @@ No separate required checks named only `Ruff` / `Pyright` / `Backend Lint`.
 
 ## 10. Success criteria
 
-- Cold agent (Cursor Agent CLI or Copilot CLI) follows Blumkin skill and runs `blumkin … --json` without writing Graph code  
+- Cold agent (Grok or Copilot CLI) follows Blumkin skill and runs `blumkin … --json` without writing Graph code  
 - Cold discover: `blumkin skills list --json`  
 - Warm cache: `blumkin calendar today --json` with **no** browser  
 - Calendar times correct in local TZ  
@@ -532,7 +532,7 @@ All six v1 open questions are resolved by shipped behavior; see the code / docs 
 2. ~~**People resolve:** fuzzy `--with` match, or require email?~~ Resolved (issue #79): `people resolve` ships fail-closed on ambiguous matches.
 3. ~~**Migrate private Graph lab:** leave as lab, then archive?~~ Moot — the lab stays private/out-of-repo; not tracked here.
 4. ~~**Default duration** for `calendar create`?~~ Resolved: defaults to `30m` when `--duration` is omitted.
-5. ~~**Skill install:** project-only vs also personal `~/.cursor/skills/`?~~ Resolved (Phase 5): document both — see `docs/agent-integration.md`.
+5. ~~**Skill install:** project-only vs also personal `~/.agents/skills/`?~~ Resolved (Phase 5): document both — see `docs/agent-integration.md`.
 6. ~~**MCP later:** skip until a concrete host requires it?~~ Resolved (issue #113): shipped `blumkin mcp serve` as a thin stdio adapter over `run_skill`.
 
 ---
