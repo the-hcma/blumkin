@@ -14,7 +14,7 @@ from azure.identity import AuthenticationRecord, InteractiveBrowserCredential
 from msal import SerializableTokenCache
 
 from blumkin import keychain_unlock, secret_store
-from blumkin.app_secrets import read_app_secret
+from blumkin.app_secrets import read_app_secret, read_app_secret_or_reason
 from blumkin.config import BlumkinConfig, load_config
 from blumkin.providers.kind import ProviderConfigError, ProviderKind
 from blumkin.secret_store import SecretWriteError as SecretWriteError
@@ -189,6 +189,17 @@ def _resolved_client_id(cfg: BlumkinConfig) -> str:
     return read_app_secret(cfg, "ms_client_id") or cfg.client_id
 
 
+def _resolved_client_id_or_reason(cfg: BlumkinConfig) -> tuple[str, str | None]:
+    """`_resolved_client_id`, plus why the keychain could not be read when that is why none.
+
+    The reason is only given when there is no client id at all: a readable `config.toml` value
+    still signs in when the keychain is briefly unreadable.
+    """
+    vaulted, reason = read_app_secret_or_reason(cfg, "ms_client_id")
+    client_id = vaulted or cfg.client_id
+    return client_id, (None if client_id else reason)
+
+
 def _active_client_id_for_entries(cfg: BlumkinConfig, entry_client_ids: set[Any]) -> str:
     """The client_id whose cache entries ``_granted_scopes_from_cache`` should
     count, matching whichever id ``_resolved_client_id`` actually used to log in
@@ -247,9 +258,18 @@ def create_credential(
     """
     cfg = config or load_config()
     scopes = effective_scopes(cfg)
-    client_id = _resolved_client_id(cfg)
+    client_id, unreadable = _resolved_client_id_or_reason(cfg)
     if not client_id:
         keychain_unlock.raise_if_unauthorized()
+        if unreadable:
+            raise ProviderConfigError(
+                keychain_unlock.explain_if_locked(
+                    "Could not read the client_id",
+                    f"Could not read the client_id from the OS keychain ({unreadable}). Nothing "
+                    "is wrong with your configuration: retry, or run `blumkin auth keychain` "
+                    "in a terminal if macOS is waiting on a prompt.",
+                )
+            )
         raise ProviderConfigError(
             keychain_unlock.explain_if_locked(
                 "Missing client_id",
