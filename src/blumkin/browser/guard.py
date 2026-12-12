@@ -1031,7 +1031,7 @@ _NAVIGATION_KEYS = frozenset(
     }
 )
 _SCRIPT_SCHEMES = ("data:", "javascript:", "vbscript:")
-_ZERO_WIDTH = dict.fromkeys(map(ord, "​‌‍⁠﻿"))
+_ZERO_WIDTH = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff"))
 
 
 def is_declared_control(name: str, declared: Iterable[str], role: str | None = None) -> bool:

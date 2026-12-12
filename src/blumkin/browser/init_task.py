@@ -378,7 +378,9 @@ def _parse(text: str, path: Path) -> dict[str, Any]:
         return tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
         hint = (
-            "; remove the byte order mark at the start of the file" if text.startswith("﻿") else ""
+            "; remove the byte order mark at the start of the file"
+            if text.startswith("\ufeff")
+            else ""
         )
         raise InitTaskError(f"Expected {path} to be valid TOML, got: {exc}{hint}") from exc
 
