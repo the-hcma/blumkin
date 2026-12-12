@@ -102,3 +102,45 @@ def test_without_fields_the_usual_line_is_unchanged() -> None:
         "query": "q",
     }
     assert mail.format_search_human(payload)[1] == "  • 2026-12-10T10:00:00 — Ann: Hi  [F]"
+
+
+def test_the_graph_list_select_asks_for_cc_recipients() -> None:
+    assert "ccRecipients" in mail._MESSAGE_LIST_SELECT_FIELDS
+    assert "ccRecipients" in mail._MESSAGE_LIST_SELECT_FIELDS_WITHOUT_MEETING_TYPE
+
+
+def test_the_gmail_list_fetch_asks_for_the_cc_header() -> None:
+    from blumkin.providers.google import mail as gmail
+
+    assert "Cc" in gmail._LIST_HEADERS
+
+
+def test_a_gmail_item_carries_every_to_and_cc_address() -> None:
+    from blumkin.providers.google import mail as gmail
+
+    msg = {
+        "id": "g1",
+        "payload": {
+            "headers": [
+                {"name": "To", "value": "Ann <ann@example.com>, bob@example.com"},
+                {"name": "Cc", "value": "Cy <cy@example.com>"},
+                {"name": "From", "value": "Dee <dee@example.com>"},
+                {"name": "Subject", "value": "s"},
+            ]
+        },
+    }
+    item = gmail._message_to_dict(msg)
+    assert [p["email"] for p in item["to"]] == ["ann@example.com", "bob@example.com"]
+    assert [p["email"] for p in item["cc"]] == ["cy@example.com"]
+    assert item["to_email"] == "ann@example.com"
+
+
+def test_thread_text_output_prints_only_the_requested_fields() -> None:
+    payload = {
+        "conversation_id": "c1",
+        "fields": ["id", "cc"],
+        "items": [{"id": "m1", "cc": [{"email": "cy@example.com", "name": None}]}],
+    }
+    text = "\n".join(mail.format_thread_human(payload))
+    assert "id: m1; cc: cy@example.com" in text
+    assert "(no date)" not in text and "(unknown)" not in text

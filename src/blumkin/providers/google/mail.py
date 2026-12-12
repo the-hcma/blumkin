@@ -553,7 +553,7 @@ _FOLDER_LABELS = {
 }
 
 _HISTORY_MAX_PAGES = 20
-_LIST_HEADERS = ["From", "Subject", "To", "Date"]
+_LIST_HEADERS = ["From", "Subject", "To", "Cc", "Date"]
 _THREAD_HEADERS = ["From", "Subject", "To", "Cc", "Bcc"]
 
 _OUTBOUND_FOLDERS = frozenset({"drafts", "outbox", "sentitems"})

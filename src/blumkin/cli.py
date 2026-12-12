@@ -8231,7 +8231,7 @@ def calendar_today_cmd(
     "fields",
     multiple=True,
     default=(),
-    help="Restrict each item to only these fields (for example id,subject,to,cc); repeatable or comma-separated.",
+    help="Restrict each item to only these fields; repeatable or comma-separated.",
 )
 @click.option(
     "--only",
@@ -8354,7 +8354,7 @@ def calendar_list_cmd(ctx: click.Context, as_json_flag: bool) -> None:
     "fields",
     multiple=True,
     default=(),
-    help="Restrict each item to only these fields (for example id,subject,to,cc); repeatable or comma-separated.",
+    help="Restrict each item to only these fields; repeatable or comma-separated.",
 )
 @click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
 @click.option("--tz", "tz_flag", default=None, help="IANA timezone (default from config).")
@@ -10049,7 +10049,7 @@ def mail() -> None:
 @click.option(
     "--since",
     default=None,
-    help="Only messages at or after this local time (YYYY-MM-DD, 'YYYY-MM-DD HH:MM' or YYYY-MM-DDTHH:MM).",
+    help="Only messages at or after this local time: YYYY-MM-DD, 'YYYY-MM-DD HH:MM' or ...THH:MM.",
 )
 @click.option(
     "--until",
@@ -10075,7 +10075,10 @@ def mail() -> None:
     "fields",
     multiple=True,
     default=(),
-    help="Restrict each item to only these fields (for example id,subject,to,cc); repeatable or comma-separated.",
+    help=(
+        "Restrict each item to only these fields (for example id,subject,to,cc); repeatable "
+        "or comma-separated."
+    ),
 )
 @click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
 @click.option("--tz", "tz_flag", default=None, help="IANA timezone (default from config).")
@@ -10172,7 +10175,7 @@ def mail_get_cmd(
 @click.option(
     "--since",
     default=None,
-    help="Only messages at or after this local time (YYYY-MM-DD, 'YYYY-MM-DD HH:MM' or YYYY-MM-DDTHH:MM).",
+    help="Only messages at or after this local time: YYYY-MM-DD, 'YYYY-MM-DD HH:MM' or ...THH:MM.",
 )
 @click.option(
     "--until",
@@ -10185,7 +10188,10 @@ def mail_get_cmd(
     "fields",
     multiple=True,
     default=(),
-    help="Restrict each item to only these fields (for example id,subject,to,cc); repeatable or comma-separated.",
+    help=(
+        "Restrict each item to only these fields (for example id,subject,to,cc); repeatable "
+        "or comma-separated."
+    ),
 )
 @click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
 @click.option("--tz", "tz_flag", default=None, help="IANA timezone (default from config).")
@@ -10238,7 +10244,10 @@ def mail_search_cmd(
     "fields",
     multiple=True,
     default=(),
-    help="Restrict each item to only these fields (for example id,subject,to,cc); repeatable or comma-separated.",
+    help=(
+        "Restrict each item to only these fields (for example id,subject,to,cc); repeatable "
+        "or comma-separated."
+    ),
 )
 @click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
 @click.pass_context
@@ -10295,7 +10304,7 @@ def mail_thread_cmd(
 @click.option(
     "--since",
     default=None,
-    help="Only messages at or after this local time (YYYY-MM-DD, 'YYYY-MM-DD HH:MM' or YYYY-MM-DDTHH:MM).",
+    help="Only messages at or after this local time: YYYY-MM-DD, 'YYYY-MM-DD HH:MM' or ...THH:MM.",
 )
 @click.option(
     "--until",
@@ -10321,7 +10330,10 @@ def mail_thread_cmd(
     "fields",
     multiple=True,
     default=(),
-    help="Restrict each item to only these fields (for example id,subject,to,cc); repeatable or comma-separated.",
+    help=(
+        "Restrict each item to only these fields (for example id,subject,to,cc); repeatable "
+        "or comma-separated."
+    ),
 )
 @click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
 @click.option("--tz", "tz_flag", default=None, help="IANA timezone (default from config).")

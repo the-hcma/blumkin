@@ -208,6 +208,7 @@ _MESSAGE_LIST_SELECT_FIELDS = (
     "subject",
     "from",
     "toRecipients",
+    "ccRecipients",
     "conversationId",
     "createdDateTime",
     "parentFolderId",
