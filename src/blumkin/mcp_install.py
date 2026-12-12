@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tomllib
@@ -32,6 +33,7 @@ CLIENTS: tuple[str, ...] = ("claude", "copilot", "grok")
 # skips a dotted id (`mail.inbox`) one tool at a time. Its entry starts the server with this
 # flag, so Grok sees `mail_inbox` while every other client keeps the dotted ids.
 GROK_TOOL_NAMES_ARGS = ("--tool-names", "underscore")
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _LABELS = {
     "claude": "Claude Code",
     "copilot": "GitHub Copilot CLI",
@@ -396,9 +398,13 @@ def _shown(cmd: list[str]) -> str:
     return " ".join(out)
 
 
-def _last_line(proc: subprocess.CompletedProcess[str]) -> str:
+def _last_line(proc: subprocess.CompletedProcess[str], secrets: tuple[str, ...] = ()) -> str:
+    """The last output line of ``proc``, with every value in ``secrets`` hidden."""
     lines = (proc.stderr or proc.stdout or "").strip().splitlines()
-    return lines[-1] if lines else ""
+    line = lines[-1] if lines else ""
+    for secret in secrets:
+        line = line.replace(secret, "***")
+    return line
 
 
 def _client_add_argv(client: str, scope: Scope, command: str, args: list[str]) -> list[str]:
@@ -481,6 +487,28 @@ def _apply_cli(plan: ClientPlan, binary: str) -> str:
                 hint="Edit the `[mcp_servers.blumkin]` table by hand, or run "
                 f"`{' '.join(remove)}` and then `blumkin mcp install` again.",
             )
+    env = plan.current.get("env") if plan.client == "grok" and plan.current else None
+    if env is not None:
+        # The environment is re-added by `-e KEY=value`: refuse an entry that cannot be, before
+        # anything is removed, and say which names are wrong (never a value).
+        bad = [
+            str(k)
+            for k in (env if isinstance(env, dict) else {"": ""})
+            if not _ENV_NAME.fullmatch(str(k))
+        ]
+        if bad or not isinstance(env, dict):
+            raise McpInstallError(
+                f"{plan.label}: the existing entry has an environment blumkin cannot re-create "
+                f"(unusable variable name: {', '.join(repr(b) for b in bad) or 'not a table'}), "
+                "so it was left as it is",
+                hint="Edit the `[mcp_servers.blumkin.env]` table by hand, or run "
+                f"`{' '.join(remove)}` and then `blumkin mcp install` again.",
+            )
+    secrets = (
+        tuple(sorted({str(v) for v in env.values() if str(v)}, key=len, reverse=True))
+        if isinstance(env, dict)
+        else ()
+    )
     if replacing:
         # `mcp add` errors on a duplicate name, so a replace removes first. Bail if
         # that fails - the entry is still there and nothing has been lost.
@@ -507,8 +535,8 @@ def _apply_cli(plan: ClientPlan, binary: str) -> str:
         raise
     if proc.returncode != 0:
         message = f"{plan.label}: `{plan.client} mcp add` failed"
-        if _last_line(proc):
-            message += f" - {_last_line(proc)}"
+        if _last_line(proc, secrets):
+            message += f" - {_last_line(proc, secrets)}"
         if replacing and not _restore_previous(plan):
             raise McpInstallError(
                 message + "; the previous registration was removed and could NOT be restored",

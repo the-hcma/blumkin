@@ -225,6 +225,26 @@ def test_build_plan_updates_a_copilot_entry_missing_type(home: Path, all_clients
     assert plan.action == "update"
 
 
+def test_grok_add_failure_hides_an_environment_value_the_subprocess_echoes(
+    home: Path, all_clients: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_grok_entry(home / ".grok" / "config.toml", "blumkin", ["mcp", "serve"], env_secret=True)
+
+    def _run(cmd: list[str], **_kw: Any) -> subprocess.CompletedProcess[str]:
+        failing = cmd[:3] == ["grok", "mcp", "add"] and "--tool-names" in cmd
+        err = "error: bad value s3cret-value for API_TOKEN" if failing else ""
+        return subprocess.CompletedProcess(cmd, 1 if failing else 0, stdout="", stderr=err)
+
+    monkeypatch.setattr(mi.subprocess, "run", _run)
+    (plan,) = mi.build_plan(
+        clients=["grok"], scope="user", binary="blumkin", serve=mi.ServeSpec(), cwd=home
+    )
+    with pytest.raises(mi.McpInstallError) as raised:
+        mi.apply_plan(plan, binary="blumkin")
+    assert "s3cret-value" not in f"{raised.value} {raised.value.hint}"
+    assert "bad value *** for API_TOKEN" in str(raised.value)
+
+
 @pytest.mark.parametrize("scope", ["user", "project"])
 def test_grok_add_goes_through_grok_mcp_add_with_the_scope(
     home: Path, all_clients: None, fake_subprocess: list[list[str]], scope: mi.Scope
@@ -294,6 +314,24 @@ def test_grok_config_paths_and_entry_shape(home: Path) -> None:
     # Every other client keeps the dotted ids.
     assert "--tool-names" not in mi.desired_entry("claude", "blumkin", mi.ServeSpec())["args"]
     assert "--tool-names" not in mi.desired_entry("copilot", "blumkin", mi.ServeSpec())["args"]
+
+
+def test_grok_entry_with_an_unusable_environment_name_is_left_alone(
+    home: Path, all_clients: None, fake_subprocess: list[list[str]]
+) -> None:
+    path = home / ".grok" / "config.toml"
+    path.parent.mkdir()
+    path.write_text(
+        '[mcp_servers.blumkin]\ncommand = "blumkin"\nargs = ["mcp", "serve"]\n'
+        '[mcp_servers.blumkin.env]\n"" = "s3cret-value"\n'
+    )
+    (plan,) = mi.build_plan(
+        clients=["grok"], scope="user", binary="blumkin", serve=mi.ServeSpec(), cwd=home
+    )
+    with pytest.raises(mi.McpInstallError, match="unusable variable name") as raised:
+        mi.apply_plan(plan, binary="blumkin")
+    assert "s3cret-value" not in f"{raised.value} {raised.value.hint}"
+    assert fake_subprocess == []  # nothing was removed
 
 
 def test_grok_entry_with_settings_blumkin_cannot_recreate_is_not_replaced(
