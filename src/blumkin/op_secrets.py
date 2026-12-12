@@ -622,6 +622,23 @@ def real_tty() -> Tty | None:
     return Tty(ask=ask, ask_hidden=ask_hidden, write=write)
 
 
+async def resolve_put_vault(
+    config: BlumkinConfig, vault: str, *, factory: ClientFactory | None = None
+) -> tuple[str, str]:
+    """The id and title of the vault a `put` would write to, before anyone types a value.
+
+    Refuses an unknown or ambiguous vault (the ids are named) so no secret is typed for nothing.
+    """
+    check_vault_allowed(config, vault)
+    client = await _client(config, factory)
+    try:
+        return await _resolve_vault(client, vault)
+    except SecretError:
+        raise
+    except Exception as exc:
+        raise _classify(exc, scrub=()) from None
+
+
 async def resolve_references(
     config: BlumkinConfig,
     references: Mapping[str, str],
@@ -794,9 +811,13 @@ function run(argv) {
   var data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
   var text = $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding);
   var count = Number(pb.clearContents);
-  var ok = pb.setStringForType(text, 'public.utf8-plain-text')
-    && pb.setDataForType($.NSData.data, 'org.nspasteboard.ConcealedType')
-    && pb.setDataForType($.NSData.data, 'org.nspasteboard.TransientType');
+  // One item with the text and both markers, published by one call: no reader can see the
+  // text on the pasteboard before the markers are there.
+  var item = $.NSPasteboardItem.alloc.init;
+  var ok = item.setStringForType(text, 'public.utf8-plain-text')
+    && item.setDataForType($.NSData.data, 'org.nspasteboard.ConcealedType')
+    && item.setDataForType($.NSData.data, 'org.nspasteboard.TransientType')
+    && pb.writeObjects($.NSArray.arrayWithObject(item));
   if (!ok) {
     if (Number(pb.changeCount) === count) pb.clearContents;
     return 'failed';
@@ -1016,8 +1037,8 @@ async def _resolve_vault(client: Any, vault: str) -> tuple[str, str]:
         ids = ", ".join(sorted(str(overview.id) for overview in matches))
         raise SecretError(
             KIND_USAGE,
-            f"{len(matches)} visible vaults are titled {vault!r}, so nothing was written to any.",
-            hint=f"Use the vault id instead: {ids}.",
+            f"{len(matches)} visible vaults are titled {vault!r}.",
+            hint=f"Use one vault id instead of the title: {ids}.",
         )
     if matches:
         return str(matches[0].id), str(matches[0].title)

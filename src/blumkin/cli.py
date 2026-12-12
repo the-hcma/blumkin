@@ -12516,8 +12516,11 @@ def secret_put(
             )
         op_secrets.check_vault_allowed(config, vault)
         op_secrets.check_put_request(title, names, category)
+        # Resolve the vault first (id, then an unambiguous title) so nobody types a secret to be
+        # told the vault is unknown or ambiguous.
+        vault_id, vault_title = op_secrets.run_sync(op_secrets.resolve_put_vault(config, vault))
         fields = op_secrets.collect_put_values(
-            tty, vault=vault, title=title, category=category, names=names
+            tty, vault=f"{vault_title} (id {vault_id})", title=title, category=category, names=names
         )
         result = op_secrets.run_sync(
             op_secrets.put_secret(config, vault, title, fields, category=category), wrote=True
@@ -12539,7 +12542,7 @@ def secret_put(
         emit_lines(
             [
                 f"Created item {result.item_id} {result.title!r} in vault {result.vault!r} "
-                f"with fields: {', '.join(result.fields)}."
+                f"(id {result.vault_id}) with fields: {', '.join(result.fields)}."
             ]
         )
 

@@ -1205,7 +1205,9 @@ def test_the_clearing_helper_must_acknowledge_before_expiry_is_promised(
 
 def test_a_pasteboard_setter_that_returns_false_fails_the_write() -> None:
     script = op_secrets._WRITE_SCRIPT
-    assert script.count("&&") == 2 and "return 'failed'" in script  # all three setters checked
+    assert script.count("&&") == 3 and "return 'failed'" in script  # every write is checked
+    assert script.count("writeObjects") == 1  # text and markers go out in one call
+    assert "pb.setStringForType" not in script  # never the text alone on the pasteboard
 
 
 def test_if_the_clearing_helper_cannot_start_the_clipboard_is_cleared_at_once() -> None:
@@ -1796,3 +1798,40 @@ def test_a_not_found_secret_error_never_carries_the_mail_hint(
     result = CliRunner().invoke(main, ["secret", "list", "--vault", "Nope"])
     assert result.exit_code == EXIT_NOT_FOUND
     assert "mail list" not in result.output
+
+
+def test_put_to_an_ambiguous_vault_title_shows_no_prompt_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_config(tmp_path, monkeypatch, _ALLOW)
+    client = _FakeClient()
+
+    class _TwoVaults:
+        @staticmethod
+        async def list() -> list[Any]:
+            return [_Obj(id="id-1", title="Engineering"), _Obj(id="id-2", title="Engineering")]
+
+    client.vaults = _TwoVaults()  # type: ignore[assignment]
+    _patch_client(monkeypatch, client)
+    script = _FakeTty()
+    monkeypatch.setattr(op_secrets, "real_tty", lambda: script.tty())
+    result = CliRunner().invoke(main, _put_args("--json"))
+    assert result.exit_code == EXIT_USAGE
+    assert script.prompts == [] and script.shown == []  # nobody was asked for anything
+    assert client.created == []
+    assert "id-1" in result.output and "id-2" in result.output
+    assert "nothing was written" not in result.output  # neutral wording, also used by reads
+
+
+def test_the_put_success_line_names_the_vault_id_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_config(tmp_path, monkeypatch, _ALLOW)
+    client = _FakeClient()
+    _patch_client(monkeypatch, client)
+    script = _FakeTty()
+    monkeypatch.setattr(op_secrets, "real_tty", lambda: script.tty())
+    result = CliRunner().invoke(main, _put_args())
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    assert "(id vault-id-1)" in result.output
+    assert "id vault-id-1" in " ".join(script.shown)  # the plan shows it before the question
