@@ -442,7 +442,7 @@ To test unreleased changes through an MCP client, run the server from the checko
 blumkin mcp install
 ```
 
-Detects Claude Code, Cursor, GitHub Copilot CLI, and Grok (`grok` on `PATH`; the `cursor-agent` command is Grok, so it is not taken for Cursor), asks whether to write **user** scope (every repo) or **project** scope (this directory), offers the serve options, then confirms each client before touching it:
+Detects Claude Code, Cursor, GitHub Copilot CLI, and Grok (`grok` on `PATH`; the `cursor-agent` command is not taken for Cursor, because on some installs it launches Grok), asks whether to write **user** scope (every repo) or **project** scope (this directory), offers the serve options, then confirms each client before touching it:
 
 ```
 Scope (user = every repo, project = this directory) [user]:

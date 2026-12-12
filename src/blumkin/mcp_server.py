@@ -132,6 +132,23 @@ def build_tools(
     return tools
 
 
+def _client_tool(tool: types.Tool, style: str, rewrite: Callable[[str], str]) -> types.Tool:
+    """``tool`` as a client of this ``style`` sees it: renamed, its text renamed to match."""
+    if style == "dotted":
+        return tool
+    schema = json.loads(json.dumps(tool.input_schema))
+    for spec in schema.get("properties", {}).values():
+        if isinstance(spec.get("description"), str):
+            spec["description"] = rewrite(spec["description"])
+    return tool.model_copy(
+        update={
+            "name": tool_wire_name(tool.name, style),
+            "description": rewrite(tool.description or ""),
+            "input_schema": schema,
+        }
+    )
+
+
 def names_of(tools: list[types.Tool]) -> list[str]:
     return [tool.name for tool in tools]
 
@@ -173,11 +190,7 @@ def build_server(
     def client_text(text: str) -> str:
         return _rename_ids(text, all_ids, tool_names)
 
-    listed = [
-        tool.model_copy(update={"name": wire}) if wire != tool.name else tool
-        for tool in tools
-        for wire in (tool_wire_name(tool.name, tool_names),)
-    ]
+    listed = [_client_tool(tool, tool_names, client_text) for tool in tools]
     names = {tool.name for tool in tools}
     tool_props = {tool.name: set(tool.input_schema["properties"]) for tool in tools}
     bool_props = {

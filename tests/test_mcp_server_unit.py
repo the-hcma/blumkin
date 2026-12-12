@@ -1133,3 +1133,15 @@ def test_blumkin_mcp_serve_over_stdio_accepts_initialize_after_an_enveloped_prob
     assert "error" not in replies[2], replies[2]
     assert replies[2]["result"]["serverInfo"]["name"]
     assert replies[3]["result"]["tools"]
+
+
+def test_underscore_names_also_rewrite_the_ids_inside_tool_descriptions() -> None:
+    dotted = {t.name: t for t in _drive_server(build_server(), lambda c: c.list_tools()).tools}
+    renamed = _drive_server(build_server(tool_names="underscore"), lambda c: c.list_tools()).tools
+    assert any("calendar.get" in (t.description or "") for t in dotted.values())  # premise
+    for tool in renamed:
+        text = tool.description or ""
+        for other in dotted:
+            assert other not in text or other.replace(".", "_") == other, (tool.name, other)
+    cancel = next(t for t in renamed if t.name == "calendar_cancel")
+    assert "calendar_get" in (cancel.description or "")

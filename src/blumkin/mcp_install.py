@@ -96,7 +96,9 @@ def detect(clients: tuple[str, ...] = CLIENTS) -> set[str]:
     found: set[str] = set()
     if shutil.which("claude"):
         found.add("claude")
-    # `cursor-agent` is Grok now (it launches `grok`), so it says nothing about the editor.
+    # `cursor-agent` is not a sign of the editor: on some installs it launches Grok, and
+    # `cursor-agent mcp enable` would then talk to Grok (issue #964).
+    # Only the `cursor` binary or ~/.cursor counts.
     if shutil.which("cursor") or (Path.home() / ".cursor").is_dir():
         found.add("cursor")
     if shutil.which("copilot"):
@@ -396,7 +398,12 @@ def _remove_argv(client: str, scope: Scope) -> list[str]:
 
 
 def _restore_previous(plan: ClientPlan) -> bool:
-    """Re-register the entry `plan.current`, preserving its keys. Returns success."""
+    """Re-register the entry `plan.current`. Returns success.
+
+    Claude gets the exact object back (``add-json``) and Copilot its type, tools and env. Grok's
+    restore is partial: ``grok mcp add`` takes the command, args and ``-e`` env, so any other
+    key in the old table (a startup timeout, say) is not put back.
+    """
     old = plan.current or {}
     if plan.client == "grok":
         argv = _client_add_argv(

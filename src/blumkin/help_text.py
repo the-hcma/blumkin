@@ -3770,8 +3770,8 @@ Example:
   blumkin mcp install --yes --scope user    # non-interactive; needs --scope
 
 Detects Claude Code, Cursor, GitHub Copilot CLI, and Grok (`grok` on PATH; the
-`cursor-agent` command is Grok, not Cursor). For Claude and Grok (both scopes) and
-Copilot (user scope) it calls the client's own `mcp add`; for Cursor and for Copilot
+`cursor-agent` command does not count as Cursor: on some installs it launches Grok). For
+Claude and Grok (both scopes) and Copilot (user scope) it calls the client's own `mcp add`; for Cursor and for Copilot
 project scope it merges the entry into the JSON config, leaving any other servers
 alone. Grok skips a tool whose name has a dot, so its entry starts the server with
 `--tool-names underscore` and Grok sees `mail_inbox` where the others see `mail.inbox`.

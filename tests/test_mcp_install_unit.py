@@ -221,7 +221,7 @@ def test_build_plan_updates_a_copilot_entry_missing_type(home: Path, all_clients
 def test_apply_file_cursor_never_runs_the_cursor_agent_cli(
     home: Path, monkeypatch: pytest.MonkeyPatch, fake_subprocess: list[list[str]]
 ) -> None:
-    # `cursor-agent` launches Grok now: `cursor-agent mcp enable blumkin` would talk to Grok.
+    # On some installs `cursor-agent` launches Grok, which `mcp enable blumkin` would then reach.
     monkeypatch.setattr(mi.shutil, "which", lambda name: f"/usr/bin/{name}")
     cwd = home / "repo"
     cwd.mkdir()
