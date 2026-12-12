@@ -62,6 +62,22 @@ def _config(
     return load_config()
 
 
+def _grok_targets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> dict[str | None, uninstall.Target]:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(uninstall, "list_profiles", lambda: [])
+    monkeypatch.setattr(
+        uninstall,
+        "detect_install",
+        lambda: Install(checkout=None, managed_path=Path("/x"), method=METHOD_UNMANAGED),
+    )
+    project = tmp_path / "repo"
+    project.mkdir(exist_ok=True)
+    plan = uninstall.build_plan(cwd=project)
+    return {t.scope: t for t in plan.mcp if t.client == "grok"}
+
+
 def _runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     base = tmp_path / "runtime"
     monkeypatch.setenv("BLUMKIN_AGENT_RUNTIME_DIR", str(base))
@@ -86,9 +102,8 @@ def test_build_plan_reports_present_targets(
         lambda *args, **kwargs: (_ for _ in ()).throw(AgentUnavailableError("down")),
     )
     monkeypatch.setenv("HOME", str(tmp_path))
-    cursor_user = tmp_path / ".cursor" / "mcp.json"
-    cursor_user.parent.mkdir(parents=True)
-    cursor_user.write_text(json.dumps({"mcpServers": {"blumkin": {"command": "blumkin"}}}))
+    claude_user = tmp_path / ".claude.json"
+    claude_user.write_text(json.dumps({"mcpServers": {"blumkin": {"command": "blumkin"}}}))
     monkeypatch.setattr(
         uninstall,
         "detect_install",
@@ -110,11 +125,21 @@ def test_build_plan_reports_present_targets(
     assert any(
         target.present
         for target in plan.mcp
-        if target.client == "cursor" and target.scope == "user"
+        if target.client == "claude" and target.scope == "user"
     )
     assert plan.package.present is True
     assert plan.config.present is True
     assert plan.keyring.present is True
+
+
+def test_build_plan_marks_a_malformed_grok_config_as_present(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / ".grok").mkdir()
+    (tmp_path / ".grok" / "config.toml").write_text("[mcp_servers.blumkin\n")
+    target = _grok_targets(tmp_path, monkeypatch)["user"]
+    assert target.present is True
+    assert "not valid TOML" in target.detail
 
 
 def test_build_plan_marks_malformed_mcp_configs_as_present_failures(
@@ -136,6 +161,19 @@ def test_build_plan_marks_malformed_mcp_configs_as_present_failures(
     )
     assert claude_user.present is True
     assert "not valid JSON" in claude_user.detail
+
+
+def test_build_plan_reads_a_grok_registration_from_its_toml_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _grok_targets(tmp_path, monkeypatch)["user"].present is False
+    (tmp_path / ".grok").mkdir()
+    (tmp_path / ".grok" / "config.toml").write_text(
+        '[mcp_servers.blumkin]\ncommand = "blumkin"\nargs = ["mcp", "serve"]\n'
+    )
+    targets = _grok_targets(tmp_path, monkeypatch)
+    assert targets["user"].present is True
+    assert targets["project"].present is False  # ./.grok/config.toml is a different file
 
 
 def test_build_plan_degrades_keyring_probe_errors_to_the_keyring_category(
@@ -238,7 +276,7 @@ def test_remove_mcp_wraps_removed_and_absent(
 ) -> None:
     monkeypatch.setattr(uninstall, "remove_entry", lambda *args, **kwargs: result)
 
-    assert uninstall.remove_mcp("cursor", "user", cwd=tmp_path).outcome == expected
+    assert uninstall.remove_mcp("claude", "user", cwd=tmp_path).outcome == expected
 
 
 def test_remove_mcp_wraps_failures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -247,7 +285,7 @@ def test_remove_mcp_wraps_failures(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr(uninstall, "remove_entry", _boom)
 
-    assert uninstall.remove_mcp("cursor", "user", cwd=tmp_path).outcome == "failed"
+    assert uninstall.remove_mcp("claude", "user", cwd=tmp_path).outcome == "failed"
 
 
 def test_remove_package_covers_success_failure_and_not_present(

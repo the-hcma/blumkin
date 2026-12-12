@@ -1,6 +1,6 @@
 """A thin stdio MCP adapter: one tool per blumkin skill, dispatched through run_skill.
 
-The MCP host (Claude Code, Cursor CLI, GitHub Copilot CLI) spawns
+The MCP host (Claude Code, GitHub Copilot CLI, Grok) spawns
 ``blumkin mcp serve`` as a child process, speaks JSON-RPC over stdin/stdout, and
 reaps it on session close. There is no daemon and no new auth surface - the same
 on-disk token cache and ``load_config`` the CLI uses.
@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import difflib
 import json
+import re
 import threading
 import time
 import tomllib
@@ -66,6 +67,8 @@ _CONFIRM_SKILLS = frozenset({"mail.auto-reply", "meeting.transcription", "tasks.
 # A synthetic read-only tool (not a catalog skill) so an agent can enumerate the
 # accounts this server can act as without shell access - issue #227.
 _PROFILES_LIST_TOOL = "profiles.list"
+# `--tool-names underscore` (see `tool_wire_name`): Grok skips any tool whose name is not ASCII
+# letters, digits, underscores and hyphens, so a dotted id is offered with underscores instead.
 _JSON_TYPE = {
     "string": "string",
     "path": "string",
@@ -119,6 +122,7 @@ def build_server(
     read_only: bool = False,
     only: tuple[str, ...] = (),
     stale_check: Callable[[], ServerOutdatedError | None] | None = None,
+    tool_names: str = "dotted",
 ) -> Server:
     """Build the low-level MCP `Server`.
 
@@ -139,6 +143,20 @@ def build_server(
     multi = not pinned and len(profiles) >= 2
     profile_names = {item["name"] for item in profiles}
     tools = build_tools(read_only=read_only, only=only, profiles=profiles, pinned=pinned)
+    # Handlers, hints and the schema tables all key on the dotted id. Only the names a client
+    # lists and calls change, and a called name is mapped back to its id before anything else.
+    by_wire = {tool_wire_name(tool.name, tool_names): tool.name for tool in tools}
+    if len(by_wire) != len(tools):
+        raise ValueError(f"--tool-names {tool_names}: two tools would share a name")
+    # Every id a text could name, not only the listed ones: `--read-only` or `--only` drop a tool
+    # from the list but a description may still point at it.
+    all_ids = [s["id"] for s in skills_catalog()["skills"] if s["id"] not in _EXCLUDED]
+    all_ids.append(_PROFILES_LIST_TOOL)
+
+    def client_text(text: str) -> str:
+        return _rename_ids(text, all_ids, tool_names)
+
+    listed = [_client_tool(tool, tool_names, client_text) for tool in tools]
     names = {tool.name for tool in tools}
     tool_props = {tool.name: set(tool.input_schema["properties"]) for tool in tools}
     bool_props = {
@@ -151,7 +169,11 @@ def build_server(
     }
 
     async def on_list_tools(_ctx: Any, _params: Any) -> types.ListToolsResult:
-        return types.ListToolsResult(tools=tools)
+        return types.ListToolsResult(tools=listed)
+
+    # Only fixed text is reworded: tool descriptions and the hint for a known wrong guess. Profile
+    # names, emails and anything a skill put in a message are data and are never rewritten.
+    profiles_tool = tool_wire_name(_PROFILES_LIST_TOOL, tool_names)
 
     async def on_call_tool(_ctx: Any, params: Any) -> types.CallToolResult:
         if stale_check is not None:
@@ -169,13 +191,15 @@ def build_server(
                 # longer matches reality) previously surfaced misleadingly as
                 # `auth_required` instead of "restart me".
                 return _error_result(stale_error)
-        if params.name == _PROFILES_LIST_TOOL and _PROFILES_LIST_TOOL in names:
+        tool_id = by_wire.get(params.name, "")  # a name this server did not list is unknown
+        if tool_id == _PROFILES_LIST_TOOL and _PROFILES_LIST_TOOL in names:
             if params.arguments:
                 return _error_result(
-                    _unknown_argument_error(_PROFILES_LIST_TOOL, sorted(params.arguments), set())
+                    _unknown_argument_error(params.name, sorted(params.arguments), set())
                 )
             return _profiles_list_result(profiles, pinned_name=profile)
-        if params.name not in names:
+        if tool_id not in names:
+            # Not reworded: it must keep the name the client sent, not the one it should send.
             return _error_result(LookupError(f"unknown tool: {params.name}"))
         args: dict[str, Any] = dict(params.arguments or {})
         # Per-call account selection (issue #227): a pinned server ignores it, a
@@ -186,6 +210,7 @@ def build_server(
                 pinned_name=profile,
                 multi=multi,
                 names=profile_names,
+                profiles_tool=profiles_tool,
             )
         except ValueError as exc:
             return _error_result(exc)
@@ -195,17 +220,19 @@ def build_server(
             return _error_result(ValueError("pass `confirm`, not `yes`, to consent"))
         # An argument the skill does not declare would be dropped and the call would still
         # succeed (issue #456: attendees, end and teams on calendar.create): refuse it.
-        unknown = _unknown_arguments(args, tool_props[params.name])
+        unknown = _unknown_arguments(args, tool_props[tool_id])
         if unknown:
             return _error_result(
-                _unknown_argument_error(params.name, unknown, tool_props[params.name])
+                _unknown_argument_error(
+                    params.name, unknown, tool_props[tool_id], tool_id=tool_id, rewrite=client_text
+                )
             )
         # The low-level Server does not type-check arguments against the schema, so
         # a model can send `"confirm": "false"` (truthy) or `"enable": "false"`.
         # Every property advertised as boolean must arrive as a real JSON bool -
         # `bool("false")` must never become a silent yes or a flipped flag.
         for key, value in args.items():
-            if key in bool_props[params.name] and not isinstance(value, bool):
+            if key in bool_props[tool_id] and not isinstance(value, bool):
                 return _error_result(ValueError(f"`{key}` must be a JSON boolean (true or false)"))
         if "confirm" in args:
             args["yes"] = args.pop("confirm")
@@ -213,9 +240,7 @@ def build_server(
             on = args.pop("on")
             args["on"], args["off"] = on, not on
         try:
-            payload = await run_skill(
-                params.name, args, config=load_config(profile=selected_profile)
-            )
+            payload = await run_skill(tool_id, args, config=load_config(profile=selected_profile))
         except Exception as exc:  # noqa: BLE001 - classify_exception owns the taxonomy
             return _error_result(exc)
         return types.CallToolResult(
@@ -226,19 +251,27 @@ def build_server(
     return Server(
         "blumkin",
         version=build_version(),
-        instructions=_server_instructions(profiles, pinned_name=profile),
+        instructions=_server_instructions(
+            profiles, pinned_name=profile, profiles_tool=profiles_tool
+        ),
         on_list_tools=on_list_tools,
         on_call_tool=on_call_tool,
     )
 
 
 def serve(
-    *, profile: str | None = None, read_only: bool = False, only: tuple[str, ...] = ()
+    *,
+    profile: str | None = None,
+    read_only: bool = False,
+    only: tuple[str, ...] = (),
+    tool_names: str = "dotted",
 ) -> None:
     """Run the stdio MCP server; blocks until the client disconnects."""
     import anyio
 
-    anyio.run(lambda: _serve_async(profile=profile, read_only=read_only, only=only))
+    anyio.run(
+        lambda: _serve_async(profile=profile, read_only=read_only, only=only, tool_names=tool_names)
+    )
 
 
 async def serve_streams(server: Server, read_stream: Any, write_stream: Any) -> None:
@@ -270,11 +303,36 @@ async def serve_streams(server: Server, read_stream: Any, write_stream: Any) -> 
         await write_stream.aclose()
 
 
+def tool_wire_name(tool_id: str, style: str = "dotted") -> str:
+    """The name a client sees for ``tool_id``: the id itself, or with underscores for dots."""
+    return tool_id.replace(".", "_") if style == "underscore" else tool_id
+
+
 def _annotations(skill: dict[str, Any]) -> types.ToolAnnotations:
     return types.ToolAnnotations(
         read_only_hint=not skill["mutates"],
         destructive_hint=skill["notifies_others"],
         open_world_hint=True,
+    )
+
+
+def _client_tool(tool: types.Tool, style: str, rewrite: Callable[[str], str]) -> types.Tool:
+    """``tool`` as a client of this ``style`` sees it: renamed, its text renamed to match."""
+    if style == "dotted":
+        return tool
+    schema = json.loads(json.dumps(tool.input_schema))
+    for key, spec in schema.get("properties", {}).items():
+        if key == "profile":  # lists the accounts: data, not tool references
+            continue
+        for node in (spec, spec.get("items")):  # a repeatable argument keeps its note in `items`
+            if isinstance(node, dict) and isinstance(node.get("description"), str):
+                node["description"] = rewrite(node["description"])
+    return tool.model_copy(
+        update={
+            "name": tool_wire_name(tool.name, style),
+            "description": rewrite(tool.description or ""),
+            "input_schema": schema,
+        }
     )
 
 
@@ -295,7 +353,12 @@ def _error_result(exc: BaseException) -> types.CallToolResult:
 
 
 def _effective_profile(
-    requested: Any, *, pinned_name: str | None, multi: bool, names: set[str]
+    requested: Any,
+    *,
+    pinned_name: str | None,
+    multi: bool,
+    names: set[str],
+    profiles_tool: str = _PROFILES_LIST_TOOL,
 ) -> str | None:
     """Resolve the account for one call. Raises :class:`ValueError` (-> usage_error)
     when the client must choose and did not, or sent one to a pinned server."""
@@ -312,7 +375,7 @@ def _effective_profile(
     if multi:
         raise ValueError(
             "this blumkin server serves multiple accounts - pass `profile` (one of: "
-            f"{', '.join(sorted(names))}); call `profiles.list` for provider and email"
+            f"{', '.join(sorted(names))}); call `{profiles_tool}` for provider and email"
         )
     return None
 
@@ -438,6 +501,18 @@ def _profiles_list_tool() -> types.Tool:
     )
 
 
+def _rename_ids(text: str, ids: list[str], style: str) -> str:
+    """``text`` with each tool id in it written the way a client of this ``style`` calls it."""
+    if style == "dotted" or not text:
+        return text
+    pattern = "|".join(re.escape(i) for i in sorted(ids, key=len, reverse=True))
+    return re.sub(
+        rf"(?<![\w.@-])(?:{pattern})(?![\w@-]|\.[\w-])",
+        lambda m: tool_wire_name(m.group(), style),
+        text,
+    )
+
+
 def _safe_list_profiles() -> list[dict[str, Any]]:
     """Configured profiles for schema generation, or ``[]`` if the config cannot be
     read. A malformed / unreadable ``config.toml`` must not stop the server from
@@ -452,15 +527,28 @@ def _selected(tool_id: str, only: tuple[str, ...]) -> bool:
     return not only or any(tool_id == p or tool_id.startswith(f"{p}.") for p in only)
 
 
-async def _serve_async(*, profile: str | None, read_only: bool, only: tuple[str, ...]) -> None:
+async def _serve_async(
+    *, profile: str | None, read_only: bool, only: tuple[str, ...], tool_names: str = "dotted"
+) -> None:
     running_build = build_version()
     stale_check = _stale_server_checker(running_build)
-    server = build_server(profile=profile, read_only=read_only, only=only, stale_check=stale_check)
+    server = build_server(
+        profile=profile,
+        read_only=read_only,
+        only=only,
+        stale_check=stale_check,
+        tool_names=tool_names,
+    )
     async with stdio_server() as (read_stream, write_stream):
         await serve_streams(server, read_stream, write_stream)
 
 
-def _server_instructions(profiles: list[dict[str, Any]], *, pinned_name: str | None) -> str | None:
+def _server_instructions(
+    profiles: list[dict[str, Any]],
+    *,
+    pinned_name: str | None,
+    profiles_tool: str = _PROFILES_LIST_TOOL,
+) -> str | None:
     if pinned_name is not None:
         match = next((item for item in profiles if item["name"] == pinned_name), None)
         who = f" ({_profile_one_line(match)})" if match else ""
@@ -481,7 +569,7 @@ def _server_instructions(profiles: list[dict[str, Any]], *, pinned_name: str | N
         f"must set `profile` to one of:\n{listed}\n"
         "If the user's request does not clearly indicate which account (e.g. \"email my "
         'sister" with both a work and a personal profile), ask them which account to use '
-        "- do not guess or fall back to the default. Call `profiles.list` to re-read this set."
+        f"- do not guess or fall back to the default. Call `{profiles_tool}` to re-read this set."
     )
 
 
@@ -560,16 +648,27 @@ def _show_name(name: str) -> str:
     return cleaned if len(cleaned) <= 40 else cleaned[:40] + "..."
 
 
-def _unknown_argument_error(tool: str, unknown: list[str], known: set[str]) -> UnknownArgumentError:
-    """The usage error for `unknown` argument names: specific hints, then near misses."""
+def _unknown_argument_error(
+    tool: str,
+    unknown: list[str],
+    known: set[str],
+    *,
+    tool_id: str | None = None,
+    rewrite: Callable[[str], str] = lambda text: text,
+) -> UnknownArgumentError:
+    """The usage error for `unknown` argument names: specific hints, then near misses.
+
+    ``tool`` is the name the client called; ``tool_id`` (default: the same) keys the known wrong
+    guesses, and ``rewrite`` words the ids those fixed hints name the way this client calls them.
+    """
     shown = ", ".join(f"`{_show_name(name)}`" for name in unknown[:5])
     if len(unknown) > 5:
         shown += f" and {len(unknown) - 5} more"
     hints: list[str] = []
     for name in unknown[:5]:
-        specific = _ARGUMENT_HINTS.get((tool, name))
+        specific = _ARGUMENT_HINTS.get((tool_id or tool, name))
         if specific is not None:
-            hints.append(specific)
+            hints.append(rewrite(specific))
             continue
         close = difflib.get_close_matches(name, sorted(known), n=1, cutoff=0.6)
         if close:

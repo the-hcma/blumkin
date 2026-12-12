@@ -257,6 +257,155 @@ def test_emit_cooldown_surfaces_too_soon_with_agent_instructions(tmp_path) -> No
     prov.mail_send_draft.assert_not_awaited()
 
 
+def test_cli_mcp_serve_passes_tool_names() -> None:
+    from click.testing import CliRunner
+
+    captured: dict[str, Any] = {}
+    with patch("blumkin.mcp_server.serve", lambda **kw: captured.update(kw)):
+        from blumkin.cli import main
+
+        r = CliRunner().invoke(main, ["mcp", "serve", "--tool-names", "underscore"])
+        assert r.exit_code == 0, r.output
+        assert captured["tool_names"] == "underscore"
+        default = CliRunner().invoke(main, ["mcp", "serve"])
+        assert default.exit_code == 0, default.output
+        assert captured["tool_names"] == "dotted"
+
+
+def test_read_only_underscore_server_leaves_no_dotted_id_in_a_description() -> None:
+    all_ids = {t.name for t in _list_tools().values()}
+    server = build_server(read_only=True, tool_names="underscore")
+    tools = _drive_server(server, lambda c: c.list_tools()).tools
+    assert tools
+    for tool in tools:
+        text = tool.description or ""
+        for tool_id in all_ids:
+            if "." in tool_id:
+                assert tool_id not in text, (tool.name, tool_id)
+
+
+def test_rename_ids_leaves_an_email_that_starts_with_a_tool_id_alone() -> None:
+    from blumkin.mcp_server import _rename_ids
+
+    ids = ["mail.inbox"]
+    assert _rename_ids("a mail.inbox@example.com and mail.inbox", ids, "underscore") == (
+        "a mail.inbox@example.com and mail_inbox"
+    )
+    assert _rename_ids("x@mail.inbox", ids, "underscore") == "x@mail.inbox"
+
+
+def test_rename_ids_never_half_renames_a_longer_id() -> None:
+    from blumkin.mcp_server import _rename_ids
+
+    ids = ["mail.attachments", "mail.inbox"]
+    assert _rename_ids("see mail.attachments.download then mail.inbox.", ids, "underscore") == (
+        "see mail.attachments.download then mail_inbox."
+    )
+    assert _rename_ids("x mail.attachments, y", ids, "underscore") == "x mail_attachments, y"
+
+
+def test_the_default_names_stay_dotted() -> None:
+    assert "mail.inbox" in _list_tools()
+    assert "channel.attachments.download" in _list_tools()
+
+
+def test_underscore_names_also_rewrite_ids_inside_array_item_notes() -> None:
+    tools = _drive_server(build_server(tool_names="underscore"), lambda c: c.list_tools()).tools
+    draft = next(t for t in tools if t.name == "chat_draft")
+    attach = draft.input_schema["properties"]["attach"]
+    assert "chat.send" not in str(attach)
+    assert "chat_send" in attach["items"]["description"]
+
+
+def test_underscore_names_also_rewrite_the_ids_inside_tool_descriptions() -> None:
+    dotted = {t.name: t for t in _drive_server(build_server(), lambda c: c.list_tools()).tools}
+    renamed = _drive_server(build_server(tool_names="underscore"), lambda c: c.list_tools()).tools
+    assert any("calendar.get" in (t.description or "") for t in dotted.values())  # premise
+    for tool in renamed:
+        text = tool.description or ""
+        for other in dotted:
+            assert other not in text or other.replace(".", "_") == other, (tool.name, other)
+    cancel = next(t for t in renamed if t.name == "calendar_cancel")
+    assert "calendar_get" in (cancel.description or "")
+
+
+def test_underscore_names_dispatch_to_the_same_skill() -> None:
+    server = build_server(tool_names="underscore")
+    with (
+        patch("blumkin.mcp_server.load_config", return_value=_CFG),
+        patch("blumkin.mcp_server.run_skill", new=AsyncMock(return_value={"ok": True})) as run,
+    ):
+        ok = _drive_server(server, lambda c: c.call_tool("mail_inbox", {}))
+        dotted = _drive_server(server, lambda c: c.call_tool("mail.inbox", {}))
+    assert ok.is_error is not True
+    assert run.await_args is not None
+    assert run.await_args.args[0] == "mail.inbox"  # the skill id, not the renamed tool
+    assert dotted.is_error is True  # this server only lists the underscore names
+    assert dotted.structured_content["error"] == "not_found"
+    assert "mail.inbox" in dotted.structured_content["message"]  # the name it sent, unchanged
+
+
+def test_underscore_names_list_every_tool_with_a_name_grok_admits() -> None:
+    import re
+
+    server = build_server(tool_names="underscore")
+    listed = {t.name for t in _drive_server(server, lambda c: c.list_tools()).tools}
+    dotted = {t.name for t in _list_tools().values()}
+    assert len(listed) == len(dotted)  # no two tools collapse into one name
+    assert all(re.fullmatch(r"[A-Za-z0-9_-]+", name) for name in listed)
+    assert "mail_inbox" in listed
+    assert "mail.inbox" not in listed
+    assert {name.replace(".", "_") for name in dotted} == listed
+
+
+def test_underscore_names_never_rewrite_profile_names() -> None:
+    profiles = [
+        {"name": "mail.inbox", "provider": "google", "email": "m@x.y", "tags": [], "is_default": 0},
+        {"name": "work", "provider": "microsoft", "email": "w@x.y", "tags": [], "is_default": 1},
+    ]
+    with (
+        patch("blumkin.mcp_server._safe_list_profiles", return_value=profiles),
+        patch("blumkin.mcp_server.load_config", return_value=_CFG),
+    ):
+        server = build_server(tool_names="underscore")
+        tools = _drive_server(server, lambda c: c.list_tools()).tools
+        missing = _drive_server(server, lambda c: c.call_tool("mail_inbox", {}))
+    assert "mail.inbox (google" in (server.instructions or "")
+    assert "`profiles_list`" in (server.instructions or "")
+    inbox = next(t for t in tools if t.name == "mail_inbox")
+    assert "mail.inbox (google" in inbox.input_schema["properties"]["profile"]["description"]
+    assert "mail.inbox" in missing.structured_content["message"]  # the profile, listed as given
+    assert "profiles_list" in missing.structured_content["message"]
+
+
+def test_underscore_names_word_instructions_and_errors_with_the_names_the_client_calls() -> None:
+    profiles = [
+        {"name": "a", "provider": "google", "email": "a@x.y", "tags": [], "is_default": False},
+        {"name": "b", "provider": "microsoft", "email": "b@x.y", "tags": [], "is_default": True},
+    ]
+    with patch("blumkin.mcp_server._safe_list_profiles", return_value=profiles):
+        server = build_server(tool_names="underscore")
+        dotted = build_server()
+    assert "`profiles.list`" in (dotted.instructions or "")
+    text = server.instructions or ""
+    assert "`profiles_list`" in text
+    assert "profiles.list" not in text
+
+    with (
+        patch("blumkin.mcp_server._safe_list_profiles", return_value=profiles),
+        patch("blumkin.mcp_server.load_config", return_value=_CFG),
+    ):
+        missing = _drive_server(server, lambda c: c.call_tool("mail_inbox", {}))
+        wrong = _drive_server(
+            server, lambda c: c.call_tool("calendar_create", {"profile": "a", "attendees": ["x"]})
+        )
+    assert "profiles_list" in missing.structured_content["message"]
+    assert "profiles.list" not in missing.structured_content["message"]
+    assert "calendar_update" in wrong.structured_content["hint"]
+    assert "calendar.update" not in wrong.structured_content["hint"]
+    assert wrong.structured_content["message"].startswith("calendar_create ")
+
+
 def test_unknown_tool_is_a_domain_error() -> None:
     with patch("blumkin.mcp_server.load_config", return_value=_CFG):
         result = _drive(lambda c: c.call_tool("calendar.telepathy", {}))

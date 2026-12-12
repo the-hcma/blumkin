@@ -6,7 +6,7 @@
 
 **Microsoft 365 and Google Workspace** skills CLI for work or personal accounts - named after [Rose "Mrs. B" Blumkin](https://en.wikipedia.org/wiki/Rose_Blumkin), Berkshire's legendary operator.
 
-blumkin turns your own calendar, mail, and chat into **small, invokable skills** any coding agent (**Cursor**, **GitHub Copilot**, **Claude**, …) — or a human — can run over the shell, instead of re-implementing OAuth and the Graph / Google API clients each time.
+blumkin turns your own calendar, mail, and chat into **small, invokable skills** any coding agent (**Grok**, **GitHub Copilot**, **Claude**, …) — or a human — can run over the shell, instead of re-implementing OAuth and the Graph / Google API clients each time.
 
 It acts **as the signed-in user** over **delegated** OAuth (public client + interactive browser). No server, no app-only permissions, no shared secret. `--json` on every command for agents.
 
@@ -68,7 +68,7 @@ blumkin upgrade
 
 Detects how `blumkin` is installed and acts to match: `pipx upgrade blumkin` for a pipx app, `uv tool upgrade blumkin` for a uv tool, and for an editable `-e <path>` install (or a bare source checkout) the `git pull --ff-only` plus `--force` reinstall a package upgrade cannot do — printed to run yourself, or run for you with `blumkin upgrade --yes`. `from:` / `to:` are the on-disk `blumkin --version` before and after; an unmanaged install is reported, not touched.
 
-`blumkin uninstall` tears blumkin down in independent categories, each with its own confirm: `--agent`, `--mcp` (or one client at a time with `--mcp-claude`, `--mcp-cursor`, `--mcp-copilot`), `--package`, `--config` and `--keyring`. `--dry-run` lists what would be removed and removes nothing, and `--yes` only skips the prompts, it never implies removing everything.
+`blumkin uninstall` tears blumkin down in independent categories, each with its own confirm: `--agent`, `--mcp` (or one client at a time with `--mcp-claude`, `--mcp-copilot`, `--mcp-grok`), `--package`, `--config` and `--keyring`. (A Cursor registration written by an earlier version is not touched: delete the `blumkin` entry from `~/.cursor/mcp.json` by hand.) `--dry-run` lists what would be removed and removes nothing, and `--yes` only skips the prompts, it never implies removing everything.
 
 ### From a clone (developing blumkin)
 
@@ -90,9 +90,9 @@ scripts/dev/blumkin mail inbox      # the in-repo code against your real config
 
 On macOS, `uv sync`/`uv tool install` compile the `blumkin-agent` daemon (see [`rust-agent/README.md`](./rust-agent/README.md)) via a `hatchling` build hook (`hatch_build.py`) — a Rust toolchain (`brew install rust` or [rustup](https://rustup.rs)) must be on `PATH`. No toolchain, or a non-macOS platform, degrades gracefully: the install still succeeds, just without that binary.
 
-To expose every skill as a typed **MCP tool** for MCP-aware agents, run **`blumkin mcp install`** — a guided setup that registers `blumkin mcp serve` with Claude Code, Cursor, and the GitHub Copilot CLI, confirming each. `mcp` is a core dependency (no extra install step needed). See [`docs/agent-integration.md`](./docs/agent-integration.md#mcp-server).
+To expose every skill as a typed **MCP tool** for MCP-aware agents, run **`blumkin mcp install`** — a guided setup that registers `blumkin mcp serve` with Claude Code, the GitHub Copilot CLI, and Grok, confirming each. `mcp` is a core dependency (no extra install step needed). See [`docs/agent-integration.md`](./docs/agent-integration.md#mcp-server).
 
-To use blumkin from agent sessions in **other** repos (Cursor personal skill, or Copilot CLI instructions), see [`docs/agent-integration.md`](./docs/agent-integration.md). For cutting a release, see [`docs/RELEASING.md`](./docs/RELEASING.md).
+To use blumkin from agent sessions in **other** repos (a personal skill, or Copilot CLI instructions), see [`docs/agent-integration.md`](./docs/agent-integration.md). For cutting a release, see [`docs/RELEASING.md`](./docs/RELEASING.md).
 
 ### Discovering commands
 
@@ -346,13 +346,13 @@ blumkin acts as **you** over delegated OAuth — no server, no shared secret, no
 - [`AGENTS.md`](./AGENTS.md) — contributor / agent ground rules  
 - [`RETROSPECTIVE-M1.md`](./RETROSPECTIVE-M1.md) — M1 ship retrospective (#11)  
 - [`docs/agent-onboarding.md`](./docs/agent-onboarding.md) — step-by-step for an agent to run blumkin from the source tree, from a clean machine or an existing config (profiles, sign-in, MCP registration)  
-- [`docs/agent-integration.md`](./docs/agent-integration.md) — using blumkin from Cursor / Pi / Copilot CLI, and the frozen `skills list --json` contract  
+- [`docs/agent-integration.md`](./docs/agent-integration.md) — using blumkin from Grok / Pi / Copilot CLI, and the frozen `skills list --json` contract  
 - [`docs/browser-tasks.md`](./docs/browser-tasks.md) - browser-assisted tasks: setup, commands, receipts, what is refused  
 - [`docs/loop.md`](./docs/loop.md) — unattended loop / cron runner: config, systemd, notices, kill switch  
 - [`docs/operator-config.md`](./docs/operator-config.md) — optional `~/.config/blumkin/*.md` operator-context files (`email-context.md`)  
 - [`docs/RELEASING.md`](./docs/RELEASING.md) — release flow, PyPI trusted publishing, rollback  
 - [`docs/google-setup.md`](./docs/google-setup.md) — Google Cloud Desktop OAuth + blumkin Google profile  
-- [`.agents/skills/blumkin/SKILL.md`](./.agents/skills/blumkin/SKILL.md) — canonical Cursor / Pi agent skill (also consumed directly by [pi.dev](https://pi.dev) — see [`integrations/pi/`](./integrations/pi/))  
+- [`.agents/skills/blumkin/SKILL.md`](./.agents/skills/blumkin/SKILL.md) — canonical Pi / agent skill (also consumed directly by [pi.dev](https://pi.dev) — see [`integrations/pi/`](./integrations/pi/))  
 
 ## License
 

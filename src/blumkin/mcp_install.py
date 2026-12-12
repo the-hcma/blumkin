@@ -1,9 +1,9 @@
 """Guided install of the blumkin MCP server into agent CLIs.
 
-``blumkin mcp install`` detects Claude Code, Cursor, and GitHub Copilot CLI, then
+``blumkin mcp install`` detects Claude Code, GitHub Copilot CLI, and Grok, then
 registers ``blumkin mcp serve`` with each - through the client's own ``mcp add``
-command where it has one (Claude, Copilot at user scope), or a direct merge into
-its JSON config (Cursor, and Copilot at project scope).
+command where it has one (Claude, Grok, Copilot at user scope), or a direct merge into
+its JSON config (Copilot at project scope).
 
 Idempotent: an entry that already matches the requested shape is left untouched
 (``unchanged``); one that differs is rewritten (``update``); a missing one is
@@ -15,8 +15,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -26,10 +28,17 @@ from blumkin.version import running_command_path
 Scope = Literal["user", "project"]
 Action = Literal["add", "update", "unchanged"]
 
-CLIENTS: tuple[str, ...] = ("claude", "cursor", "copilot")
-_LABELS = {"claude": "Claude Code", "cursor": "Cursor", "copilot": "GitHub Copilot CLI"}
-# Clients driven through their own `mcp add`/`mcp remove` CLI rather than a file merge.
-_CLI_DRIVEN = {"claude", "copilot"}
+CLIENTS: tuple[str, ...] = ("claude", "copilot", "grok")
+# Grok admits a tool only when its name is ASCII letters, digits, underscores and hyphens, and
+# skips a dotted id (`mail.inbox`) one tool at a time. Its entry starts the server with this
+# flag, so Grok sees `mail_inbox` while every other client keeps the dotted ids.
+GROK_TOOL_NAMES_ARGS = ("--tool-names", "underscore")
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_LABELS = {
+    "claude": "Claude Code",
+    "copilot": "GitHub Copilot CLI",
+    "grok": "Grok",
+}
 _SUBPROCESS_TIMEOUT = 30
 
 
@@ -88,10 +97,10 @@ def detect(clients: tuple[str, ...] = CLIENTS) -> set[str]:
     found: set[str] = set()
     if shutil.which("claude"):
         found.add("claude")
-    if shutil.which("cursor-agent") or shutil.which("cursor") or (Path.home() / ".cursor").is_dir():
-        found.add("cursor")
     if shutil.which("copilot"):
         found.add("copilot")
+    if shutil.which("grok"):
+        found.add("grok")
     return {c for c in clients if c in found}
 
 
@@ -194,6 +203,17 @@ def resolve_binary() -> tuple[str, bool]:
     return str(running_command_path()), False
 
 
+def toml_parses(path: Path) -> bool:
+    """Whether ``path`` is absent or a readable TOML file (a malformed one is not "absent")."""
+    if not path.is_file():
+        return True
+    try:
+        tomllib.loads(path.read_text("utf-8"))
+    except OSError, ValueError:
+        return False
+    return True
+
+
 # --------------------------------------------------------------------------- planning
 
 
@@ -204,8 +224,8 @@ def config_path(client: str, scope: Scope, cwd: Path) -> Path | None:
         return (cwd / ".mcp.json") if project else (home / ".claude.json")
     if client == "copilot":
         return (cwd / ".mcp.json") if project else (home / ".copilot" / "mcp-config.json")
-    if client == "cursor":
-        return (cwd / ".cursor" / "mcp.json") if project else (home / ".cursor" / "mcp.json")
+    if client == "grok":
+        return (cwd / ".grok" / "config.toml") if project else (home / ".grok" / "config.toml")
     return None
 
 
@@ -230,6 +250,16 @@ def _load_json(path: Path | None) -> dict[str, Any]:
     except OSError, ValueError:
         return {}
     return loaded if isinstance(loaded, dict) else {}
+
+
+def _load_toml(path: Path | None) -> dict[str, Any]:
+    """Lenient TOML read for planning, like :func:`_load_json`."""
+    if path is None or not path.is_file():
+        return {}
+    try:
+        return tomllib.loads(path.read_text("utf-8"))
+    except OSError, ValueError:
+        return {}
 
 
 def _read_config(path: Path) -> dict[str, Any]:
@@ -258,7 +288,13 @@ def _read_config(path: Path) -> dict[str, Any]:
 
 
 def current_entry(client: str, scope: Scope, cwd: Path) -> dict[str, Any] | None:
-    servers = _load_json(config_path(client, scope, cwd)).get("mcpServers")
+    path = config_path(client, scope, cwd)
+    if client == "grok":  # `[mcp_servers.blumkin]` in Grok's TOML config
+        servers = _load_toml(path).get("mcp_servers")
+        if isinstance(servers, dict) and isinstance(servers.get("blumkin"), dict):
+            return servers["blumkin"]
+        return None
+    servers = _load_json(path).get("mcpServers")
     if isinstance(servers, dict) and isinstance(servers.get("blumkin"), dict):
         return servers["blumkin"]
     return None
@@ -266,6 +302,8 @@ def current_entry(client: str, scope: Scope, cwd: Path) -> dict[str, Any] | None
 
 def desired_entry(client: str, binary: str, serve: ServeSpec) -> dict[str, Any]:
     entry: dict[str, Any] = {"command": binary, "args": serve.args()}
+    if client == "grok":
+        entry["args"] = [*entry["args"], *GROK_TOOL_NAMES_ARGS]
     if client == "copilot":
         return {"type": "stdio", **entry, "tools": ["*"]}
     return entry
@@ -288,7 +326,7 @@ def _matches(current: dict[str, Any], desired: dict[str, Any], binary: str) -> b
 
 
 def _via(client: str, scope: Scope) -> Literal["cli", "file"]:
-    if client == "claude":
+    if client in ("claude", "grok"):
         return "cli"
     if client == "copilot":
         return "cli" if scope == "user" else "file"
@@ -334,29 +372,87 @@ def _run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
         return subprocess.run(  # noqa: S603 - fixed argv, no shell
             cmd, capture_output=True, text=True, timeout=_SUBPROCESS_TIMEOUT, check=False
         )
-    except (OSError, subprocess.SubprocessError) as exc:
+    except subprocess.TimeoutExpired as exc:
+        # Not `str(exc)`: it spells out the whole command, environment values included.
         raise McpInstallError(
-            f"could not run `{cmd[0]} {cmd[1]}`: {exc}",
-            hint=f"Run `{' '.join(cmd)}` yourself to see the error.",
+            f"could not run `{cmd[0]} {cmd[1]}`: timed out after {exc.timeout:g}s",
+            hint=f"Run `{_shown(cmd)}` yourself to see the error.",
+        ) from exc
+    except (OSError, subprocess.SubprocessError) as exc:
+        reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else type(exc).__name__
+        raise McpInstallError(
+            f"could not run `{cmd[0]} {cmd[1]}`: {reason}",
+            hint=f"Run `{_shown(cmd)}` yourself to see the error.",
         ) from exc
 
 
-def _last_line(proc: subprocess.CompletedProcess[str]) -> str:
+def _shown(cmd: list[str]) -> str:
+    """``cmd`` for an error message, with the value of every ``-e KEY=value`` hidden."""
+    out: list[str] = []
+    hide = False
+    for part in cmd:
+        if hide and "=" in part:
+            part = f"{part.partition('=')[0]}=***"
+        hide = part in ("-e", "--env")
+        out.append(part)
+    return " ".join(out)
+
+
+def _last_line(proc: subprocess.CompletedProcess[str], secrets: tuple[str, ...] = ()) -> str:
+    """The last output line of ``proc``, with every value in ``secrets`` hidden."""
     lines = (proc.stderr or proc.stdout or "").strip().splitlines()
-    return lines[-1] if lines else ""
+    line = lines[-1] if lines else ""
+    for secret in secrets:
+        line = line.replace(secret, "***")
+    return line
 
 
 def _client_add_argv(client: str, scope: Scope, command: str, args: list[str]) -> list[str]:
     if client == "claude":
         base = ["claude", "mcp", "add", "blumkin", "-s", scope, "--transport", "stdio"]
+    elif client == "grok":
+        base = ["grok", "mcp", "add", "--scope", scope, "blumkin"]
     else:  # copilot, user scope
         base = ["copilot", "mcp", "add", "blumkin", "--transport", "stdio", "--tools", "*"]
     return [*base, "--", command, *args]
 
 
+def _with_grok_env(argv: list[str], env: Any) -> list[str]:
+    """``argv`` (a ``grok mcp add``) with ``-e KEY=value`` for each variable, before the ``--``."""
+    if not isinstance(env, dict) or not env:
+        return argv
+    sep = argv.index("--")
+    flags = [part for key, value in env.items() for part in ("-e", f"{key}={value}")]
+    return [*argv[:sep], *flags, *argv[sep:]]
+
+
+def _remove_argv(client: str, scope: Scope) -> list[str]:
+    if client == "claude":
+        return ["claude", "mcp", "remove", "blumkin", "-s", scope]
+    if client == "grok":
+        return ["grok", "mcp", "remove", "--scope", scope, "blumkin"]
+    return ["copilot", "mcp", "remove", "blumkin"]
+
+
 def _restore_previous(plan: ClientPlan) -> bool:
-    """Re-register the entry `plan.current`, preserving its keys. Returns success."""
+    """Re-register the entry `plan.current`. Returns success.
+
+    Claude gets the exact object back (``add-json``) and Copilot its type, tools and env. Grok's
+    restore is command, args and ``-e`` env only; ``_apply_cli`` refuses to replace a Grok entry
+    that has any other key, so nothing is lost here.
+    """
     old = plan.current or {}
+    if plan.client == "grok":
+        argv = _client_add_argv(
+            "grok",
+            plan.scope,
+            str(old.get("command", "")),
+            [str(a) for a in old.get("args") or []],
+        )
+        try:
+            return _run(_with_grok_env(argv, old.get("env"))).returncode == 0
+        except McpInstallError:
+            return False
     if plan.client == "claude":  # add-json puts the exact object back (type / env / ...)
         proc = _run(["claude", "mcp", "add-json", "-s", plan.scope, "blumkin", json.dumps(old)])
     else:
@@ -375,12 +471,44 @@ def _apply_cli(plan: ClientPlan, binary: str) -> str:
     # can ship that as a symlink, same as the file-merge path guards against.
     if plan.scope == "project" and plan.config_path is not None:
         _reject_symlinked_target(plan.config_path)
-    remove = (
-        ["claude", "mcp", "remove", "blumkin", "-s", plan.scope]
-        if plan.client == "claude"
-        else ["copilot", "mcp", "remove", "blumkin"]
-    )
+    remove = _remove_argv(plan.client, plan.scope)
     replacing = plan.current is not None
+    if plan.client == "grok" and plan.current is not None:
+        # `grok mcp add` can put back the command, args and env only. Replacing an entry that
+        # carries anything else (a startup timeout, say) would lose it if the add failed.
+        # (`enabled = true` is what `grok mcp add` writes itself, so it is put back as it was.)
+        extra = sorted(set(plan.current) - {"command", "args", "env", "enabled"})
+        if plan.current.get("enabled", True) is not True:
+            extra.append("enabled")
+        if extra:
+            raise McpInstallError(
+                f"{plan.label}: the existing entry has settings blumkin cannot re-create "
+                f"({', '.join(extra)}), so it was left as it is",
+                hint="Edit the `[mcp_servers.blumkin]` table by hand, or run "
+                f"`{' '.join(remove)}` and then `blumkin mcp install` again.",
+            )
+    env = plan.current.get("env") if plan.client == "grok" and plan.current else None
+    if env is not None:
+        # The environment is re-added by `-e KEY=value`: refuse an entry that cannot be, before
+        # anything is removed, and say which names are wrong (never a value).
+        bad = [
+            str(k)
+            for k in (env if isinstance(env, dict) else {"": ""})
+            if not _ENV_NAME.fullmatch(str(k))
+        ]
+        if bad or not isinstance(env, dict):
+            raise McpInstallError(
+                f"{plan.label}: the existing entry has an environment blumkin cannot re-create "
+                f"(unusable variable name: {', '.join(repr(b) for b in bad) or 'not a table'}), "
+                "so it was left as it is",
+                hint="Edit the `[mcp_servers.blumkin.env]` table by hand, or run "
+                f"`{' '.join(remove)}` and then `blumkin mcp install` again.",
+            )
+    secrets = (
+        tuple(sorted({str(v) for v in env.values() if str(v)}, key=len, reverse=True))
+        if isinstance(env, dict)
+        else ()
+    )
     if replacing:
         # `mcp add` errors on a duplicate name, so a replace removes first. Bail if
         # that fails - the entry is still there and nothing has been lost.
@@ -392,17 +520,29 @@ def _apply_cli(plan: ClientPlan, binary: str) -> str:
                 hint=f"Run `{' '.join(remove)}` to see the error.",
             )
     add = _client_add_argv(plan.client, plan.scope, binary, plan.desired["args"])
-    proc = _run(add)
+    if plan.client == "grok" and plan.current is not None:
+        # An update keeps the entry's environment (BLUMKIN_CONFIG_DIR, say): it decides which
+        # accounts the server sees.
+        add = _with_grok_env(add, plan.current.get("env"))
+    try:
+        proc = _run(add)
+    except McpInstallError as exc:  # timed out or could not start, after the old entry was removed
+        if replacing and not _restore_previous(plan):
+            raise McpInstallError(
+                f"{exc}; the previous registration was removed and could NOT be restored",
+                hint="Re-run `blumkin mcp install` to re-register blumkin with this client.",
+            ) from exc
+        raise
     if proc.returncode != 0:
         message = f"{plan.label}: `{plan.client} mcp add` failed"
-        if _last_line(proc):
-            message += f" - {_last_line(proc)}"
+        if _last_line(proc, secrets):
+            message += f" - {_last_line(proc, secrets)}"
         if replacing and not _restore_previous(plan):
             raise McpInstallError(
                 message + "; the previous registration was removed and could NOT be restored",
                 hint="Re-run `blumkin mcp install` to re-register blumkin with this client.",
             )
-        raise McpInstallError(message, hint=f"Run `{' '.join(add)}` to see the error.")
+        raise McpInstallError(message, hint=f"Run `{_shown(add)}` to see the error.")
     return "added" if plan.action == "add" else "updated"
 
 
@@ -410,8 +550,8 @@ def _reject_symlinked_target(path: Path) -> None:
     """Refuse ``path`` or any parent (down to the filesystem root) that is a
     symlink.
 
-    Called for **project scope** only: a freshly cloned repo can ship ``.cursor``
-    or ``.mcp.json`` as a link, and the write would then clobber the link's real
+    Called for **project scope** only: a freshly cloned repo can ship ``.mcp.json`` or
+    ``.grok`` as a link, and the write would then clobber the link's real
     target. A user-scope config the operator symlinked into their own dotfiles is
     their choice and left alone.
     """
@@ -431,11 +571,10 @@ def _reject_symlinked_target(path: Path) -> None:
 def _apply_file(plan: ClientPlan) -> str:
     path = plan.config_path
     assert path is not None  # config_path covers every client
-    if plan.scope == "project":
-        _reject_symlinked_target(path)
-    # A user-scope config the operator symlinked into their dotfiles: honour the
-    # link, write to its real target rather than replacing the symlink with a file.
-    target = path.resolve() if plan.scope == "user" and path.is_symlink() else path
+    # Only Copilot at project scope is merged as a file, and a cloned repo can ship its
+    # `.mcp.json` (or a parent) as a link.
+    _reject_symlinked_target(path)
+    target = path
     data = _read_config(path)  # strict: refuses an existing file it cannot parse
     servers = data.get("mcpServers")
     if not isinstance(servers, dict):
@@ -464,8 +603,6 @@ def _apply_file(plan: ClientPlan) -> str:
             f"{plan.label}: could not write {target}: {exc}",
             hint=f"Check that {target.parent} is writable and {target} is a regular file you own.",
         ) from exc
-    if plan.client == "cursor" and shutil.which("cursor-agent"):
-        _run(["cursor-agent", "mcp", "enable", "blumkin"])  # best effort; ignore result
     return "added" if plan.action == "add" else "updated"
 
 
@@ -473,9 +610,9 @@ def remove_entry(client: str, scope: Scope, cwd: Path) -> Literal["removed", "ab
     """Remove blumkin's entry for ``(client, scope)`` if present. Idempotent -
     an already-absent entry is reported, not an error.
 
-    Mirrors ``apply_plan``'s two write paths in reverse: ``claude`` and
-    ``copilot`` (user scope) go through their own ``mcp remove`` command;
-    Cursor and any project-scope entry go through a direct JSON merge-out,
+    Mirrors ``apply_plan``'s two write paths in reverse: ``claude`` and ``grok`` (both
+    scopes) and ``copilot`` (user scope) go through their own ``mcp remove`` command;
+    Copilot at project scope goes through a direct JSON merge-out,
     leaving every other server in that config file untouched. Raises
     ``McpInstallError`` on failure, matching ``apply_plan``'s error contract.
     """
@@ -483,14 +620,20 @@ def remove_entry(client: str, scope: Scope, cwd: Path) -> Literal["removed", "ab
     assert path is not None  # config_path covers every client
     if scope == "project":
         _reject_symlinked_target(path)
-    remove = (
-        ["claude", "mcp", "remove", "blumkin", "-s", scope]
-        if client == "claude"
-        else ["copilot", "mcp", "remove", "blumkin"]
-    )
+    remove = _remove_argv(client, scope)
     use_cli = _via(client, scope) == "cli" and shutil.which(remove[0]) is not None
+    if client == "grok":
+        # Grok's config is TOML, which the JSON merge-out below cannot edit: only its own
+        # `mcp remove` may change it.
+        if current_entry(client, scope, cwd) is None and toml_parses(path):
+            return "absent"
+        if not use_cli:
+            raise McpInstallError(
+                f"{_LABELS[client]}: `grok` is not on PATH, so its entry cannot be removed",
+                hint=f"Run `{' '.join(remove)}` once Grok is installed, or edit {path}.",
+            )
     if use_cli:
-        if current_entry(client, scope, cwd) is None:
+        if client != "grok" and current_entry(client, scope, cwd) is None:
             try:
                 _read_config(path)
             except McpInstallError:

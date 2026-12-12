@@ -5,7 +5,7 @@ How coding agents reach blumkin, and what they can rely on.
 The integration is deliberately thin: blumkin is a CLI with a stable `--json` contract, and agents run it through the shell tool they already have. There is also an optional stdio MCP adapter (`blumkin mcp serve`, see [MCP server](#mcp-server) below) that exposes each skill as a typed tool over the same execution path — see [`PLAN.md` §6.1](../PLAN.md) for the design.
 
 ```text
-Cursor / Copilot CLI / Claude
+Grok / Copilot CLI / Claude
      │  (reads a skill or instructions file)
      ▼
 shell: blumkin calendar today --json
@@ -54,7 +54,7 @@ For a recurring job, an agent should: `tasks list --json` → match the request 
 
 ---
 
-## Cursor
+## Agent Skills
 
 ### Project skill (shipped)
 
@@ -86,11 +86,11 @@ Both skills come from the same source file, so in a session inside this repo the
 
 ## Pi
 
-[pi.dev](https://pi.dev) (`@earendil-works/pi-coding-agent`) is a terminal coding-agent harness that consumes the same [Agent Skills standard](https://agentskills.io) Cursor does. The canonical skill content lives at [`.agents/skills/blumkin/SKILL.md`](../.agents/skills/blumkin/SKILL.md) — Cursor and Pi both read that canonical path (no in-repo symlink).
+[pi.dev](https://pi.dev) (`@earendil-works/pi-coding-agent`) is a terminal coding-agent harness that consumes the same [Agent Skills standard](https://agentskills.io). The canonical skill content lives at [`.agents/skills/blumkin/SKILL.md`](../.agents/skills/blumkin/SKILL.md) — Pi reads that canonical path (no in-repo symlink).
 
 ### Project skill (shipped, zero install)
 
-Pi auto-discovers skills from `.agents/skills/` (searched from `cwd` up through parent directories), so a `pi` session opened **in this repo** picks up blumkin's skill with no setup, exactly like Cursor's project skill.
+Pi auto-discovers skills from `.agents/skills/` (searched from `cwd` up through parent directories), so a `pi` session opened **in this repo** picks up blumkin's skill with no setup, exactly like the project skill above.
 
 ### Personal / any-repo install
 
@@ -443,21 +443,23 @@ To test unreleased changes through an MCP client, run the server from the checko
 blumkin mcp install
 ```
 
-Detects Claude Code, Cursor, and GitHub Copilot CLI, asks whether to write **user** scope (every repo) or **project** scope (this directory), offers the serve options, then confirms each client before touching it:
+Detects Claude Code, GitHub Copilot CLI, and Grok (`grok` on `PATH`), asks whether to write **user** scope (every repo) or **project** scope (this directory), offers the serve options, then confirms each client before touching it:
 
 ```
 Scope (user = every repo, project = this directory) [user]:
 Restrict to read-only (non-mutating) tools? [y/N]:
 Add blumkin for Claude Code -> claude mcp add (scope: user) [Y/n]:
-Add blumkin for Cursor -> ~/.cursor/mcp.json [Y/n]:
 Add blumkin for GitHub Copilot CLI -> copilot mcp add (scope: user) [Y/n]:
+Add blumkin for Grok -> grok mcp add (scope: user) [Y/n]:
 ```
 
-It uses each client's own `mcp add` where it has one — `claude mcp add` at either scope, `copilot mcp add` at user scope — and merges the entry into the JSON config otherwise (Cursor at either scope; Copilot at project scope → `.mcp.json`), leaving any other servers alone. **Re-running is safe** — an entry that already matches is reported "already current", a stale one (say, after the `blumkin` binary moved) is updated. Non-interactive: `blumkin mcp install --yes --scope user` (or `--client cursor`, `--read-only`, `--profile work`, `--only calendar --only mail`, `--force`).
+It uses each client's own `mcp add` where it has one — `claude mcp add` and `grok mcp add` at either scope, `copilot mcp add` at user scope — and merges the entry into the JSON config otherwise (Copilot at project scope → `.mcp.json`), leaving any other servers alone. **Re-running is safe** — an entry that already matches is reported "already current", a stale one (say, after the `blumkin` binary moved) is updated. Non-interactive: `blumkin mcp install --yes --scope user` (or `--client grok`, `--read-only`, `--profile work`, `--only calendar --only mail`, `--force`).
 
 The server speaks the MCP handshake protocol (`initialize`) only (issue #563). A client that opens with a request carrying the newer 2026-07-28 per-request envelope is answered with an error it can recover from, and its `initialize` is then accepted on the same connection; this is what lets GitHub Copilot CLI connect. The cost is that a client which speaks only the 2026-07-28 era and never sends `initialize` cannot use the stdio server until the SDK lets a probe fall back to the handshake.
 
 `blumkin mcp status` shows where blumkin is registered and with which command.
+
+Cursor is no longer a client (it is deprecated in favour of Grok), so `mcp install`, `mcp status` and `uninstall` do not touch it. An entry an earlier blumkin wrote to `~/.cursor/mcp.json` or `.cursor/mcp.json` stays there; delete the `blumkin` key under `mcpServers` by hand if you want it gone.
 
 ### Register it by hand
 
@@ -469,16 +471,18 @@ claude mcp add --transport stdio blumkin -- blumkin mcp serve
 ```
 
 ```jsonc
-// Cursor — .cursor/mcp.json (project) or ~/.cursor/mcp.json (global)
-{ "mcpServers": { "blumkin": { "command": "blumkin", "args": ["mcp", "serve"] } } }
-```
-
-```jsonc
 // GitHub Copilot CLI — ~/.copilot/mcp-config.json (or `copilot mcp add`)
 { "mcpServers": { "blumkin": { "type": "stdio", "command": "blumkin", "args": ["mcp", "serve"], "tools": ["*"] } } }
 ```
 
-Serve options: `--profile <name>` acts as that profile; `--read-only` exposes only non-mutating tools; `--only <prefix>` (repeatable) keeps only tools under an id prefix, e.g. `blumkin mcp serve --only calendar --only mail`.
+```bash
+# Grok — writes [mcp_servers.blumkin] in ~/.grok/config.toml (--scope project: ./.grok/config.toml)
+grok mcp add --scope user blumkin -- blumkin mcp serve --tool-names underscore
+```
+
+Grok admits a tool only when its name is ASCII letters, digits, underscores and hyphens, and skips a dotted id such as `mail.inbox` (the rest of the server's tools still load). The Grok entry therefore starts the server with `--tool-names underscore`, which lists every tool with its dots turned into underscores (`mail_inbox`, `channel_attachments_download`) and accepts only those names; every other client keeps the dotted ids. `blumkin mcp install` adds the flag itself.
+
+Serve options: `--profile <name>` acts as that profile; `--read-only` exposes only non-mutating tools; `--only <prefix>` (repeatable) keeps only tools under an id prefix, e.g. `blumkin mcp serve --only calendar --only mail`; `--tool-names underscore` renames the tools for clients that skip a dotted name (Grok).
 
 ### Choosing the account per call
 

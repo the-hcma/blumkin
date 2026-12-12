@@ -3720,7 +3720,7 @@ Example:
 
 \b
   claude mcp add --transport stdio blumkin -- blumkin mcp serve
-  # or in .cursor/mcp.json / ~/.copilot/mcp-config.json:
+  # or in .mcp.json / ~/.copilot/mcp-config.json:
   #   { "command": "blumkin", "args": ["mcp", "serve"] }
 
 Needs no extra install step - `mcp` is a core `blumkin` dependency. Auth
@@ -3742,7 +3742,9 @@ worker method is exposed as a tool named by its id; the CLI-only verbs (`auth
 *`, `doctor`, `skills *`, `mail signature`, `mcp serve`) are not. Tools whose
 CLI form needs `--yes` require a `confirm: true` argument the server enforces.
 `--read-only` drops every mutating tool; `--only PREFIX` (repeatable) keeps only
-tools under that id prefix.
+tools under that id prefix. `--tool-names underscore` lists each tool with its dots
+turned into underscores (`mail.inbox` becomes `mail_inbox`), for clients such as Grok
+that skip a dotted name; the default `dotted` keeps the ids the other clients call.
 
 Accounts: without `--profile`, a server with two or more configured profiles
 requires a `profile` argument on every tool call (and exposes a read-only
@@ -3764,12 +3766,15 @@ Example:
 \b
   blumkin mcp install                       # detect clients, ask, confirm each
   blumkin mcp install --scope user          # every repo (default when asked)
-  blumkin mcp install --client cursor --read-only --scope project
+  blumkin mcp install --client copilot --read-only --scope project
   blumkin mcp install --yes --scope user    # non-interactive; needs --scope
 
-Detects Claude Code, Cursor, and GitHub Copilot CLI. For Claude and Copilot
-(user scope) it calls the client's own `mcp add`; for Cursor and for project
-scope it merges the entry into the JSON config, leaving any other servers alone.
+Detects Claude Code, GitHub Copilot CLI, and Grok (`grok` on PATH). For Claude and
+Grok (both scopes) and Copilot (user scope) it calls the client's own `mcp add`; for
+Copilot project scope it merges the entry into `.mcp.json`, leaving any other servers
+alone. Grok skips a tool whose name has a dot, so its
+entry starts the server with `--tool-names underscore` and Grok sees `mail_inbox` where
+the others see `mail.inbox`.
 Re-running is safe: an entry that already matches is reported "already current",
 a stale one is updated. `--force` rewrites even a matching entry.
 
@@ -4207,7 +4212,7 @@ Examples:
 
 \b
   blumkin uninstall --dry-run --json
-  blumkin uninstall --agent --mcp-cursor --package --yes
+  blumkin uninstall --agent --mcp-grok --package --yes
 
 Each removal category keeps its own confirmation boundary: on a TTY the
 command prompts per category, and MCP registrations prompt per

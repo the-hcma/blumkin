@@ -443,6 +443,7 @@ _ENUM_VALUES = {
     ("docs.create", "--format"): ["markdown", "text"],
     ("docs.update", "--format"): ["markdown", "text"],
     ("drive.list", "--order"): ["modified", "name"],
+    ("mcp.serve", "--tool-names"): ["dotted", "underscore"],
     ("calendar.create", "--repeat"): ["daily", "weekly", "monthly"],
     ("calendar.create", "--allow"): ["busy", "exclusion", "holiday", "hours", "weekend"],
     ("calendar.update", "--allow"): ["busy", "exclusion", "holiday", "hours", "weekend"],

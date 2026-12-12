@@ -41,9 +41,9 @@ def _plan() -> un.Plan:
         mcp=(
             un.Target(
                 category="mcp",
-                client="cursor",
-                detail="cursor user",
-                label="cursor user",
+                client="grok",
+                detail="grok user",
+                label="grok user",
                 present=True,
                 scope="user",
             ),
@@ -229,7 +229,7 @@ def test_cli_uninstall_interactive_confirm_everything_runs_in_category_order(mon
     result = _invoke(["uninstall", "--json"])
 
     assert result.exit_code == EXIT_SUCCESS
-    assert calls == ["agent", "mcp:cursor:user", "mcp:claude:user", "package", "config", "keyring"]
+    assert calls == ["agent", "mcp:grok:user", "mcp:claude:user", "package", "config", "keyring"]
 
 
 def test_cli_uninstall_failure_sets_ok_false_and_exit_other(monkeypatch) -> None:
@@ -246,10 +246,10 @@ def test_cli_uninstall_failure_sets_ok_false_and_exit_other(monkeypatch) -> None
 def test_cli_uninstall_mcp_specific_flag_overrides_blanket_decline(monkeypatch) -> None:
     calls = _wire(monkeypatch)
 
-    result = _invoke(["uninstall", "--mcp-cursor", "--no-mcp", "--yes", "--json"])
+    result = _invoke(["uninstall", "--mcp-grok", "--no-mcp", "--yes", "--json"])
 
     assert result.exit_code == EXIT_SUCCESS
-    assert calls == ["mcp:cursor:user"]
+    assert calls == ["mcp:grok:user"]
     payload = json.loads(result.output)
     assert payload["categories"]["mcp"][0]["outcome"] == "removed"
     assert payload["categories"]["mcp"][1]["outcome"] == "skipped"
@@ -321,12 +321,53 @@ def test_cli_uninstall_mcp_failure_sets_ok_false_and_exit_other(monkeypatch) -> 
         lambda profiles, **kwargs: _outcome("keyring", "keyring", "removed"),
     )
 
-    result = _invoke(["uninstall", "--mcp-cursor", "--yes", "--json"])
+    result = _invoke(["uninstall", "--mcp-grok", "--yes", "--json"])
 
     assert result.exit_code == EXIT_OTHER
     payload = json.loads(result.output)
     assert payload["ok"] is False
     assert payload["categories"]["mcp"][0]["outcome"] == "failed"
+
+
+def test_cli_uninstall_mcp_grok_flag_targets_grok(monkeypatch) -> None:
+    calls = _wire(monkeypatch)
+    plan = _plan()
+    monkeypatch.setattr(
+        un,
+        "build_plan",
+        lambda **kwargs: un.Plan(
+            agent=plan.agent,
+            config=plan.config,
+            keyring=plan.keyring,
+            mcp=(
+                un.Target(
+                    category="mcp",
+                    client="grok",
+                    detail="grok user",
+                    label="grok user",
+                    present=True,
+                    scope="user",
+                ),
+                un.Target(
+                    category="mcp",
+                    client="claude",
+                    detail="claude user",
+                    label="claude user",
+                    present=True,
+                    scope="user",
+                ),
+            ),
+            package=plan.package,
+            _install=plan._install,
+            _keyring_probe_error=plan._keyring_probe_error,
+            _profiles=plan._profiles,
+        ),
+    )
+
+    result = _invoke(["uninstall", "--mcp-grok", "--yes", "--json"])
+
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    assert calls == ["mcp:grok:user"]
 
 
 def test_cli_uninstall_passes_keyring_probe_error_to_remove_keyring(monkeypatch) -> None:
@@ -389,7 +430,7 @@ def test_format_uninstall_human_renders_mcp_labels_and_failure_trailer() -> None
             },
             "mcp": [
                 {
-                    "label": "Remove MCP registration for Cursor (user)",
+                    "label": "Remove MCP registration for Grok (user)",
                     "outcome": "removed",
                     "detail": "registration removed",
                 },
@@ -419,6 +460,6 @@ def test_format_uninstall_human_renders_mcp_labels_and_failure_trailer() -> None
 
     lines = cli._format_uninstall_human(payload)
 
-    assert "  Remove MCP registration for Cursor (user): removed - registration removed" in lines
+    assert "  Remove MCP registration for Grok (user): removed - registration removed" in lines
     assert "  Remove MCP registration for Claude Code (project): FAILED - boom" in lines
     assert lines[-1] == "one or more uninstall steps failed"

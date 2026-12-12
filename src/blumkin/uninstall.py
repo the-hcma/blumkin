@@ -32,7 +32,9 @@ from blumkin.mcp_install import (
     McpInstallError,
     Scope,
     config_path,
+    current_entry,
     remove_entry,
+    toml_parses,
 )
 from blumkin.mcp_install import (
     _read_config as read_config,
@@ -429,7 +431,14 @@ def _build_keyring_target(
 
 def _build_mcp_target(client: str, scope: Scope, *, cwd: Path) -> Target:
     path = config_path(client, scope, cwd)
-    if path is None or not path.is_file():
+    if client == "grok":  # TOML, not the JSON `read_config` parses
+        if path is not None and not toml_parses(path):
+            present = True  # unreadable: maybe still registered, as for an unparseable JSON file
+            detail = f"{path} is not valid TOML"
+        else:
+            present = current_entry(client, scope, cwd) is not None
+            detail = "registration present" if present else "no registration present"
+    elif path is None or not path.is_file():
         present = False
         detail = "no registration present"
     else:

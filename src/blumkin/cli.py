@@ -7950,16 +7950,16 @@ def upgrade(ctx: click.Context, as_json_flag: bool, yes: bool) -> None:
     help="Claude Code MCP registrations at every scope.",
 )
 @click.option(
-    "--mcp-cursor/--no-mcp-cursor",
-    "mcp_cursor_flag",
-    default=None,
-    help="Cursor MCP registrations at every scope.",
-)
-@click.option(
     "--mcp-copilot/--no-mcp-copilot",
     "mcp_copilot_flag",
     default=None,
     help="GitHub Copilot CLI MCP registrations at every scope.",
+)
+@click.option(
+    "--mcp-grok/--no-mcp-grok",
+    "mcp_grok_flag",
+    default=None,
+    help="Grok MCP registrations at every scope.",
 )
 @click.option(
     "--package/--no-package",
@@ -7988,8 +7988,8 @@ def uninstall_cmd(
     agent_flag: bool | None,
     mcp_flag: bool | None,
     mcp_claude_flag: bool | None,
-    mcp_cursor_flag: bool | None,
     mcp_copilot_flag: bool | None,
+    mcp_grok_flag: bool | None,
     package_flag: bool | None,
     config_flag: bool | None,
     keyring_flag: bool | None,
@@ -8011,8 +8011,8 @@ def uninstall_cmd(
         agent_flag,
         mcp_flag,
         mcp_claude_flag,
-        mcp_cursor_flag,
         mcp_copilot_flag,
+        mcp_grok_flag,
         package_flag,
         config_flag,
         keyring_flag,
@@ -8045,7 +8045,7 @@ def uninstall_cmd(
     mcp_client_flags = {
         "claude": mcp_claude_flag,
         "copilot": mcp_copilot_flag,
-        "cursor": mcp_cursor_flag,
+        "grok": mcp_grok_flag,
     }
 
     def _dry_run_outcome(target: un.Target) -> un.Outcome:
@@ -11372,7 +11372,7 @@ def mcp_group() -> None:
     """Run and register blumkin as a Model Context Protocol server.
 
     `install` registers `blumkin mcp serve` with your agent CLIs (Claude Code,
-    Cursor, GitHub Copilot CLI), `status` shows where it is registered, and
+    GitHub Copilot CLI, Grok), `status` shows where it is registered, and
     `serve` is the stdio server itself. Every skill becomes a typed MCP tool
     dispatched through the same `run_skill` path the CLI uses. The `mcp`
     dependency is a core install (no extra to opt into) as of 1.4.0.
@@ -11388,9 +11388,22 @@ def mcp_group() -> None:
     multiple=True,
     help="Expose only skills under this id prefix (repeatable, e.g. --only calendar).",
 )
+@click.option(
+    "--tool-names",
+    "tool_names",
+    type=click.Choice(["dotted", "underscore"]),
+    default="dotted",
+    show_default=True,
+    help="Tool names: dotted ids (mail.inbox) or underscores (mail_inbox), for clients "
+    "such as Grok that skip a name with a dot.",
+)
 @click.pass_context
 def mcp_serve_cmd(
-    ctx: click.Context, profile: str | None, read_only: bool, only: tuple[str, ...]
+    ctx: click.Context,
+    profile: str | None,
+    read_only: bool,
+    only: tuple[str, ...],
+    tool_names: str,
 ) -> None:
     """Start the stdio MCP server. Blocks until the client disconnects."""
     try:
@@ -11414,7 +11427,7 @@ def mcp_serve_cmd(
         raw = ctx.obj.get("profile")
         if isinstance(raw, str) and raw.strip():
             profile = raw.strip()
-    mcp_server.serve(profile=profile, read_only=read_only, only=tuple(only))
+    mcp_server.serve(profile=profile, read_only=read_only, only=tuple(only), tool_names=tool_names)
 
 
 def _create_first_run_config_if_missing(
@@ -11486,15 +11499,16 @@ def _stdio_is_tty() -> bool:
     "--client",
     "clients",
     multiple=True,
-    type=click.Choice(["claude", "cursor", "copilot"]),
+    type=click.Choice(["claude", "copilot", "grok"]),
     help="Limit to these clients (repeatable). Default: every one detected.",
 )
 @click.option(
     "--scope",
     type=click.Choice(["user", "project"]),
     default=None,
-    help="user = every repo (~/.claude.json, ~/.copilot, ~/.cursor); "
-    "project = this directory (.mcp.json, .cursor/mcp.json). Prompted if omitted.",
+    help="user = every repo (~/.claude.json, ~/.copilot, ~/.grok); "
+    "project = this directory (.mcp.json, .grok/config.toml). "
+    "Prompted if omitted.",
 )
 @click.option("--profile", "profile", default=None, help="Bake `--profile NAME` into the server.")
 @click.option(
@@ -11522,7 +11536,7 @@ def mcp_install_cmd(
 ) -> None:
     """Register `blumkin mcp serve` with your agent CLIs, confirming each one.
 
-    Detects Claude Code, Cursor, and GitHub Copilot CLI and adds blumkin to each
+    Detects Claude Code, GitHub Copilot CLI, and Grok and adds blumkin to each
     - via its own `mcp add` where it has one, else a direct config merge. Safe to
     re-run: an entry that already matches is left alone, a stale one is updated.
     """
@@ -11548,7 +11562,7 @@ def mcp_install_cmd(
     if not targets:
         _emit_error(
             error="usage_error",
-            message="no supported agent CLI found (Claude Code, Cursor, GitHub Copilot CLI)",
+            message="no supported agent CLI found (Claude Code, GitHub Copilot CLI, Grok)",
             as_json=as_json,
             hint="Install one, or pass --client NAME to target it once its config dir exists.",
         )
