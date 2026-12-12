@@ -150,8 +150,9 @@ def scan_mail_message(*, subject: str | None, body: str | None) -> dict[str, Any
     `injection_warning` payload shape regardless of provider.
 
     One invisible space in the whole message, beside whitespace or punctuation (a template's
-    footer address line), is not reported; see `_is_lone_benign_invisible`. Every other finding
-    is kept, so the text is scanned as it arrived and only that one finding is dropped.
+    footer address line), is not reported; see `_is_lone_benign_invisible`. It is still reported
+    when it hides another finding (`_hides_a_finding`). Every other finding is kept, so the text
+    is scanned as it arrived and only that one finding is dropped.
     """
     fields = [(text, place) for text, place in ((subject, "subject"), (body, "body")) if text]
     findings: list[InjectionFinding] = []
