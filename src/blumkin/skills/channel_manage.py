@@ -103,6 +103,12 @@ async def channel_create(
         status = getattr(err, "response_status_code", None)
         if status is not None and int(status) >= 500:
             raise RuntimeError(_uncertain_create(title, resolved_team)) from err
+        if _name_taken(err):
+            raise ValueError(
+                f"a channel named {title!r} already exists in team {resolved_team['name']!r}; "
+                "nothing was created. `channel list` shows the channels, including private "
+                "ones you are in"
+            ) from err
         raise _refusal(err, what=what) from err
     except json.JSONDecodeError as err:
         raise RuntimeError(_uncertain_create(title, resolved_team)) from err
@@ -307,6 +313,21 @@ def _require_own_members(team: dict[str, Any], channel: dict[str, Any]) -> None:
 def _effective(role: str) -> str:
     """A guest is an account kind, not a role: in a channel it counts as a plain member."""
     return "member" if role == "guest" else role
+
+
+def _name_taken(err: ODataError) -> bool:
+    """Whether Graph refused a create because the channel name is already used.
+
+    Graph answers 409 for some tenants and a 400 for others, whose message is a long backend
+    string carrying ``ChannelNameAlreadyExist`` / "DisplayName already exists" inside it.
+    """
+    status = getattr(err, "response_status_code", None)
+    if status == 409:
+        return True
+    message = str(getattr(getattr(err, "error", None), "message", "") or "").lower()
+    return status == 400 and (
+        "channelnamealreadyexist" in message or "displayname already exists" in message
+    )
 
 
 def _check(value: str, allowed: tuple[str, ...], flag: str) -> str:

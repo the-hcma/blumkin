@@ -1275,6 +1275,27 @@ def format_channel_list_human(payload: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _reaction_lines(item: dict[str, Any], indent: str) -> list[str]:
+    """The reactions and mentions under a post, or nothing when it has neither."""
+    lines: list[str] = []
+    reactions = item.get("reactions") or []
+    if reactions:
+        shown = ", ".join(
+            f"{sanitize_terminal(str(r['reaction']))} x{r['count']} ("
+            + ", ".join(sanitize_terminal(str(u.get("name") or "?")) for u in r["users"])
+            + ")"
+            for r in reactions
+        )
+        lines.append(f"{indent}reactions: {shown}")
+    mentions = item.get("mentions") or []
+    if mentions:
+        names = ", ".join(
+            sanitize_terminal(str(m.get("name") or m.get("text") or "?")) for m in mentions
+        )
+        lines.append(f"{indent}mentions: {names}")
+    return lines
+
+
 def format_channel_last_human(payload: dict[str, Any]) -> list[str]:
     team = sanitize_terminal(str((payload.get("team") or {}).get("name") or ""))
     channel = sanitize_terminal(str((payload.get("channel") or {}).get("name") or ""))
@@ -1288,12 +1309,14 @@ def format_channel_last_human(payload: dict[str, Any]) -> list[str]:
         who = sanitize_terminal(str(item.get("from_name") or "?"))
         text = sanitize_terminal(str(item.get("body_text") or "")).replace("\n", " ")
         lines.append(f"  [{item.get('created')}] {who}: {text}")
+        lines.extend(_reaction_lines(item, "      "))
         if item.get("replies_complete") is False:
             lines.append("      (warning: this thread has more replies than were read)")
         for reply in item.get("replies") or []:
             r_who = sanitize_terminal(str(reply.get("from_name") or "?"))
             r_text = sanitize_terminal(str(reply.get("body_text") or "")).replace("\n", " ")
             lines.append(f"      > {r_who}: {r_text}")
+            lines.extend(_reaction_lines(reply, "        "))
     if len(lines) == 1:
         lines.append("  (no posts)")
     if payload.get("next_before"):
@@ -1310,12 +1333,14 @@ def format_channel_thread_human(payload: dict[str, Any]) -> list[str]:
     who = sanitize_terminal(str(post.get("from_name") or "?"))
     text = sanitize_terminal(str(post.get("body_text") or "")).replace("\n", " ")
     lines.append(f"  [{post.get('created')}] {who}: {text}")
+    lines.extend(_reaction_lines(post, "      "))
     if payload.get("complete") is False:
         lines.append("      (warning: this thread has more replies than were read)")
     for reply in payload.get("replies") or []:
         r_who = sanitize_terminal(str(reply.get("from_name") or "?"))
         r_text = sanitize_terminal(str(reply.get("body_text") or "")).replace("\n", " ")
         lines.append(f"      > [{reply.get('created')}] {r_who}: {r_text}")
+        lines.extend(_reaction_lines(reply, "        "))
     if not payload.get("replies"):
         lines.append("      (no replies)")
     return lines

@@ -809,3 +809,42 @@ def test_an_email_never_falls_back_to_a_display_name(cfg: BlumkinConfig, graph: 
             )
         )
     assert graph.writes() == []
+
+
+_REAL_DUPLICATE = (
+    "Failed to execute Templates backend request CreateChannelRequest. Request Method: POST, "
+    "Response Status Code: BadRequest, ErrorMessage : "
+    '{"errors":[{"message":"Channel DisplayName already exists, please use another name.",'
+    '"errorCode":"ChannelNameAlreadyExist"}]}'
+)
+
+
+def test_a_duplicate_channel_name_gets_a_clear_message_not_the_raw_backend_text(
+    cfg: BlumkinConfig, graph: _Graph
+) -> None:
+    """The wording Graph really sent for a second create of the same name (#960)."""
+    graph.handlers["POST"] = lambda _r: _refused(400, _REAL_DUPLICATE)
+
+    with pytest.raises(ValueError) as err:
+        _run(cm.channel_create(team="Platform", name="Project X", kind="private", config=cfg))
+
+    text = str(err.value)
+    assert "already exists" in text and "'Project X'" in text and "nothing was created" in text
+    assert "channel list" in text
+    assert "Templates backend" not in text and "x-operationid" not in text.lower()
+
+
+def test_a_conflict_status_on_create_is_also_a_duplicate(cfg: BlumkinConfig, graph: _Graph) -> None:
+    graph.handlers["POST"] = lambda _r: _refused(409, "Conflict")
+
+    with pytest.raises(ValueError, match="already exists.*nothing was created"):
+        _run(cm.channel_create(team="Platform", name="Project X", config=cfg))
+
+
+def test_an_unrelated_400_on_create_keeps_graphs_own_message(
+    cfg: BlumkinConfig, graph: _Graph
+) -> None:
+    graph.handlers["POST"] = lambda _r: _refused(400, "The display name is too long")
+
+    with pytest.raises(ODataError):
+        _run(cm.channel_create(team="Platform", name="Project X", config=cfg))
