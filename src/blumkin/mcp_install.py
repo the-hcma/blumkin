@@ -539,9 +539,9 @@ def remove_entry(client: str, scope: Scope, cwd: Path) -> Literal["removed", "ab
     """Remove blumkin's entry for ``(client, scope)`` if present. Idempotent -
     an already-absent entry is reported, not an error.
 
-    Mirrors ``apply_plan``'s two write paths in reverse: ``claude``, ``grok`` and
-    ``copilot`` (user scope) go through their own ``mcp remove`` command;
-    Cursor and any project-scope entry go through a direct JSON merge-out,
+    Mirrors ``apply_plan``'s two write paths in reverse: ``claude`` and ``grok`` (both
+    scopes) and ``copilot`` (user scope) go through their own ``mcp remove`` command;
+    Cursor, and Copilot at project scope, go through a direct JSON merge-out,
     leaving every other server in that config file untouched. Raises
     ``McpInstallError`` on failure, matching ``apply_plan``'s error contract.
     """
