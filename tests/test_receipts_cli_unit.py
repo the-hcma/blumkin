@@ -176,7 +176,7 @@ def test_the_human_message_is_stripped_of_control_and_bidi_characters(
         return ReceiptReading(
             fields=ReceiptFields(currency=nothing, date=nothing, total=nothing, vendor=nothing),
             injection_warning=None,
-            message="failed \x1b[31m‮\ninjected line",
+            message="failed \x1b[31m\u202e\ninjected line",
             ocr_used=False,
             path=str(path),
             status=ReceiptStatus.NEEDS_MANUAL,
@@ -186,7 +186,7 @@ def test_the_human_message_is_stripped_of_control_and_bidi_characters(
     result = CliRunner().invoke(main, ["receipts", "read", str(receipt)])
     assert result.exit_code == EXIT_SUCCESS
     assert "\x1b" not in result.output
-    assert "‮" not in result.output
+    assert "\u202e" not in result.output
     assert "failed" in result.output
 
 

@@ -511,7 +511,7 @@ def update_draft(
             return updated
 
 
-_BIDI_AND_ZERO_WIDTH = re.compile("[؜​-‏‪-‮⁠⁦-⁩﻿]")
+_BIDI_AND_ZERO_WIDTH = re.compile("[\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]")
 _CURRENT_FILENAME = "model.json"
 _DRAFT_FILENAME = "draft.json"
 _HISTORY_DIRNAME = "history"

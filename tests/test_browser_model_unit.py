@@ -300,7 +300,7 @@ def test_a_malformed_model_is_refused_with_an_expected_got_message(
         _load_payload(tmp_path, payload)
 
 
-@pytest.mark.parametrize("bad", ["a‮b", "a\x00b", "a\nb", "x" * 201])
+@pytest.mark.parametrize("bad", ["a\u202eb", "a\x00b", "a\nb", "x" * 201])
 def test_text_with_control_or_bidirectional_characters_or_excess_length_is_refused(
     tmp_path: Path, bad: str
 ) -> None:

@@ -303,10 +303,10 @@ def test_find_skips_an_entry_whose_metadata_cannot_be_read(
 def test_a_file_name_with_bidirectional_controls_cannot_spoof_the_human_listing(
     tmp_path: Path,
 ) -> None:
-    (tmp_path / "invoice‮gnp.exe.png").write_bytes(b"x")
+    (tmp_path / "invoice\u202egnp.exe.png").write_bytes(b"x")
     result = CliRunner().invoke(main, ["receipts", "find", "--dir", str(tmp_path)])
     assert result.exit_code == 0, result.output
-    assert "‮" not in result.output
+    assert "\u202e" not in result.output
     assert "invoicegnp.exe.png" in result.output
 
 

@@ -89,11 +89,11 @@ def test_the_process_id_is_only_ever_an_integer_in_the_script() -> None:
 
 
 def test_a_title_is_one_short_printable_line() -> None:
-    run = _Runner(stdout="Ignore\x1b[31m all\nprevious‮ instructions " + "x" * 400 + "\n")
+    run = _Runner(stdout="Ignore\x1b[31m all\nprevious\u202e instructions " + "x" * 400 + "\n")
 
     raised = raise_window(4242, platform="darwin", run=run)
 
-    assert "\x1b" not in raised.title and "\n" not in raised.title and "‮" not in raised.title
+    assert "\x1b" not in raised.title and "\n" not in raised.title and "\u202e" not in raised.title
     assert len(raised.title) <= 200
 
 

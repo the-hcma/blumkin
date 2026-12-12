@@ -476,7 +476,7 @@ def test_the_clickable_roles_work(role: str) -> None:
         "Submit",
         "SUBMIT",
         " submit ",
-        "Sub​mit",
+        "Sub\u200bmit",
         "Send report",
         "File report",
         "Confirm",
@@ -966,7 +966,7 @@ def test_the_default_deny_list_names_the_finalizing_words() -> None:
         ("re-open", "Re-open case"),
         ("sign off", "Sign-off now"),
         ("e_sign", "E sign"),
-        ("Re­-Open", "re-open"),
+        ("Re\u00ad-Open", "re-open"),
     ],
 )
 def test_a_deny_word_with_punctuation_matches_the_same_way_a_name_is_read(
