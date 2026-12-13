@@ -264,6 +264,51 @@ def test_delete_app_secret_removes_a_vaulted_value(
     assert app_secrets.read_app_secret(cfg, "google_client_secret") is None
 
 
+def test_app_secret_still_vaulted_ignores_token_storage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A delete ignores `token_storage`, so confirming one must too: a profile later switched to
+    "file" still has its keychain entry (issue #958 review)."""
+    fake = _FakeKeyring()
+    monkeypatch.setattr(secret_store, "_keyring_module", lambda: fake)
+    vaulting = _load(tmp_path / "a", monkeypatch)
+    app_secrets.write_app_secret(vaulting, "onepassword_users_client_secret", "s3cr3t")
+    switched = _load(tmp_path / "a", monkeypatch, token_storage="file")
+    assert app_secrets.read_app_secret(switched, "onepassword_users_client_secret") is None
+    assert app_secrets.app_secret_still_vaulted(switched, "onepassword_users_client_secret")
+    app_secrets.delete_app_secret(switched, "onepassword_users_client_secret")
+    assert not app_secrets.app_secret_still_vaulted(switched, "onepassword_users_client_secret")
+
+
+def test_app_secret_still_vaulted_propagates_a_backend_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _load(tmp_path, monkeypatch)
+    monkeypatch.setattr(secret_store, "_keyring_module", lambda: _BrokenKeyring())
+    with pytest.raises(RuntimeError):
+        app_secrets.app_secret_still_vaulted(cfg, "onepassword_users_client_id")
+    monkeypatch.setattr(secret_store, "_keyring_module", lambda: None)
+    assert not app_secrets.app_secret_still_vaulted(cfg, "onepassword_users_client_id")
+
+
+def test_app_secret_mutation_pending_sees_an_abandoned_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    cfg = _load(tmp_path, monkeypatch)
+    account = app_secrets._account(cfg, "onepassword_users_client_id")
+    release = threading.Event()
+    thread = threading.Thread(target=release.wait, daemon=True)
+    thread.start()
+    monkeypatch.setitem(secret_store._pending_mutations, account, thread)
+    assert app_secrets.app_secret_mutation_pending(cfg, "onepassword_users_client_id")
+    assert not app_secrets.app_secret_mutation_pending(cfg, "onepassword_users_client_secret")
+    release.set()
+    thread.join(timeout=2)
+    assert not app_secrets.app_secret_mutation_pending(cfg, "onepassword_users_client_id")
+
+
 def test_account_namespace_is_distinct_per_kind_and_never_collides_with_grants(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

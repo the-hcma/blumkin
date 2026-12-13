@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import subprocess
@@ -412,6 +413,112 @@ def test_remove_keyring_removes_vaulted_app_secrets(
     assert app_secret_key not in fake.store
 
 
+def test_remove_keyring_fails_when_an_app_secret_stays_after_the_delete(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The keychain says "not found" for a delete it refused too, so a normal return from
+    `delete_app_secret` is not proof: the entry must be confirmed gone (issue #958 review)."""
+    cfg = _config(tmp_path, monkeypatch)
+    fake = _FakeKeyring()
+    key = (
+        secret_store._KEYRING_SERVICE,
+        app_secrets._account(cfg, "onepassword_users_client_secret"),
+    )
+    fake.store[key] = "vaulted-secret"
+    monkeypatch.setattr(secret_store, "_keyring_module", lambda: fake)
+    monkeypatch.setattr(uninstall.app_secrets_mod, "delete_app_secret", lambda cfg, kind: None)
+
+    outcome = uninstall.remove_keyring(((cfg.profile, cfg),))
+
+    assert outcome.outcome == "failed"
+    assert "onepassword_users_client_secret" in outcome.detail
+    assert "vaulted-secret" not in outcome.detail
+
+
+def test_remove_keyring_does_not_claim_removal_when_the_readback_cannot_tell(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    fake = _FakeKeyring()
+    fake.store[
+        (secret_store._KEYRING_SERVICE, app_secrets._account(cfg, "onepassword_users_client_id"))
+    ] = "vaulted"
+    monkeypatch.setattr(secret_store, "_keyring_module", lambda: fake)
+
+    def cannot_tell(cfg: Any, kind: Any) -> bool:
+        raise TimeoutError("x")
+
+    monkeypatch.setattr(uninstall.app_secrets_mod, "app_secret_still_vaulted", cannot_tell)
+
+    outcome = uninstall.remove_keyring(((cfg.profile, cfg),))
+
+    assert outcome.outcome == "failed"  # known present, delete ran, removal not shown
+    assert "removed keyring entries" not in outcome.detail
+    assert "could not be confirmed" in outcome.detail
+
+
+def test_remove_keyring_attempted_cleanup_when_even_the_probe_could_not_tell(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    monkeypatch.setattr(secret_store, "_keyring_module", lambda: _FakeKeyring())
+    monkeypatch.setattr(
+        uninstall,
+        "_profile_keyring_state",
+        lambda cfg: uninstall._KeyringState(backend_unavailable=False, present=False, unknown=True),
+    )
+    monkeypatch.setattr(uninstall, "delete_keyring_entry", lambda cfg, kind: None)
+    monkeypatch.setattr(uninstall.app_secrets_mod, "delete_app_secret", lambda cfg, kind: None)
+
+    def cannot_tell(cfg: Any, kind: Any) -> bool:
+        raise TimeoutError("x")
+
+    monkeypatch.setattr(uninstall.app_secrets_mod, "app_secret_still_vaulted", cannot_tell)
+
+    outcome = uninstall.remove_keyring(((cfg.profile, cfg),))
+
+    assert outcome.outcome == "removed"
+    assert "attempted cleanup" in outcome.detail
+
+
+def test_file_mode_profile_still_probes_and_removes_app_secrets(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`token_storage = "file"` leaves the token kinds out, but an app secret vaulted before the
+    switch is still in the keychain: uninstall must find and remove it (issue #958 review)."""
+    cfg = _config(tmp_path, monkeypatch)
+    keyring_account = app_secrets._account(cfg, "onepassword_users_client_secret")
+    fake = _FakeKeyring()
+    fake.store[(secret_store._KEYRING_SERVICE, keyring_account)] = "vaulted"
+    monkeypatch.setattr(secret_store, "_keyring_module", lambda: fake)
+    file_cfg = dataclasses.replace(cfg, token_storage="file")
+
+    state = uninstall._profile_keyring_state(file_cfg)
+    assert state.present and not state.backend_unavailable
+
+    outcome = uninstall.remove_keyring(((file_cfg.profile, file_cfg),))
+
+    assert outcome.outcome == "removed"
+    assert (secret_store._KEYRING_SERVICE, keyring_account) not in fake.store
+
+
+def test_file_mode_profile_with_nothing_vaulted_is_not_present(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = dataclasses.replace(_config(tmp_path, monkeypatch), token_storage="file")
+    monkeypatch.setattr(secret_store, "_keyring_module", lambda: _FakeKeyring())
+    state = uninstall._profile_keyring_state(cfg)
+    assert not state.present and not state.unknown
+    monkeypatch.setattr(secret_store, "_keyring_module", lambda: None)
+    state = uninstall._profile_keyring_state(cfg)  # no backend does not prove it is empty
+    assert state.backend_unavailable and state.unknown
+
+
 def test_build_keyring_target_detects_vaulted_app_secrets(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -457,10 +564,26 @@ def test_remove_keyring_reports_not_present_for_file_backed_profiles(
     cfg = _config(tmp_path, monkeypatch, token_storage="file")
     cfg.google_token_path.parent.mkdir(parents=True, exist_ok=True)
     cfg.google_token_path.write_text("file-value")
+    monkeypatch.setattr(secret_store, "_keyring_module", lambda: _FakeKeyring())
 
     outcome = uninstall.remove_keyring(((cfg.profile, cfg),))
 
     assert outcome.outcome == "not_present"
+
+
+def test_remove_keyring_does_not_report_not_present_for_a_file_profile_without_a_backend(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No keychain backend does not prove an app secret vaulted before the switch to file
+    storage is gone, so cleanup is reported as unverified, not `not_present`."""
+    cfg = _config(tmp_path, monkeypatch, token_storage="file")
+    monkeypatch.setattr(secret_store, "_keyring_module", lambda: None)
+
+    outcome = uninstall.remove_keyring(((cfg.profile, cfg),))
+
+    assert outcome.outcome == "failed"
+    assert "unavailable" in outcome.detail
 
 
 def test_remove_keyring_still_attempts_delete_when_probe_fails(

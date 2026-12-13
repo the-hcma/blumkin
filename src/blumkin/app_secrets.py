@@ -60,7 +60,12 @@ from blumkin.secret_store import (
     _is_not_found,
 )
 
-AppSecretKind = Literal["google_client_secret", "ms_client_id"]
+AppSecretKind = Literal[
+    "google_client_secret",
+    "ms_client_id",
+    "onepassword_users_client_id",
+    "onepassword_users_client_secret",
+]
 
 
 def app_secret_backend(cfg: BlumkinConfig, kind: AppSecretKind) -> Literal["keyring", "none"]:
@@ -146,6 +151,37 @@ def write_app_secret(cfg: BlumkinConfig, kind: AppSecretKind, value: str) -> Non
         )
     except Exception as exc:
         raise SecretWriteError(f"could not write {kind} to the OS keychain: {exc}") from exc
+
+
+def app_secret_mutation_pending(cfg: BlumkinConfig, kind: AppSecretKind) -> bool:
+    """Whether a keychain write or delete for ``kind`` timed out and may still land.
+
+    The keychain call that timed out cannot be cancelled: its thread is registered by
+    ``secret_store`` and can change the entry after the caller has given up and read it back.
+    """
+    account = _account(cfg, kind)
+    with secret_store._pending_mutation_lock:
+        thread = secret_store._pending_mutations.get(account)
+    return thread is not None and thread.is_alive()
+
+
+def app_secret_still_vaulted(cfg: BlumkinConfig, kind: AppSecretKind) -> bool:
+    """Whether ``kind`` is in the OS keychain right now, whatever ``token_storage`` says.
+
+    A delete does not look at ``token_storage``, so confirming one must not either. A backend
+    failure propagates: "could not tell" is not "gone". No keyring backend at all means nothing
+    can be vaulted.
+    """
+    keyring_module = secret_store._keyring_module()
+    if keyring_module is None:
+        return False
+    account = _account(cfg, kind)
+    keychain_unlock.ensure_unlocked(cfg.keychain_unlock)
+    _await_pending_mutation(account, timeout=_KEYRING_IO_TIMEOUT_SECONDS)
+    raw = secret_store._call_keyring_with_timeout(
+        keyring_module.get_password, _KEYRING_SERVICE, account
+    )
+    return bool(raw)
 
 
 def delete_app_secret(cfg: BlumkinConfig, kind: AppSecretKind) -> None:

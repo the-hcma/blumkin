@@ -247,6 +247,7 @@ def remove_keyring(
             failures.append(f"{name}: OS keychain backend unavailable")
             continue
         failed = False
+        unconfirmed = False  # a read after a delete that could not tell
         for kind in _SECRET_KINDS:
             try:
                 delete_keyring_entry(cfg, kind)
@@ -259,6 +260,22 @@ def remove_keyring(
             except Exception as exc:
                 failed = True
                 failures.append(f"{name}:{app_kind}: {exc}")
+                continue
+            # The keychain answers "not found" for a delete it refused too: an entry that is
+            # still there is a failure. A read that cannot tell is a failure too when the entry
+            # was known to be there; when even the probe could not tell, "attempted cleanup".
+            try:
+                still_there = app_secrets_mod.app_secret_still_vaulted(cfg, app_kind)
+            except Exception:
+                still_there = False
+                unconfirmed = True
+            if still_there:
+                failed = True
+                failures.append(f"{name}:{app_kind}: still in the OS keychain after the delete")
+        if unconfirmed and state.present:
+            # It was there, a delete ran, and the read-back could not show it gone: not "removed".
+            failed = True
+            failures.append(f"{name}: removal could not be confirmed")
         if failed:
             continue
         if state.present:
@@ -358,7 +375,12 @@ def remove_package(install: Install) -> Outcome:
     )
 
 
-_APP_SECRET_KINDS: tuple[AppSecretKind, ...] = ("google_client_secret", "ms_client_id")
+_APP_SECRET_KINDS: tuple[AppSecretKind, ...] = (
+    "google_client_secret",
+    "ms_client_id",
+    "onepassword_users_client_id",
+    "onepassword_users_client_secret",
+)
 _PACKAGE_UNINSTALL_TIMEOUT_S = 60
 _SECRET_KINDS: tuple[SecretKind, ...] = ("auth_record", "token_cache", "google_token")
 
@@ -526,14 +548,21 @@ def _keyring_kind_present(
 
 
 def _profile_keyring_state(cfg: BlumkinConfig) -> _KeyringState:
-    if cfg.token_storage == "file":
-        return _KeyringState(backend_unavailable=False, present=False, unknown=False)
+    """What this profile has in the OS keychain.
+
+    ``token_storage = "file"`` leaves the token kinds out (they live in files then), but an app
+    secret vaulted earlier stays in the keychain whatever the setting is now, so those are always
+    probed, and a missing backend is "unavailable" in every mode.
+    """
+    file_mode = cfg.token_storage == "file"
     keyring_module = secret_store_mod._keyring_module()
     if keyring_module is None:
+        # No backend (or none could be chosen) does not prove the keychain is empty: a secret
+        # vaulted before a switch to file mode may still be there, so cleanup stays unverified.
         return _KeyringState(backend_unavailable=True, present=False, unknown=True)
     present = False
     unknown = False
-    for kind in _SECRET_KINDS:
+    for kind in () if file_mode else _SECRET_KINDS:
         kind_present, kind_unknown = _keyring_kind_present(cfg, keyring_module, kind)
         present = present or kind_present
         unknown = unknown or kind_unknown
