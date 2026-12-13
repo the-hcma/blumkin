@@ -161,6 +161,8 @@ MAX_TITLE_CHARS = 200
 DEFAULT_SIGN_IN_WAIT_S = 120.0
 #: How long `sign-in` waits, after the click, for the page to reach one of the task's hosts.
 DEFAULT_PICK_WAIT_S = 20.0
+#: Identical, non-empty reads in a row after which `goto` stops waiting for the landmarks.
+GOTO_LANDMARK_SETTLED_READS = 3
 #: How long `goto` waits for a page the task's model records to show its landmarks.
 GOTO_LANDMARK_WAIT_S = 20.0
 
@@ -794,12 +796,18 @@ def _wait_for_model_page(
     if not candidates(driver.url):
         return {}
     started = now()
+    previous: tuple[Any, ...] | None = None
+    unchanged = 0
     while True:
         url = driver.url
         try:
             controls = parse_aria_snapshot(driver.aria_snapshot())
         except BrowserActionError:
             controls = ()  # still loading: the next read tries again
+        # A page that reads the same, and is not empty, several times in a row has finished
+        # loading: the rest of the bound would be spent for nothing.
+        unchanged = unchanged + 1 if controls and controls == previous else 0
+        previous = controls
         # The page may have moved to another address while it was read: the candidates are the
         # model's pages for the address the controls were read at, never an earlier one.
         pages = candidates(url) if driver.url == url else []
@@ -809,6 +817,13 @@ def _wait_for_model_page(
                     "landmark_page": page.page_id,
                     "waited_for_page_s": round(now() - started, 1),
                 }
+        if unchanged >= GOTO_LANDMARK_SETTLED_READS:
+            return {
+                "landmark_page": None,
+                "landmark_settled": True,
+                "landmark_timeout": True,
+                "waited_for_page_s": round(now() - started, 1),
+            }
         if now() - started >= GOTO_LANDMARK_WAIT_S:
             return {
                 "landmark_page": None,

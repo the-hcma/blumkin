@@ -887,6 +887,12 @@ def _goto_notes(payload: dict[str, Any]) -> list[str]:
     """The line `goto` adds when the task's model page did not show within the wait."""
     if not payload.get("landmark_timeout"):
         return []
+    if payload.get("landmark_settled"):
+        return [
+            f"  warning: the page finished loading after {payload['waited_for_page_s']}s but shows "
+            "none of the landmarks of the model's pages for this address; read the page before "
+            "acting on it"
+        ]
     return [
         f"  warning: none of the model's pages for this address showed its landmarks within "
         f"{payload['waited_for_page_s']}s; read the page before acting on it"

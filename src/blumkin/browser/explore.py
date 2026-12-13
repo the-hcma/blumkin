@@ -227,7 +227,13 @@ class Explorer:
     def _require_host(self, when: str, url: str | None = None) -> None:
         """Refuse a page that is not http(s) or not on an allowed host; `url` is the address
         already captured for the caller, so the one that is read is the one that was checked."""
-        parts = urlsplit(self._driver.url if url is None else url)
+        address = self._driver.url if url is None else url
+        if not address:
+            raise ExploreRefusedError(
+                f"Expected an open page {when}, got none (the browser has no open page); "
+                "run `blumkin browser goto` first"
+            )
+        parts = urlsplit(address)
         host = parts.hostname or ""
         if parts.scheme not in ("http", "https") or not host:
             raise ExploreRefusedError(f"Expected an http(s) page {when}, got {host or 'no host'!r}")

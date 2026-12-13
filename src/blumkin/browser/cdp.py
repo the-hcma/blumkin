@@ -4254,11 +4254,14 @@ _MATCH_INFO_JS = (
 #: into view there, so from then on that scroller's own box stands for the input on that axis;
 #: a clipping ancestor narrows the box to what it leaves, so the next one is judged against that.
 #: A `clip-path` on the input or an ancestor hides it only when it leaves nothing of the input
-#: to see, so it is asked where the page hands a click at the input's centre (a clipped-out part
-#: gets none): the input, its label, or something inside either means it is seen; with the
-#: centre outside the viewport that cannot be asked, so a clipped input there counts as out of
-#: sight (a warning to check, never a silent pass). The walk
-#: climbs out of an open shadow root to its host. A box nothing but the viewport holds
+#: to see, so it is asked where the page hands a click at the centre and the four corners (just
+#: inside) of the part of the input the ancestors leave (a clipped-out part gets none): the
+#: input, its label, or something inside either at any of them means it is seen; with none of
+#: those points inside the viewport that cannot be asked, so a clipped input there counts as out
+#: of sight (a warning to check, never a silent pass). The walk climbs out of an open shadow
+#: root to its host, and a light-DOM input assigned to a `<slot>` goes through the slot first
+#: (the flattened tree is what is rendered, so a wrapper around the slot counts). A box nothing
+#: but the viewport holds
 #: (`position: fixed`, with no transformed ancestor, or an absolute one in such a box) is out
 #: of sight when the input's own box (as a scroller on the way leaves it) lies outside the
 #: viewport on any side, since scrolling cannot reach it, even when a fixed ancestor that is
@@ -4269,7 +4272,7 @@ _UPLOAD_INFO_JS = (
     "(e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e); "
     "const cut = (v) => v === 'hidden' || v === 'clip'; "
     "const roll = (v) => v === 'auto' || v === 'scroll'; "
-    "const up = (n) => n.parentElement || n.getRootNode().host || null; "
+    "const up = (n) => n.assignedSlot || n.parentElement || n.getRootNode().host || null; "
     "const moved = (t) => t.transform !== 'none' || t.translate !== 'none' "
     "|| t.rotate !== 'none' || t.scale !== 'none' || t.filter !== 'none' "
     "|| (t.backdropFilter && t.backdropFilter !== 'none') || t.perspective !== 'none' "
@@ -4298,12 +4301,20 @@ _UPLOAD_INFO_JS = (
     "|| bx[0] >= window.innerWidth || by[0] >= window.innerHeight) "
     "  : (bx[1] <= page.left || by[1] <= page.top); "
     "let shapedOut = false; "
-    "if (shaped) { const x = (r.left + r.right) / 2; const y = (r.top + r.bottom) / 2; "
-    "if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) shapedOut = true; "
-    "else { const root = e.getRootNode(); "
+    "if (shaped) { const lo = [Math.max(r.left, bx[0]), Math.max(r.top, by[0])]; "
+    "const hi = [Math.min(r.right, bx[1]), Math.min(r.bottom, by[1])]; "
+    "if (hi[0] <= lo[0] || hi[1] <= lo[1]) { lo[0] = r.left; lo[1] = r.top; "
+    "hi[0] = r.right; hi[1] = r.bottom; } "
+    "const mid = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2]; "
+    "const spots = [mid, [lo[0] + 1, lo[1] + 1], [hi[0] - 1, lo[1] + 1], "
+    "[lo[0] + 1, hi[1] - 1], [hi[0] - 1, hi[1] - 1]]; "
+    "const root = e.getRootNode(); "
+    "const seen = (x, y) => { if (x < 0 || y < 0 || x >= window.innerWidth "
+    "|| y >= window.innerHeight) return false; "
     "const hit = root.elementFromPoint ? root.elementFromPoint(x, y) : null; "
-    "shapedOut = !(hit && (hit === e || e.contains(hit) "
-    "|| Array.from(e.labels || []).some((l) => l.contains(hit)))); } } "
+    "return !!hit && (hit === e || e.contains(hit) "
+    "|| Array.from(e.labels || []).some((l) => l.contains(hit))); }; "
+    "shapedOut = !spots.some((p) => seen(p[0], p[1])); } "
     "const inputHidden = !(e.offsetWidth || e.offsetHeight || e.getClientRects().length) "
     "|| s.visibility === 'hidden' || faded || r.width <= 1 || r.height <= 1 || clipped "
     "|| offPage || shapedOut || s.clip === 'rect(0px, 0px, 0px, 0px)'; "

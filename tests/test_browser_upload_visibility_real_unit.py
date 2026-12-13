@@ -59,6 +59,14 @@ _PAGE = """
 <div style="clip-path: inset(0)"><input id="path-whole" type="file"></div>
 <input id="fixed-wide" type="file" style="position: fixed; left: 200vw; top: 20px">
 <input id="fixed-below" type="file" style="position: fixed; left: 10px; top: 200vh">
+<div style="clip-path: inset(0 0 0 60%); width: 200px">
+  <input id="path-side" type="file" style="width: 200px"></div>
+<div style="clip-path: polygon(0 0, 100% 0, 100% 40%, 0 40%, 0 60%, 100% 60%, 100% 100%, 0 100%);
+  width: 200px">
+  <input id="path-band" type="file" style="width: 200px; height: 40px"></div>
+<div id="slot-host-faded"><input id="slotted-faded" type="file"></div>
+<div id="slot-host-plain"><input id="slotted-plain" type="file"></div>
+<div id="slot-host-nested"><input id="slotted-nested" type="file"></div>
 <div id="host-faded" style="opacity: 0"></div>
 <div id="host-cut" style="width: 100px; height: 30px; overflow: hidden"></div>
 <script>
@@ -67,6 +75,14 @@ _PAGE = """
     root.innerHTML = `<input id="${id}-input" type="file"
       style="${id === "host-cut" ? "position: relative; left: 400px" : ""}">`;
   }
+  // a light-DOM input is rendered inside the slot, so a faded wrapper around the slot hides it
+  document.getElementById("slot-host-faded").attachShadow({mode: "open"}).innerHTML =
+    '<div style="opacity: 0"><slot></slot></div>';
+  document.getElementById("slot-host-plain").attachShadow({mode: "open"}).innerHTML =
+    "<div><slot></slot></div>";
+  document.getElementById("slot-host-nested").attachShadow({mode: "open"}).innerHTML =
+    '<div style="width: 50px; height: 20px; overflow: hidden; position: relative">' +
+    '<div style="margin-left: 300px"><slot></slot></div></div>';
 </script>
 <div style="position: fixed; transform: translateX(0); width: 20px; height: 20px; top: 0; left: 0">
   <input id="fixed-in-fixed" type="file" style="position: fixed; left: 5000px; top: 0">
@@ -106,6 +122,11 @@ _PAGE = """
         ("fixed-here", False),
         ("path-clipped", True),  # an ancestor's clip-path hides it
         ("path-whole", False),  # a clip-path that leaves the whole input
+        ("path-side", False),  # a clip-path that cuts the centre but leaves the right 40%
+        ("path-band", False),  # a band cut out of the middle leaves the top and bottom edges
+        ("slotted-faded", True),  # slotted under an opacity-0 wrapper inside the shadow root
+        ("slotted-plain", False),  # slotted, nothing hiding it
+        ("slotted-nested", True),  # slotted into a box in the shadow root that cuts it off
         ("fixed-wide", True),  # fixed, 200vw to the right: scrolling cannot reach it
         ("fixed-below", True),  # fixed, below the viewport
         ("host-faded-input", True),  # in a shadow root under an opacity-0 host
