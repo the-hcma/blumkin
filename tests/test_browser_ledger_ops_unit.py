@@ -14,6 +14,7 @@ from blumkin.browser.ledger import (
     LedgerError,
     begin_instance,
     exclude_item,
+    instance_status,
     record_item,
 )
 from blumkin.browser.ledger_ops import (
@@ -129,6 +130,69 @@ def test_apply_runs_flow_and_marks_filled(tmp_path: Path) -> None:
     assert result.noop is False
     assert result.item.state is ItemState.FILLED
     assert steps == ["click:Add line:8", "fill:Amount:8"]
+
+
+def test_apply_carries_supporting_files_and_refuses_another_list_before_any_step(
+    tmp_path: Path,
+) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    paid, other = "cd56ef78" * 8, "12ab34cd" * 8
+    steps: list[str] = []
+
+    def run(step: Any, values: Any) -> None:
+        steps.append(step.action)
+
+    first = apply_item(
+        tmp_path,
+        "expense-report",
+        "trip-1",
+        ItemKind.RECEIPT,
+        "r1",
+        flow_name="add-line",
+        sha256="ab12cd34" * 8,
+        also_sha256=(paid,),
+        model=_model(),
+        run_step=run,
+    )
+    assert first.item.state is ItemState.FILLED and first.item.also_sha256 == (paid,)
+    steps.clear()
+    with pytest.raises(LedgerError, match="also_sha256"):
+        apply_item(
+            tmp_path,
+            "expense-report",
+            "trip-1",
+            ItemKind.RECEIPT,
+            "r1",
+            flow_name="add-line",
+            also_sha256=(other,),
+            model=_model(),
+            run_step=run,
+        )
+    assert steps == []  # nothing was driven
+
+
+def test_a_failed_flow_keeps_the_supporting_files(tmp_path: Path) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    paid = "cd56ef78" * 8
+
+    def broken(step: Any, values: Any) -> None:
+        raise RuntimeError("page changed")
+
+    with pytest.raises(RuntimeError):
+        apply_item(
+            tmp_path,
+            "expense-report",
+            "trip-1",
+            ItemKind.RECEIPT,
+            "r1",
+            flow_name="add-line",
+            sha256="ab12cd34" * 8,
+            also_sha256=(paid,),
+            model=_model(),
+            run_step=broken,
+        )
+    (held,) = instance_status(tmp_path, "expense-report", "trip-1").items
+    assert held.state is ItemState.FAILED and held.also_sha256 == (paid,)
 
 
 def test_apply_already_verified_is_noop(tmp_path: Path) -> None:

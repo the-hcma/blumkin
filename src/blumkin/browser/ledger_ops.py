@@ -176,6 +176,17 @@ def apply_item(
     existing = _find(status, kind, item)
     if existing is not None and existing.state is ItemState.VERIFIED:
         return ApplyResult(item=existing, noop=True, status=status)
+    if (
+        existing is not None
+        and also_sha256
+        and existing.state is not ItemState.FAILED
+        and set(also_sha256) != set(existing.also_sha256)
+    ):
+        # Refused before the browser is touched: the list was fixed when the item was staged.
+        raise LedgerError(
+            f"Expected the also_sha256 of {item!r} to stay as recorded, got another list; "
+            "supporting files are given when the receipt is first staged"
+        )
     if existing is not None and existing.state is ItemState.EXCLUDED:
         # The person left it out: refused before the browser is touched, with the reason.
         raise LedgerError(
