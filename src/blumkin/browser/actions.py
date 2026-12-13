@@ -807,8 +807,8 @@ def _wait_for_model_page(
             controls = ()  # still loading: the next read tries again
         # A page that reads the same, and is not empty, for several reads in a row is not
         # changing: the rest of the bound would most likely be spent for nothing.
-        same = same + 1 if controls and controls == previous else 1
-        previous = controls
+        same = same + 1 if controls and (url, controls) == previous and driver.url == url else 1
+        previous = (url, controls)
         # The page may have moved to another address while it was read: the candidates are the
         # model's pages for the address the controls were read at, never an earlier one.
         pages = candidates(url) if driver.url == url else []
