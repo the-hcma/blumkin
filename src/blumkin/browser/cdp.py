@@ -209,7 +209,7 @@ class BrowserDriver(Protocol):
         wait_s: float = 0.0,
     ) -> PageText: ...
 
-    def read_text(self) -> PageText: ...
+    def read_text(self, *, collapse_options: bool = False) -> PageText: ...
 
     def scroll_frame_text(
         self, is_allowed: Callable[[str], bool], *, max_steps: int, wait_s: float
@@ -1695,10 +1695,13 @@ class PlaywrightDriver:
             raise self._action_error("pick the account on the sign-in page", exc) from exc
         return AccountPick(status=status, tiles=count)
 
-    def read_text(self) -> PageText:
+    def read_text(self, *, collapse_options: bool = False) -> PageText:
         self._require_open()
         try:
-            text = str(self._page.inner_text("body", timeout=self._timeout_ms))
+            if collapse_options:
+                text = str(self._page.evaluate(_PAGE_TEXT_JS, True))
+            else:
+                text = str(self._page.inner_text("body", timeout=self._timeout_ms))
         except _playwright_error() as exc:
             raise self._action_error("read the page text", exc) from exc
         return PageText(
@@ -3328,7 +3331,10 @@ class PlaywrightDriver:
             except _playwright_error():
                 role, name, info = "?", "?", {}
             shown = "" if info.get("visible", True) else " (hidden)"
-            parts.append(f"{index + 1}. {_clean(role, 30)} {_clean(name, 40)!r}{shown}")
+            # A field inside a table row is the row's, not the form's: said so, since the form's
+            # own field and a table row's share a label once the page adds an itemization (#933).
+            place = " (in a table row)" if info.get("row") else ""
+            parts.append(f"{index + 1}. {_clean(role, 30)} {_clean(name, 40)!r}{shown}{place}")
         more = f" (and {count - MAX_LISTED_MATCHES} more)" if count > MAX_LISTED_MATCHES else ""
         return "; ".join(parts) + more
 
@@ -3892,7 +3898,7 @@ class RawBrowserDriver(Protocol):
         wait_s: float = 0.0,
     ) -> PageText: ...
 
-    def read_text(self) -> PageText: ...
+    def read_text(self, *, collapse_options: bool = False) -> PageText: ...
 
     def sign_in_pass(
         self,
@@ -4199,6 +4205,18 @@ _REQUESTS_JS = (
 #: the same element, in the same turn, so a re-render cannot swap one in between the check and the
 #: read). `shown` is the chosen option's text for a native `<select>`, whose `value` is the
 #: option's value attribute (Oracle uses a number), and null for any other field.
+_PAGE_TEXT_JS = (
+    "(collapse) => { const marks = []; "
+    "try { if (collapse) { for (const s of document.querySelectorAll('select')) { "
+    "if (getComputedStyle(s).display === 'none') continue; "
+    "const o = s.selectedOptions && s.selectedOptions[0]; "
+    "const m = document.createElement('span'); "
+    "m.textContent = '[' + s.options.length + ' options, selected: ' + (o ? o.label : '') + ']'; "
+    "marks.push([s, s.style.display, m]); s.parentNode.insertBefore(m, s.nextSibling); "
+    "s.style.display = 'none'; } } "
+    "return document.body.innerText; } "
+    "finally { for (const [s, d, m] of marks) { s.style.display = d; m.remove(); } } }"
+)
 _SAFE_VALUE_JS = (
     "(e, secrets) => { "
     "if (String(e.type || '').toLowerCase() === 'password') return null; "
@@ -4238,7 +4256,12 @@ _MATCH_INFO_JS = (
     "const box = e.getBoundingClientRect(); "
     "const visible = box.width > 0 && box.height > 0 "
     "&& getComputedStyle(e).visibility !== 'hidden'; "
-    "return {role: role, name: name.trim(), visible: visible}; }"
+    "const tbl = e.closest('table'); "
+    "const layout = !!tbl && ['presentation', 'none'].includes("
+    "String(tbl.getAttribute('role') || '').toLowerCase()); "
+    "const row = !!e.closest('[role=row], [role=gridcell], [role=cell]') "
+    "|| (!!tbl && !layout && !!e.closest('td, th')); "
+    "return {role: role, name: name.trim(), visible: visible, row: row}; }"
 )
 
 #: Whether a file input is hidden, zero-size, invisible or out of sight (a drop zone's input

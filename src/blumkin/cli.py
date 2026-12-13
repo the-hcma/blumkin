@@ -5722,7 +5722,7 @@ def browser_grid(
     "--options",
     "expand_options",
     is_flag=True,
-    help="With --aria: list every option of a combobox (they are summarized by default).",
+    help="List every option of a dropdown (they are summarized by default, in both modes).",
 )
 @click.option(
     "--offset",
@@ -5772,8 +5772,8 @@ def browser_read(
         raise click.UsageError("--host needs --frame")
     if wait_s is not None and frame is None:
         raise click.UsageError("--wait needs --frame")
-    if (within is not None or expand_options) and not aria:
-        raise click.UsageError("--within and --options need --aria")
+    if within is not None and not aria:
+        raise click.UsageError("--within needs --aria")
     if within is not None:
         try:
             parse_within(within)

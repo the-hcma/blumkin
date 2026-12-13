@@ -223,7 +223,7 @@ class _Raw:
         self.calls.append(("frame-text", index, is_allowed("a.example.com")))
         return PageText(text="pane", injection_warning=None)
 
-    def read_text(self) -> PageText:
+    def read_text(self, *, collapse_options: bool = False) -> PageText:
         return PageText(text="Total 12.50", injection_warning=None)
 
     def scroll_frame_text(

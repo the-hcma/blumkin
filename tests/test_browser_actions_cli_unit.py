@@ -93,6 +93,8 @@ class _Raw:
         self._url = "https://erp.example.com/expenses"
         #: Successive answers for `url` once a goto ran (the last one repeats): a sign-in redirect.
         self.url_script: list[str] = []
+        #: Whether each page-text read asked for the dropdowns to be summarized (#933).
+        self.collapsed: list[bool] = []
         #: Where a goto or a click actually ends up (a redirect or a link), when not the target.
         self.lands_on: str | None = None
         self.title_text = "Expenses"
@@ -445,7 +447,8 @@ class _Raw:
         vet(self.describe_field(label))
         self.raw_press(label, key, target)
 
-    def read_text(self) -> PageText:
+    def read_text(self, *, collapse_options: bool = False) -> PageText:
+        self.collapsed.append(collapse_options)
         return self.page_text
 
     def scroll_frame_text(
@@ -3389,7 +3392,6 @@ def test_read_pages_through_a_long_text_with_offset_and_limit(raw: _Raw) -> None
     "args",
     [
         ["--within", "dialog"],
-        ["--options"],
         ["--aria", "--within", "two words"],
         ["--limit", "0"],
         ["--offset", "-1"],
@@ -5274,7 +5276,7 @@ def test_a_read_returns_nothing_when_the_page_changes_host_while_it_is_read(
     _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
     raw.url = "https://login.microsoftonline.com/common/x"
 
-    def navigate_then_read() -> PageText:
+    def navigate_then_read(**_: Any) -> PageText:
         raw.url = "https://evil.example.net/landing"
         return PageText(text="a stranger's page", injection_warning=None)
 
@@ -6092,6 +6094,13 @@ def test_goto_reports_the_address_the_page_is_at_after_the_wait_and_never_the_ol
     # model has no page for /elsewhere, so the wait ends with the bound, not a false landmark.
     assert payload["landmark_page"] is None
     assert payload["url"] == "https://erp.example.com/elsewhere"
+
+
+def test_a_text_read_summarizes_dropdowns_unless_options_is_given(raw: _Raw) -> None:
+    _run("browser", "read", "expense-report")
+    _run("browser", "read", "expense-report", "--options")
+
+    assert raw.collapsed[-2:] == [True, False]
 
 
 def test_read_compact_collapses_whitespace_and_drops_blank_lines(raw: _Raw) -> None:
