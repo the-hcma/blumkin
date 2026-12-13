@@ -1401,12 +1401,15 @@ def test_an_older_blumkin_cannot_read_a_journal_that_holds_supporting_files(
 
 
 def _attach_line(tmp_path: Path, item: str, files: Any, kind: str = "receipt") -> None:
+    """A hand-written attach entry, with the next sequence numbers, then a valid line after it."""
     path = _journal(tmp_path, "expense-report", "trip")
+    first = len(path.read_text().splitlines()) + 1
+    at = "2026-12-13T00:00:00Z"
     entry = {"event": "attach", "item": item, "kind": kind, "also_sha256": files}
-    entry["at"] = "2026-12-13T00:00:00Z"
+    after = {"event": "expect", "expected": {}}
     with path.open("a") as handle:
-        handle.write(json.dumps(entry) + "\n")
-        handle.write(json.dumps({"event": "expect", "expected": {}, "at": entry["at"]}) + "\n")
+        for seq, line in enumerate((entry, after), start=first):
+            handle.write(json.dumps({"at": at, "seq": seq, **line}) + "\n")
 
 
 @pytest.mark.parametrize(
