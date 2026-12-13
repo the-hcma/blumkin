@@ -12734,10 +12734,17 @@ def secret_list(ctx: click.Context, vault: str, as_json_flag: bool) -> None:
 )
 @click.option(
     "--from-file",
-    "refused_file",
+    "from_file",
     default=None,
-    hidden=True,
-    help="Refused: a value is typed by a person.",
+    help=(
+        "Read the values from a private JSON file you made ({field name: value}); it is "
+        "overwritten and deleted after the item is created. Not with --field."
+    ),
+)
+@click.option(
+    "--keep-file",
+    is_flag=True,
+    help="With --from-file: leave the file in place after the item is created.",
 )
 @click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
 @click.pass_context
@@ -12749,12 +12756,13 @@ def secret_put(
     category: str,
     refused_stdin: bool,
     refused_value: str | None,
-    refused_file: str | None,
+    from_file: str | None,
+    keep_file: bool,
     as_json_flag: bool,
 ) -> None:
-    """Create a NEW 1Password item; its values are typed by a person at a terminal.
+    """Create a NEW 1Password item; its values are typed, or read from a private file you made.
 
-    Never reads a value from an argument, a file or a pipe, and an agent cannot confirm it.
+    Never reads a value from an argument or a pipe, and an agent cannot confirm it.
     """
     as_json = _as_json(ctx, as_json_flag)
     op_secrets.disable_core_dumps()
@@ -12763,8 +12771,8 @@ def secret_put(
     ask_the_user = (
         "Do not give the value to an agent or put it in a command. Ask the user to run this "
         "themselves in their own terminal window (not through the agent's shell): "
-        f"blumkin secret put --vault {shlex.quote(vault)} "
-        f"--title {shlex.quote(title)}"
+        f"blumkin --profile {shlex.quote(config.profile)} secret put "
+        f"--vault {shlex.quote(vault)} --title {shlex.quote(title)}"
         + "".join(
             # Only a valid label is repeated: an invalid one may be a value typed by mistake.
             f" --field {shlex.quote(name) if op_secrets.is_field_name(name) else 'FIELD'}"
@@ -12775,35 +12783,144 @@ def secret_put(
             if category != op_secrets.DEFAULT_CATEGORY and category in op_secrets.CATEGORIES
             else ""
         )
+        + (" --from-file FILE" if from_file is not None else "")
+        + (" --keep-file" if from_file is not None and keep_file else "")
     )
+    file_note = ""
+    file_state: str | None = None
+    item_created = False
+    create_started = False
+    secret_file = None
     try:
         tty = op_secrets.real_tty()
-        if (
-            refused_stdin
-            or refused_value is not None
-            or refused_file is not None
-            or ctx.args
-            or tty is None
-        ):
+        if refused_stdin or refused_value is not None or ctx.args or tty is None:
             raise op_secrets.SecretError(
                 op_secrets.KIND_HUMAN_REQUIRED,
-                "A secret value can only be typed by a person at a terminal: it is never "
-                "read from an argument, a file, a pipe or stdin.",
+                "A secret value can only be typed by a person at a terminal, or read from a "
+                "private file they made: it is never read from an argument, a pipe or stdin.",
                 hint=ask_the_user,
             )
+        if from_file is None and keep_file:
+            raise op_secrets.SecretError(
+                op_secrets.KIND_USAGE, "--keep-file only goes with --from-file."
+            )
+        if from_file is not None and field_names:
+            raise op_secrets.SecretError(
+                op_secrets.KIND_USAGE,
+                "--field cannot be combined with --from-file: the file's keys are the field names.",
+            )
         op_secrets.check_vault_allowed(config, vault)
+        if from_file is not None:
+            # Checked and read before any prompt or sign-in, so a bad file is refused first.
+            secret_file = op_secrets.read_secret_file(from_file)
+            names = secret_file.names
         op_secrets.check_put_request(title, names, category)
         # Resolve the vault first (id, then an unambiguous title) so nobody types a secret to be
         # told the vault is unknown or ambiguous.
         vault_id, vault_title = op_secrets.run_sync(op_secrets.resolve_put_vault(config, vault))
-        fields = op_secrets.collect_put_values(
-            tty, vault=f"{vault_title} (id {vault_id})", title=title, category=category, names=names
-        )
+        shown_vault = f"{vault_title} (id {vault_id})"
+        if secret_file is not None:
+            fields = op_secrets.confirm_put_file(
+                tty, vault=shown_vault, title=title, category=category, file=secret_file
+            )
+        else:
+            fields = op_secrets.collect_put_values(
+                tty, vault=shown_vault, title=title, category=category, names=names
+            )
+        create_started = True
         result = op_secrets.run_sync(
-            op_secrets.put_secret(config, vault, title, fields, category=category), wrote=True
+            op_secrets.put_secret(
+                config,
+                vault,
+                title,
+                fields,
+                category=category,
+                confirmed_vault_id=vault_id,
+            ),
+            wrote=True,
         )
+        item_created = True
         del fields
+        if secret_file is not None:
+            if keep_file:
+                file_state = "kept"
+                file_note = f" The file {secret_file.path} was kept (--keep-file)."
+            else:
+                consumed = op_secrets.consume_secret_file(secret_file)
+                file_state = consumed.state
+                if consumed.state == op_secrets.CONSUMED_DELETED:
+                    file_note = (
+                        f" The file {secret_file.path} {consumed.detail} "
+                        "(best effort: on an SSD or APFS the old bytes may survive elsewhere)."
+                    )
+                elif consumed.state == op_secrets.CONSUMED_UNZEROED:
+                    file_note = (
+                        f" The file {secret_file.path} {consumed.detail} "
+                        "(the old bytes may survive on disk)."
+                    )
+                elif consumed.state == op_secrets.CONSUMED_MISSING:
+                    file_note = (
+                        f" The item WAS created. The file {secret_file.path} {consumed.detail}: "
+                        "nothing was overwritten or deleted by blumkin; remove it yourself."
+                    )
+                elif consumed.state == op_secrets.CONSUMED_CHANGED:
+                    file_note = (
+                        f" The item WAS created. The file {secret_file.path} {consumed.detail}: "
+                        "inspect it before you delete anything, it is not what was stored."
+                    )
+                else:
+                    file_note = (
+                        f" The item WAS created, but the file {secret_file.path} "
+                        f"{consumed.detail}: remove it yourself."
+                    )
+    except KeyboardInterrupt:
+        if secret_file is not None and item_created:
+            # The item exists; only the cleanup was cut short, so the file may be partly zeroed,
+            # deleted or untouched. Say what is known and do not claim the file is unchanged.
+            _secret_fail(
+                op_secrets.SecretError(
+                    op_secrets.KIND_ABORTED,
+                    f"Interrupted during cleanup, but the item WAS created: {result.item_id} "
+                    f"{result.title!r} in vault {result.vault!r} (id {result.vault_id}). The file "
+                    f"{secret_file.path} may be partly overwritten, deleted or still there: "
+                    "check it and remove it yourself.",
+                ),
+                as_json=as_json,
+            )
+        if secret_file is None:
+            raise
+        if create_started:
+            # The create was under way (run_sync turns an interrupt in its wait into this same
+            # message; this covers the instant after it returns and before the result is noted).
+            _secret_fail(
+                op_secrets.SecretError(
+                    op_secrets.KIND_ABORTED,
+                    "Interrupted, so the item may or may not have been created. The file "
+                    f"{secret_file.path} was NOT changed or deleted.",
+                    hint=(
+                        "Run `blumkin secret list --vault <vault>` and look for the title "
+                        "before retrying: a retry could create a duplicate."
+                    ),
+                ),
+                as_json=as_json,
+            )
+        # Ctrl-C at the `yes` prompt or while the vault was being resolved: nothing was written.
+        _secret_fail(
+            op_secrets.SecretError(
+                op_secrets.KIND_ABORTED,
+                f"Interrupted, so nothing was written. The file {secret_file.path} was NOT "
+                "changed or deleted.",
+            ),
+            as_json=as_json,
+        )
     except op_secrets.SecretError as exc:
+        if secret_file is not None and not item_created:
+            # Every failure between reading the file and the cleanup leaves it in place.
+            exc = op_secrets.SecretError(
+                exc.kind,
+                f"{exc.message} The file {secret_file.path} was NOT changed or deleted.",
+                hint=exc.hint,
+            )
         _secret_fail(exc, as_json=as_json)
     payload = {
         "category": result.category,
@@ -12813,13 +12930,17 @@ def secret_put(
         "vault": result.vault,
         "vault_id": result.vault_id,
     }
+    if file_state is not None and secret_file is not None:
+        # Says what became of the file (a path and a state, never content), so a JSON caller
+        # also learns when a file holding secrets is still on disk.
+        payload["file"] = {"path": secret_file.path, "state": file_state}
     if as_json:
         emit_json(payload)
     else:
         emit_lines(
             [
                 f"Created item {result.item_id} {result.title!r} in vault {result.vault!r} "
-                f"(id {result.vault_id}) with fields: {', '.join(result.fields)}."
+                f"(id {result.vault_id}) with fields: {', '.join(result.fields)}.{file_note}"
             ]
         )
 
