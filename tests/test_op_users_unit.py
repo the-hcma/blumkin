@@ -8,6 +8,7 @@ printed, put in JSON or included in an error, and suspend/reactivate need a pers
 from __future__ import annotations
 
 import base64
+import gzip
 import json
 import os
 from collections.abc import Callable
@@ -135,6 +136,74 @@ def test_a_first_chunk_that_arrives_after_the_limit_is_cut_off(server: _Server) 
     with pytest.raises(op_secrets.SecretError) as caught:
         client.get_user("U1")
     assert "did not answer in time" in caught.value.message
+
+
+def test_a_gzip_error_reply_is_decoded_too(server: _Server) -> None:
+    packed = _gzipped({"code": "permission_denied", "message": "no"})
+    server.overrides.append(
+        lambda r: (
+            httpx.Response(403, headers={"Content-Encoding": "gzip"}, content=packed)
+            if r.url.path.endswith("/users")
+            else None
+        )
+    )
+    result = _run("list")
+    assert result.exit_code == EXIT_AUTH
+    assert "users.view" in result.output and "Could not reach" not in result.output
+    assert "code permission_denied" in result.output  # the body was read, not lost
+
+
+@pytest.mark.parametrize("pieces", [1, 5])
+def test_a_gzip_reply_is_decoded_once(server: _Server, pieces: int) -> None:
+    """1Password replies gzip. The body is decoded while it is read, so the response rebuilt from
+    it must not still say it is compressed (issue #974: "Could not reach 1Password")."""
+    users = {"results": [_ALEX, _SAM]}
+    packed = _gzipped(users)
+    step = max(1, len(packed) // pieces)
+    chunks = [packed[i : i + step] for i in range(0, len(packed), step)]
+
+    class _Pieces(httpx.SyncByteStream):
+        def __iter__(self):  # type: ignore[no-untyped-def]
+            yield from chunks
+
+    def gzipped(request: httpx.Request) -> httpx.Response | None:
+        if request.method == "GET" and request.url.path.endswith("/users"):
+            return httpx.Response(
+                200,
+                headers={"Content-Encoding": "gzip", "Content-Length": str(len(packed))},
+                stream=_Pieces(),
+            )
+        return None
+
+    server.overrides.append(gzipped)
+    result = _run("list", "--json")
+    assert result.exit_code == 0, result.output
+    assert [u["id"] for u in json.loads(result.output)["users"]] == ["U1", "U2"]
+
+
+def test_a_gzip_reply_keeps_the_headers_that_still_apply(server: _Server) -> None:
+    waits: list[float] = []
+    hits: list[int] = []
+    packed = _gzipped({"code": "resource_exhausted"})
+
+    def limited(request: httpx.Request) -> httpx.Response | None:
+        if request.url.path.endswith("/users") and not hits:
+            hits.append(1)
+            return httpx.Response(
+                429, headers={"Content-Encoding": "gzip", "Retry-After": "7"}, content=packed
+            )
+        return None
+
+    server.overrides.append(limited)
+    client = op_users.UsersClient(
+        "https://api.1password.com",
+        _ACCOUNT,
+        op_users.Credentials(_ID, _SECRET),
+        sleep=waits.append,
+        transport=httpx.MockTransport(server.handle),
+    )
+    assert len(client.list_users()) == 2
+    assert waits == [7.0]  # Retry-After survived the rebuild
 
 
 def test_a_reply_that_is_too_large_is_cut_off(
@@ -1190,6 +1259,10 @@ def _date_in(seconds: float) -> str:
     from email.utils import format_datetime
 
     return format_datetime(datetime.now(UTC) + timedelta(seconds=seconds), usegmt=True)
+
+
+def _gzipped(payload: dict[str, Any]) -> bytes:
+    return gzip.compress(json.dumps(payload).encode())
 
 
 def _no_secret(*texts: str) -> None:
