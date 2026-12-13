@@ -17,6 +17,9 @@ _PAGE = """
 </select>
 <p>Amount 4.20</p>
 <select id="empty"><option value="" selected></option><option>One</option></select>
+<select id="invisible" style="visibility: hidden">
+  <option>Ghost A</option><option>Ghost B</option>
+</select>
 <select id="hidden" style="display: none">
   <option>Secret A</option><option>Secret B</option>
 </select>
@@ -52,6 +55,8 @@ def test_a_collapsed_read_names_the_selected_option_and_the_count_not_the_list()
     assert "Amount 4.20" in text
     assert "[2 options, selected: ]" in text
     assert "Secret A" not in text  # a hidden dropdown stays out, as it does in a plain read
+    assert "Ghost A" not in text and "selected: Ghost" not in text  # also visibility: hidden
+    assert text.count("options, selected") == 2
     assert "Airfare" in plain  # the plain read really does list them
 
 

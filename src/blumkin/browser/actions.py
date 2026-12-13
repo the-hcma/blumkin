@@ -1470,9 +1470,9 @@ def read_task(
     A long page is read in windows: `offset` and `limit` pick the characters, and the payload
     says whether more follows and where the next window starts. With `aria`, `within`
     (`ROLE` or `ROLE:NAME`) keeps one subtree, such as the open dialog, and each combobox or
-    listbox that only holds options is summarized (`expand_options` lists them). A text read
-    shows each native dropdown as one line, its selected option and its count, unless
-    `expand_options` lists the options. The page is
+    listbox that only holds options is summarized (`expand_options` lists them). A text read of
+    the top page shows each native dropdown as one line, its selected option and its count,
+    unless `expand_options` lists the options (a frame read always lists them). The page is
     scanned for injection before it is narrowed.
     """
     if limit < 1 or limit > MAX_READ_LIMIT or offset < 0:

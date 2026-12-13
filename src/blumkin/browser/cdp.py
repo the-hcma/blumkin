@@ -1699,7 +1699,8 @@ class PlaywrightDriver:
         self._require_open()
         try:
             if collapse_options:
-                text = str(self._page.evaluate(_PAGE_TEXT_JS, True))
+                with self._bounded(self._call_deadline_s(), "read the page text"):
+                    text = str(self._page.evaluate(_PAGE_TEXT_JS, True))
             else:
                 text = str(self._page.inner_text("body", timeout=self._timeout_ms))
         except _playwright_error() as exc:
@@ -4201,14 +4202,15 @@ _REQUESTS_JS = (
 )
 
 
-#: A field's `{value, shown}`, or null when it is a password or a secret code field (checked on
-#: the same element, in the same turn, so a re-render cannot swap one in between the check and the
-#: read). `shown` is the chosen option's text for a native `<select>`, whose `value` is the
-#: option's value attribute (Oracle uses a number), and null for any other field.
+#: The page's text, with each visible native `<select>` shown as one line (`[N options, selected:
+#: X]`) when `collapse` is true. It changes the page for the length of one synchronous call: a
+#: marker next to each dropdown and the dropdown hidden, both put back before it returns, even on
+#: an error. A dropdown the page itself hides (`display`, `visibility`) is left out, as in a plain
+#: read.
 _PAGE_TEXT_JS = (
     "(collapse) => { const marks = []; "
     "try { if (collapse) { for (const s of document.querySelectorAll('select')) { "
-    "if (getComputedStyle(s).display === 'none') continue; "
+    "if (!s.checkVisibility({checkVisibilityCSS: true})) continue; "
     "const o = s.selectedOptions && s.selectedOptions[0]; "
     "const m = document.createElement('span'); "
     "m.textContent = '[' + s.options.length + ' options, selected: ' + (o ? o.label : '') + ']'; "
@@ -4217,6 +4219,12 @@ _PAGE_TEXT_JS = (
     "return document.body.innerText; } "
     "finally { for (const [s, d, m] of marks) { s.style.display = d; m.remove(); } } }"
 )
+
+
+#: A field's `{value, shown}`, or null when it is a password or a secret code field (checked on
+#: the same element, in the same turn, so a re-render cannot swap one in between the check and the
+#: read). `shown` is the chosen option's text for a native `<select>`, whose `value` is the
+#: option's value attribute (Oracle uses a number), and null for any other field.
 _SAFE_VALUE_JS = (
     "(e, secrets) => { "
     "if (String(e.type || '').toLowerCase() === 'password') return null; "

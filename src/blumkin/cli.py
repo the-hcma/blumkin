@@ -5722,7 +5722,8 @@ def browser_grid(
     "--options",
     "expand_options",
     is_flag=True,
-    help="List every option of a dropdown (they are summarized by default, in both modes).",
+    help="List every option of a dropdown (summarized by default in --aria and in a text read of "
+    "the page; a frame text read always lists them).",
 )
 @click.option(
     "--offset",
