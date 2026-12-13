@@ -8,6 +8,7 @@ is ever printed, logged, passed on a command line or seen by the caller.
 from __future__ import annotations
 
 import asyncio
+import errno
 import io
 import json
 import os
@@ -145,6 +146,43 @@ def _patch_client(monkeypatch: pytest.MonkeyPatch, client: _FakeClient) -> None:
         return client
 
     monkeypatch.setattr(op_secrets, "_connect", connect)
+
+
+def _put_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: Path | str, *extra: str
+) -> tuple[Any, _FakeClient, _FakeTty]:
+    _write_config(tmp_path, monkeypatch, _ALLOW)
+    client = _FakeClient()
+    _patch_client(monkeypatch, client)
+    script = _FakeTty()
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: script.tty())
+    result = CliRunner().invoke(main, _put_args("--json", "--from-file", str(path), *extra))
+    return result, client, script
+
+
+_REFUSALS: dict[str, tuple[str, str]] = {
+    "bad-name": ('{"1 bad": "' + _FAKE_VALUE + '"}', "not allowed"),
+    "collision": ('{"API token": "a-dummy", "API_token": "b-dummy"}', "distinct"),
+    "duplicate": (
+        '{"password": "' + _FAKE_VALUE + '", "password": "x"}',
+        "repeats a field name",
+    ),
+    "empty-object": ("{}", "one JSON object"),
+    "empty-value": ('{"password": "  "}', "is empty"),
+    "invalid-json": ('{"password": "' + _FAKE_VALUE, "not valid JSON"),
+    "non-string": ('{"password": 12345}', "must be a string"),
+    "not-object": (json.dumps([_FAKE_VALUE]), "one JSON object"),
+    "oversize": (json.dumps({"password": "x" * (1 << 16)}), "larger than"),
+}
+
+
+def _secret_file(tmp_path: Path, body: str | None = None, *, mode: int = 0o600) -> Path:
+    folder = tmp_path / "handover"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    path = folder / "secret.json"
+    path.write_text(body if body is not None else json.dumps({"password": _FAKE_VALUE}))
+    path.chmod(mode)
+    return path
 
 
 def _feed_all(masker: op_secrets.Masker, chunks: list[bytes]) -> bytes:
@@ -745,15 +783,13 @@ def test_secret_put_refuses_a_non_tty_and_tells_the_agent_to_ask_the_user(
     assert result.exit_code == EXIT_USAGE
     payload = json.loads(result.output)
     assert payload["error"] == "human_required"
-    assert "blumkin secret put --vault Engineering --title api" in payload["hint"]
+    assert "blumkin --profile default secret put --vault Engineering --title api" in payload["hint"]
     assert _FAKE_VALUE not in result.output
     assert client.created == []
 
 
-@pytest.mark.parametrize(
-    "extra", [["--stdin"], ["--value", _FAKE_VALUE], ["--from-file", "/tmp/whatever"]]
-)
-def test_secret_put_refuses_stdin_an_argument_and_a_file_even_at_a_terminal(
+@pytest.mark.parametrize("extra", [["--stdin"], ["--value", _FAKE_VALUE]])
+def test_secret_put_refuses_stdin_and_an_argument_even_at_a_terminal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: list[str]
 ) -> None:
     _write_config(tmp_path, monkeypatch, _ALLOW)
@@ -812,7 +848,7 @@ def test_secret_put_refuses_an_unlisted_vault_before_asking_for_anything(
     assert client.created == []
 
 
-def test_secret_put_has_no_documented_option_that_takes_a_value() -> None:
+def test_secret_put_documents_only_the_file_option_that_takes_values() -> None:
     command = main.commands["secret"].commands["put"]  # type: ignore[attr-defined]
     visible = {
         opt
@@ -820,7 +856,8 @@ def test_secret_put_has_no_documented_option_that_takes_a_value() -> None:
         if not getattr(param, "hidden", False)
         for opt in getattr(param, "opts", [])
     }
-    assert {"--stdin", "--value", "--from-file", "--password"}.isdisjoint(visible)
+    assert {"--stdin", "--value", "--password"}.isdisjoint(visible)
+    assert {"--from-file", "--keep-file"} <= visible
 
 
 def test_without_a_real_terminal_the_person_is_none(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2739,3 +2776,762 @@ def test_no_request_is_sent_if_the_deadline_passed_during_the_item_read(
             )
         )
     assert client.shared == [] and "no link was created" in caught.value.message
+
+
+# --- put --from-file: a private file the person made -------------------------------------------
+
+
+def test_put_from_file_creates_the_item_then_zeroes_and_deletes_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _secret_file(tmp_path, json.dumps({"token": _FAKE_VALUE, "secret": "other-dummy"}))
+    writes: list[bytes] = []
+    real_write = os.write
+
+    def spy(fd: int, data: bytes) -> int:
+        writes.append(bytes(data))
+        return real_write(fd, data)
+
+    monkeypatch.setattr(os, "write", spy)
+    result, client, script = _put_file(tmp_path, monkeypatch, path)
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    assert not path.exists()
+    assert writes and all(chunk == bytes(len(chunk)) for chunk in writes)
+    assert [field.title for field in client.created[0].fields] == ["token", "secret"]
+    assert client.created[0].fields[0].value == _FAKE_VALUE
+    assert len(script.prompts) == 1  # only the typed yes: no value is asked for again
+    shown = "\n".join(script.shown)
+    assert "token, secret" in shown and _FAKE_VALUE not in shown
+    assert _FAKE_VALUE not in result.output and "other-dummy" not in result.output
+
+
+def test_put_from_file_text_output_says_the_file_was_deleted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _secret_file(tmp_path)
+    _write_config(tmp_path, monkeypatch, _ALLOW)
+    _patch_client(monkeypatch, _FakeClient())
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: _FakeTty().tty())
+    result = CliRunner().invoke(main, _put_args("--from-file", str(path)))
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    assert "overwritten with zeros and deleted" in result.output
+    assert "best effort" in result.output
+    assert _FAKE_VALUE not in result.output
+
+
+def test_put_from_file_keep_file_leaves_it_in_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _secret_file(tmp_path)
+    original = path.read_text()
+    _write_config(tmp_path, monkeypatch, _ALLOW)
+    client = _FakeClient()
+    _patch_client(monkeypatch, client)
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: _FakeTty().tty())
+    result = CliRunner().invoke(main, _put_args("--from-file", str(path), "--keep-file"))
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    assert path.read_text() == original
+    assert "was kept" in result.output
+    assert len(client.created) == 1
+
+
+def test_put_from_file_failure_leaves_the_file_and_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _secret_file(tmp_path)
+    _write_config(tmp_path, monkeypatch, _ALLOW)
+    client = _FakeClient()
+    client.existing_titles = ["api"]  # the title is taken, so the create is refused
+    _patch_client(monkeypatch, client)
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: _FakeTty().tty())
+    result = CliRunner().invoke(main, _put_args("--json", "--from-file", str(path)))
+    assert result.exit_code == EXIT_USAGE
+    assert path.exists() and _FAKE_VALUE in path.read_text()
+    assert "was NOT changed or deleted" in json.loads(result.output)["message"]
+    assert _FAKE_VALUE not in result.output
+
+
+def test_put_from_file_declined_leaves_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _secret_file(tmp_path)
+    _write_config(tmp_path, monkeypatch, _ALLOW)
+    client = _FakeClient()
+    _patch_client(monkeypatch, client)
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: _FakeTty(answer="no").tty())
+    result = CliRunner().invoke(main, _put_args("--json", "--from-file", str(path)))
+    assert result.exit_code == EXIT_OTHER
+    assert path.exists() and client.created == []
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "bad-name",
+        "collision",
+        "duplicate",
+        "empty-object",
+        "empty-value",
+        "invalid-json",
+        "loose-mode",
+        "missing",
+        "non-string",
+        "not-object",
+        "oversize",
+    ],
+)
+def test_put_from_file_refuses_a_bad_file_before_anything_is_asked_or_sent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    path: Path | str
+    if case == "loose-mode":
+        path, expected = _secret_file(tmp_path, mode=0o644), "more than owner read and write"
+    elif case == "missing":
+        path, expected = str(tmp_path / "nope.json"), "does not exist"
+    else:
+        body, expected = _REFUSALS[case]
+        path = _secret_file(tmp_path, body)
+    result, client, script = _put_file(tmp_path, monkeypatch, path)
+    assert result.exit_code == EXIT_USAGE, result.output
+    assert expected in json.loads(result.output)["message"]
+    assert script.prompts == [] and client.created == []
+    assert _FAKE_VALUE not in result.output and "a-dummy" not in result.output
+    assert "b-dummy" not in result.output and "1 bad" not in result.output
+    if isinstance(path, Path):
+        assert path.exists()
+
+
+def test_put_from_file_refuses_a_file_that_is_not_utf8(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _secret_file(tmp_path)
+    path.write_bytes(b'{"password": "\xff\xfe"}')
+    result, client, script = _put_file(tmp_path, monkeypatch, path)
+    assert result.exit_code == EXIT_USAGE
+    assert "not UTF-8" in json.loads(result.output)["message"]
+    assert script.prompts == [] and client.created == []
+
+
+def test_put_from_file_refuses_a_symbolic_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = _secret_file(tmp_path)
+    link = tmp_path / "handover" / "link.json"
+    link.symlink_to(target)
+    result, client, script = _put_file(tmp_path, monkeypatch, link)
+    assert result.exit_code == EXIT_USAGE
+    assert "symbolic link" in json.loads(result.output)["message"]
+    assert script.prompts == [] and client.created == []
+
+
+def test_put_from_file_refuses_a_fifo_without_blocking(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "handover"
+    folder.mkdir(mode=0o700)
+    fifo = folder / "pipe.json"
+    os.mkfifo(fifo, 0o600)
+    result, client, script = _put_file(tmp_path, monkeypatch, fifo)
+    assert result.exit_code == EXIT_USAGE
+    assert "not a regular file" in json.loads(result.output)["message"]
+    assert script.prompts == [] and client.created == []
+
+
+def test_put_from_file_refuses_a_file_someone_else_owns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _secret_file(tmp_path)
+    monkeypatch.setattr(os, "getuid", lambda: os.stat(path).st_uid + 1)
+    result, client, script = _put_file(tmp_path, monkeypatch, path)
+    assert result.exit_code == EXIT_USAGE
+    assert "not owned by you" in json.loads(result.output)["message"]
+    assert script.prompts == [] and client.created == []
+
+
+def test_put_from_file_refuses_a_file_inside_a_git_work_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _secret_file(tmp_path)
+    (tmp_path / ".git").mkdir()  # a parent that is a repository (or a worktree's .git file)
+    result, client, script = _put_file(tmp_path, monkeypatch, path)
+    assert result.exit_code == EXIT_USAGE
+    assert "git work tree" in json.loads(result.output)["message"]
+    assert script.prompts == [] and client.created == []
+
+
+def test_put_from_file_refuses_a_world_writable_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _secret_file(tmp_path)
+    path.parent.chmod(0o777)
+    try:
+        result, client, script = _put_file(tmp_path, monkeypatch, path)
+    finally:
+        path.parent.chmod(0o700)
+    assert result.exit_code == EXIT_USAGE
+    assert "others can write to" in json.loads(result.output)["message"]
+    assert script.prompts == [] and client.created == []
+
+
+def test_put_from_file_refuses_field_and_keep_file_misuse_and_non_terminals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _secret_file(tmp_path)
+    result, client, script = _put_file(tmp_path, monkeypatch, path, "--field", "token")
+    assert result.exit_code == EXIT_USAGE
+    assert "--field cannot be combined" in json.loads(result.output)["message"]
+    assert script.prompts == [] and client.created == []
+    again = CliRunner().invoke(main, _put_args("--json", "--keep-file"))
+    assert again.exit_code == EXIT_USAGE
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: None)
+    notty = CliRunner().invoke(main, _put_args("--json", "--from-file", str(path)))
+    assert notty.exit_code == EXIT_USAGE
+    assert json.loads(notty.output)["error"] == "human_required"
+    assert "--from-file FILE" in json.loads(notty.output)["hint"]
+    assert path.exists() and client.created == []
+
+
+def test_put_from_file_still_enforces_the_vault_allow_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _secret_file(tmp_path)
+    _write_config(tmp_path, monkeypatch, 'onepassword_account = "a"\n')
+    client = _FakeClient()
+    _patch_client(monkeypatch, client)
+    script = _FakeTty()
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: script.tty())
+    result = CliRunner().invoke(main, _put_args("--json", "--from-file", str(path)))
+    assert result.exit_code == EXIT_USAGE
+    assert path.exists() and script.prompts == [] and client.created == []
+
+
+def test_consume_leaves_a_file_that_was_swapped_after_it_was_read(tmp_path: Path) -> None:
+    path = _secret_file(tmp_path)
+    checked = op_secrets.read_secret_file(str(path))
+    # Keep the original alive (renamed aside) so the replacement cannot reuse its inode number.
+    path.rename(path.with_name("original.json"))
+    path.write_text("not the file that was read")
+    outcome = op_secrets.consume_secret_file(checked)
+    assert outcome.state == op_secrets.CONSUMED_CHANGED
+    assert path.read_text() == "not the file that was read"
+
+
+def test_consume_of_a_file_already_gone_is_quiet(tmp_path: Path) -> None:
+    path = _secret_file(tmp_path)
+    checked = op_secrets.read_secret_file(str(path))
+    path.unlink()
+    assert op_secrets.consume_secret_file(checked).state == op_secrets.CONSUMED_MISSING
+
+
+def test_put_from_file_refuses_a_group_writable_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _secret_file(tmp_path)
+    path.parent.chmod(0o770)
+    result, client, script = _put_file(tmp_path, monkeypatch, path)
+    assert result.exit_code == EXIT_USAGE
+    assert "others can write to" in json.loads(result.output)["message"]
+    assert script.prompts == [] and client.created == []
+
+
+def test_put_from_file_json_says_what_became_of_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _secret_file(tmp_path)
+    result, _client, _script = _put_file(tmp_path, monkeypatch, path)
+    assert json.loads(result.output)["file"] == {"path": str(path), "state": "deleted"}
+    kept = _secret_file(tmp_path)
+    result, _client, _script = _put_file(tmp_path, monkeypatch, kept, "--keep-file")
+    assert json.loads(result.output)["file"] == {"path": str(kept), "state": "kept"}
+
+
+def test_put_from_file_json_reports_a_file_that_could_not_be_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _secret_file(tmp_path)
+    monkeypatch.setattr(
+        op_secrets,
+        "consume_secret_file",
+        lambda _file: op_secrets.Consumed(op_secrets.CONSUMED_LEFT, "could not be deleted"),
+    )
+    result, client, _script = _put_file(tmp_path, monkeypatch, path)
+    assert result.exit_code == EXIT_SUCCESS
+    assert len(client.created) == 1
+    assert json.loads(result.output)["file"]["state"] == "left"
+    assert _FAKE_VALUE not in result.output
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can open a 0400 file for writing")
+def test_put_from_file_reports_a_read_only_file_as_deleted_but_not_zeroed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _secret_file(tmp_path, mode=0o400)
+    result, client, _script = _put_file(tmp_path, monkeypatch, path)
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    assert not path.exists() and len(client.created) == 1
+    assert json.loads(result.output)["file"]["state"] == "deleted_unzeroed"
+    assert _FAKE_VALUE not in result.output
+
+
+def test_consume_deletes_a_read_only_file_that_cannot_be_overwritten(tmp_path: Path) -> None:
+    path = _secret_file(tmp_path, mode=0o400)
+    checked = op_secrets.read_secret_file(str(path))
+    outcome = op_secrets.consume_secret_file(checked)
+    assert not path.exists()
+    if os.geteuid() != 0:  # root can open a 0400 file for writing, so it is zeroed there
+        assert outcome.state == op_secrets.CONSUMED_UNZEROED
+
+
+def test_put_from_file_refuses_a_hard_linked_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _secret_file(tmp_path)
+    os.link(path, path.with_name("second-name.json"))
+    result, client, script = _put_file(tmp_path, monkeypatch, path)
+    assert result.exit_code == EXIT_USAGE
+    assert "hard link" in json.loads(result.output)["message"]
+    assert script.prompts == [] and client.created == []
+
+
+def test_consume_leaves_a_file_whose_content_changed_after_it_was_read(tmp_path: Path) -> None:
+    path = _secret_file(tmp_path)
+    checked = op_secrets.read_secret_file(str(path))
+    path.write_text(json.dumps({"password": "a-newer-dummy-value"}))
+    outcome = op_secrets.consume_secret_file(checked)
+    assert outcome.state == op_secrets.CONSUMED_CHANGED
+    assert "a-newer-dummy-value" in path.read_text()
+
+
+def test_consume_keeps_writing_after_a_short_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _secret_file(tmp_path, json.dumps({"password": "x" * 50}))
+    size = path.stat().st_size
+    real_write = os.write
+    written: list[int] = []
+
+    def short(fd: int, data: bytes) -> int:
+        count = real_write(fd, data[:7])
+        written.append(count)
+        return count
+
+    checked = op_secrets.read_secret_file(str(path))
+    monkeypatch.setattr(os, "write", short)
+    outcome = op_secrets.consume_secret_file(checked)
+    assert outcome.state == op_secrets.CONSUMED_DELETED
+    assert sum(written) == size and len(written) > 1
+
+
+def test_consume_reports_a_write_that_makes_no_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _secret_file(tmp_path)
+    checked = op_secrets.read_secret_file(str(path))
+    monkeypatch.setattr(os, "write", lambda _fd, _data: 0)
+    outcome = op_secrets.consume_secret_file(checked)
+    assert outcome.state == op_secrets.CONSUMED_UNZEROED
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("mode", [0o602, 0o620, 0o700, 0o640])
+def test_put_from_file_refuses_any_mode_beyond_owner_read_and_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: int
+) -> None:
+    path = _secret_file(tmp_path, mode=mode)
+    result, client, script = _put_file(tmp_path, monkeypatch, path)
+    assert result.exit_code == EXIT_USAGE
+    assert "more than owner read and write" in json.loads(result.output)["message"]
+    assert script.prompts == [] and client.created == []
+
+
+def test_secret_file_repr_hides_the_values_and_the_digest(tmp_path: Path) -> None:
+    checked = op_secrets.read_secret_file(str(_secret_file(tmp_path)))
+    shown = repr(checked) + str(checked)
+    assert _FAKE_VALUE not in shown
+    assert checked.digest not in shown
+    assert checked.digest not in repr([checked])
+
+
+def test_put_from_file_refuses_a_file_with_an_access_control_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _secret_file(tmp_path)
+    monkeypatch.setattr(op_secrets, "_has_acl", lambda _path: True)
+    result, client, script = _put_file(tmp_path, monkeypatch, path)
+    assert result.exit_code == EXIT_USAGE
+    assert "access control list" in json.loads(result.output)["message"]
+    assert script.prompts == [] and client.created == []
+
+
+@pytest.mark.parametrize(
+    ("platform", "listing", "expected"),
+    [
+        ("darwin", "-rw-------@ 1 me staff 9 Jan 1 00:00 f", False),
+        ("darwin", "-rw-------  1 me staff 9 Jan 1 00:00 f", False),
+        ("darwin", "-rw-------+ 1 me staff 9 f\n 0: user:other allow read", True),
+        # An ACL on a file that also has extended attributes (`@`, not `+`) must still be seen.
+        ("darwin", "-rw-------@ 1 me staff 9 f\n 0: user:other allow read", True),
+        ("linux", "-rw-------  1 me staff 9 Jan 1 00:00 f", False),
+        ("linux", "-rw-------+ 1 me staff 9 f", True),
+    ],
+)
+def test_has_acl_reads_the_listing_for_the_platform_and_fails_closed(
+    monkeypatch: pytest.MonkeyPatch, platform: str, listing: str, expected: bool
+) -> None:
+    calls: list[list[str]] = []
+
+    def run(command: list[str], **_k: Any) -> Any:
+        calls.append(command)
+        return subprocess.CompletedProcess([], 0, stdout=(listing + "\n").encode(), stderr=b"")
+
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(subprocess, "run", run)
+    assert op_secrets._has_acl("f") is expected
+    assert ("-lde" in calls[0]) is (platform == "darwin")
+
+    def broken(*_a: Any, **_k: Any) -> Any:
+        raise OSError("no ls")
+
+    monkeypatch.setattr(subprocess, "run", broken)
+    assert op_secrets._has_acl("f") is True
+
+    def failed(*_a: Any, **_k: Any) -> Any:
+        return subprocess.CompletedProcess([], 1, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(subprocess, "run", failed)
+    assert op_secrets._has_acl("f") is True
+
+
+def test_consume_leaves_a_file_that_gained_a_hard_link_while_it_waited(tmp_path: Path) -> None:
+    path = _secret_file(tmp_path)
+    checked = op_secrets.read_secret_file(str(path))
+    os.link(path, path.with_name("late-link.json"))
+    outcome = op_secrets.consume_secret_file(checked)
+    assert outcome.state == op_secrets.CONSUMED_CHANGED
+    assert _FAKE_VALUE in path.read_text()
+
+
+def test_put_from_file_does_not_collapse_dotdot_before_a_symlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "root"
+    (root / "nested").mkdir(parents=True, mode=0o700)
+    (root / "data.json").write_text(json.dumps({"password": "root-dummy"}))
+    (root / "data.json").chmod(0o600)
+    other = tmp_path / "other"
+    other.mkdir(mode=0o700)
+    (other / "data.json").write_text(json.dumps({"password": "other-dummy"}))
+    (other / "data.json").chmod(0o600)
+    (other / "link").symlink_to(root / "nested")
+    monkeypatch.chdir(tmp_path)
+    # The shell and the OS follow `link` first, so `link/..` is `root`, not `other`.
+    checked = op_secrets.read_secret_file("other/link/../data.json")
+    assert checked.fields == (("password", "root-dummy"),)
+
+
+def test_put_from_file_refuses_a_folder_with_an_access_control_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _secret_file(tmp_path)
+    real = op_secrets._has_acl
+    monkeypatch.setattr(op_secrets, "_has_acl", lambda p: p == str(path.parent) or real(p))
+    result, client, script = _put_file(tmp_path, monkeypatch, path)
+    assert result.exit_code == EXIT_USAGE
+    assert "not yours" in json.loads(result.output)["message"]
+    assert script.prompts == [] and client.created == []
+
+
+def test_put_from_file_refuses_a_lone_surrogate_before_anything_is_sent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _secret_file(tmp_path, '{"password": "ab\\ud800cd"}')
+    result, client, script = _put_file(tmp_path, monkeypatch, path)
+    assert result.exit_code == EXIT_USAGE
+    assert "lone surrogate" in json.loads(result.output)["message"]
+    assert script.prompts == [] and client.created == []
+    pair = _secret_file(tmp_path, '{"password": "ok-\\ud83d\\ude00-dummy"}')
+    assert op_secrets.read_secret_file(str(pair)).fields == (("password", "ok-\U0001f600-dummy"),)
+
+
+def test_secret_put_no_terminal_hint_keeps_keep_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_config(tmp_path, monkeypatch, _ALLOW)
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: None)
+    result = CliRunner().invoke(
+        main, _put_args("--json", "--from-file", "/x/y.json", "--keep-file")
+    )
+    hint = json.loads(result.output)["hint"]
+    assert "--from-file FILE --keep-file" in hint and "/x/y.json" not in hint
+
+
+def test_put_from_file_creates_in_the_vault_that_was_confirmed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _FakeClient()
+    with pytest.raises(op_secrets.SecretError) as caught:
+        op_secrets.run_sync(
+            op_secrets.put_secret(
+                _config(),
+                "Engineering",
+                "api",
+                [("password", _FAKE_VALUE)],
+                confirmed_vault_id="some-other-vault-id",
+                factory=_factory(client),
+            ),
+            wrote=True,
+        )
+    assert "different one" in caught.value.message
+    assert client.created == []
+
+
+def test_put_from_file_reports_a_replaced_file_as_changed_not_as_removable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _secret_file(tmp_path)
+    monkeypatch.setattr(
+        op_secrets,
+        "consume_secret_file",
+        lambda _file: op_secrets.Consumed(
+            op_secrets.CONSUMED_CHANGED, "is no longer what was read"
+        ),
+    )
+    _write_config(tmp_path, monkeypatch, _ALLOW)
+    _patch_client(monkeypatch, _FakeClient())
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: _FakeTty().tty())
+    result = CliRunner().invoke(main, _put_args("--from-file", str(path)))
+    assert result.exit_code == EXIT_SUCCESS
+    assert "inspect it before you delete anything" in result.output
+    assert "remove it yourself" not in result.output
+
+
+def test_has_acl_survives_a_file_name_that_is_not_utf8(monkeypatch: pytest.MonkeyPatch) -> None:
+    def run(*_a: Any, **_k: Any) -> Any:
+        return subprocess.CompletedProcess(
+            [], 0, stdout=b"-rw-------  1 me staff 9 Jan 1 00:00 f\xff\n", stderr=b""
+        )
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(subprocess, "run", run)
+    assert op_secrets._has_acl("f") is False
+
+
+def test_consume_checks_the_content_on_the_descriptor_it_overwrites(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _secret_file(tmp_path)
+    checked = op_secrets.read_secret_file(str(path))
+    path.write_text(json.dumps({"password": "edited-later-dummy"}))
+    path.chmod(0o600)
+    assert op_secrets.consume_secret_file(checked).state == op_secrets.CONSUMED_CHANGED
+    assert "edited-later-dummy" in path.read_text()
+
+
+@pytest.mark.parametrize("stage", ["declined", "vault-unknown", "bad-title", "create-fails"])
+def test_put_from_file_says_the_file_was_left_on_every_failure_after_it_was_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    path = _secret_file(tmp_path)
+    _write_config(tmp_path, monkeypatch, _ALLOW)
+    client = _FakeClient()
+    if stage == "create-fails":
+        client.existing_titles = ["api"]
+    _patch_client(monkeypatch, client)
+    answer = "no" if stage == "declined" else "yes"
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: _FakeTty(answer=answer).tty())
+    args = ["secret", "put", "--vault", "Engineering", "--title", "api", "--json"]
+    if stage == "vault-unknown":
+        args[3] = "Nope"
+        monkeypatch.setattr(
+            op_secrets,
+            "check_vault_allowed",
+            lambda *_a, **_k: None,
+        )
+    if stage == "bad-title":
+        args[5] = "  "
+    result = CliRunner().invoke(main, [*args, "--from-file", str(path)])
+    assert result.exit_code != EXIT_SUCCESS, result.output
+    assert f"The file {path} was NOT changed or deleted." in json.loads(result.output)["message"]
+    assert path.exists() and _FAKE_VALUE in path.read_text()
+    assert _FAKE_VALUE not in result.output
+
+
+def test_put_from_file_ctrl_c_at_the_yes_prompt_says_the_file_was_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _secret_file(tmp_path)
+    _write_config(tmp_path, monkeypatch, _ALLOW)
+    client = _FakeClient()
+    _patch_client(monkeypatch, client)
+    tty = _FakeTty().tty()
+
+    def interrupt(_prompt: str) -> str:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(
+        op_secrets,
+        "real_tty",
+        lambda **_kw: op_secrets.Tty(ask=interrupt, ask_hidden=tty.ask_hidden, write=tty.write),
+    )
+    result = CliRunner().invoke(main, _put_args("--json", "--from-file", str(path)))
+    assert result.exit_code != EXIT_SUCCESS
+    message = json.loads(result.output)["message"]
+    assert "nothing was written" in message and "NOT changed or deleted" in message
+    assert path.exists() and client.created == []
+    assert _FAKE_VALUE not in result.output
+
+
+def test_put_from_file_ctrl_c_while_resolving_the_vault_says_the_file_was_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _secret_file(tmp_path)
+    _write_config(tmp_path, monkeypatch, _ALLOW)
+    client = _FakeClient()
+    _patch_client(monkeypatch, client)
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: _FakeTty().tty())
+
+    def interrupt(*_a: Any, **_k: Any) -> Any:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(op_secrets, "run_sync", interrupt)
+    result = CliRunner().invoke(main, _put_args("--json", "--from-file", str(path)))
+    assert result.exit_code != EXIT_SUCCESS
+    assert "NOT changed or deleted" in json.loads(result.output)["message"]
+    assert path.exists() and client.created == []
+
+
+def test_put_from_file_ctrl_c_during_the_create_keeps_the_unknown_outcome_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _secret_file(tmp_path)
+    _write_config(tmp_path, monkeypatch, _ALLOW)
+    _patch_client(monkeypatch, _FakeClient())
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: _FakeTty().tty())
+    real = op_secrets.run_sync
+    calls: list[bool] = []
+
+    def run(coro: Any, **kw: Any) -> Any:
+        calls.append(bool(kw.get("wrote")))
+        if kw.get("wrote"):
+            coro.close()
+            raise op_secrets.SecretError(
+                op_secrets.KIND_ABORTED,
+                "Interrupted, so the item may or may not have been created.",
+            )
+        return real(coro, **kw)
+
+    monkeypatch.setattr(op_secrets, "run_sync", run)
+    result = CliRunner().invoke(main, _put_args("--json", "--from-file", str(path)))
+    message = json.loads(result.output)["message"]
+    assert "may or may not have been created" in message
+    assert path.exists()
+
+
+def test_put_from_file_ctrl_c_during_cleanup_reports_the_created_item(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _secret_file(tmp_path)
+    _write_config(tmp_path, monkeypatch, _ALLOW)
+    client = _FakeClient()
+    _patch_client(monkeypatch, client)
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: _FakeTty().tty())
+
+    def interrupt(_file: Any) -> Any:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(op_secrets, "consume_secret_file", interrupt)
+    result = CliRunner().invoke(main, _put_args("--json", "--from-file", str(path)))
+    assert result.exit_code != EXIT_SUCCESS
+    message = json.loads(result.output)["message"]
+    assert "item WAS created" in message and "item-1" in message
+    assert "partly overwritten, deleted or still there" in message
+    assert "NOT changed" not in message
+    assert len(client.created) == 1
+    assert _FAKE_VALUE not in result.output
+
+
+def test_secret_put_no_terminal_hint_keeps_the_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_config(tmp_path, monkeypatch, _ALLOW)
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: None)
+    result = CliRunner().invoke(main, _put_args("--json", "--from-file", "/x/y.json"))
+    assert (
+        "blumkin --profile default secret put --vault Engineering"
+        in json.loads(result.output)["hint"]
+    )
+
+
+def test_put_from_file_ctrl_c_right_after_the_create_uses_the_unknown_outcome_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _secret_file(tmp_path)
+    _write_config(tmp_path, monkeypatch, _ALLOW)
+    _patch_client(monkeypatch, _FakeClient())
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: _FakeTty().tty())
+    real = op_secrets.run_sync
+
+    def run(coro: Any, **kw: Any) -> Any:
+        outcome = real(coro, **kw)
+        if kw.get("wrote"):
+            raise KeyboardInterrupt  # after the create returned, before the result is noted
+        return outcome
+
+    monkeypatch.setattr(op_secrets, "run_sync", run)
+    result = CliRunner().invoke(main, _put_args("--json", "--from-file", str(path)))
+    payload = json.loads(result.output)
+    assert "may or may not have been created" in payload["message"]
+    assert "nothing was written" not in payload["message"]
+    assert "secret list" in payload["hint"]
+    assert path.exists()
+
+
+def test_put_from_file_an_absolute_path_does_not_need_a_working_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _secret_file(tmp_path)
+
+    def gone() -> str:
+        raise FileNotFoundError("cwd removed")
+
+    monkeypatch.setattr(os, "getcwd", gone)
+    assert op_secrets.read_secret_file(str(path)).fields == (("password", _FAKE_VALUE),)
+    with pytest.raises(op_secrets.SecretError) as caught:
+        op_secrets.read_secret_file("relative.json")
+    assert caught.value.kind == op_secrets.KIND_USAGE
+    assert "working directory is gone" in caught.value.message
+
+
+def test_consume_reports_a_renamed_source_as_missing_not_deleted(tmp_path: Path) -> None:
+    path = _secret_file(tmp_path)
+    checked = op_secrets.read_secret_file(str(path))
+    path.rename(path.with_name("renamed.json"))
+    outcome = op_secrets.consume_secret_file(checked)
+    assert outcome.state == op_secrets.CONSUMED_MISSING
+    assert "renamed file still holds the values" in outcome.detail
+    assert (path.parent / "renamed.json").exists()
+
+
+def test_a_failing_close_never_replaces_a_refusal_or_the_cleanup_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_close = os.close
+
+    def bad_close(fd: int) -> None:
+        real_close(fd)
+        # Only blumkin's own closes fail; subprocess and the interpreter close descriptors too.
+        if sys._getframe(1).f_code.co_filename.endswith("op_secrets.py"):
+            raise OSError(errno.EIO, "deferred write error")
+
+    path = _secret_file(tmp_path, '{"password": 5}')
+    monkeypatch.setattr(os, "close", bad_close)
+    with pytest.raises(op_secrets.SecretError) as caught:  # the refusal, not the OSError
+        op_secrets.read_secret_file(str(path))
+    assert "must be a string" in caught.value.message
+    good = _secret_file(tmp_path)
+    monkeypatch.setattr(os, "close", real_close)
+    checked = op_secrets.read_secret_file(str(good))
+    monkeypatch.setattr(os, "close", bad_close)
+    outcome = op_secrets.consume_secret_file(checked)  # returns instead of raising
+    assert outcome.state == op_secrets.CONSUMED_UNZEROED
+    assert not good.exists()

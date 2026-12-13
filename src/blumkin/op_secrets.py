@@ -27,20 +27,23 @@ from __future__ import annotations
 import asyncio
 import atexit
 import contextlib
+import errno
 import getpass
+import hashlib
 import io
 import json
 import os
 import re
 import resource
 import select
+import stat
 import subprocess
 import sys
 import threading
 import time
 import warnings
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, BinaryIO, Protocol, TypeVar
 from urllib.parse import quote, quote_plus
 
@@ -59,6 +62,11 @@ CLEARED = "cleared"
 CLEAR_AFTER_DEFAULT = 30
 CLEAR_AFTER_MAX = 120
 CLEAR_AFTER_MIN = 5
+CONSUMED_CHANGED = "changed"
+CONSUMED_DELETED = "deleted"
+CONSUMED_LEFT = "left"
+CONSUMED_MISSING = "missing"
+CONSUMED_UNZEROED = "deleted_unzeroed"
 MAX_HELD_BYTES = 1 << 20
 PUMP_GRACE_SECONDS = 2.0
 #: `--expires` value to the SDK's duration, shortest first (the order is the policy order).
@@ -79,6 +87,8 @@ EMAIL_MAX_LENGTH = 254
 HARD_TIMEOUT_SECONDS = 90.0
 HELPER_ACK_SECONDS = 5.0
 FAILED = "failed"
+FILE_MAX_BYTES = 64 * 1024
+FILE_MAX_FIELDS = 32
 INTEGRATION_FALLBACK_VERSION = "0.0.0"
 INTEGRATION_NAME = "blumkin"
 KEPT = "kept"
@@ -101,6 +111,14 @@ WRITE_FAILED = -3
 WRITE_NOT_STARTED = -2
 WRITE_UNKNOWN = -1
 PASTEBOARD_MARKERS = ("org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType")
+
+
+@dataclass(frozen=True, slots=True)
+class Consumed:
+    """What `put --from-file` did to its file afterwards: a state and a value-free phrase."""
+
+    state: str
+    detail: str
 
 
 class MacPasteboard:
@@ -304,6 +322,21 @@ class SecretError(Exception):
         self.message = message
 
 
+@dataclass(frozen=True, slots=True)
+class SecretFile:
+    """A checked `put --from-file` source: where it is and what it holds (values stay here)."""
+
+    # The values and the digest of the content never reach a repr (a traceback, a log line).
+    digest: str = field(repr=False)
+    fields: tuple[tuple[str, str], ...] = field(repr=False)
+    identity: tuple[int, int]
+    path: str
+
+    @property
+    def names(self) -> list[str]:
+        return [name for name, _ in self.fields]
+
+
 TIMEOUT_SECONDS = 30.0
 
 
@@ -443,12 +476,7 @@ def collect_put_values(
 
     Nothing printed here contains a value. A person who does not type ``yes`` exactly ends it.
     """
-    tty.write("")
-    tty.write("About to create a NEW 1Password item (an existing item is never changed):")
-    tty.write(f"  vault:    {vault}")
-    tty.write(f"  title:    {title.strip()}")
-    tty.write(f"  category: {category}")
-    tty.write(f"  fields:   {', '.join(names)}  (concealed)")
+    _show_put_plan(tty, vault=vault, title=title, category=category, names=names)
     if tty.ask("Type yes to continue: ").strip() != "yes":
         raise SecretError(KIND_ABORTED, "Not confirmed, so nothing was written.")
     values: list[tuple[str, str]] = []
@@ -460,6 +488,26 @@ def collect_put_values(
             raise SecretError(KIND_USAGE, "The two entries differ, so nothing was written.")
         values.append((name, first))
     return values
+
+
+def confirm_put_file(
+    tty: Tty, *, vault: str, title: str, category: str, file: SecretFile
+) -> list[tuple[str, str]]:
+    """Show what the file would create (names only), require ``yes``; the file's fields.
+
+    The values were read from the file already and are never printed or asked for again.
+    """
+    _show_put_plan(
+        tty,
+        vault=vault,
+        title=title,
+        category=category,
+        names=file.names,
+        source="the file you named (not shown)",
+    )
+    if tty.ask("Type yes to continue: ").strip() != "yes":
+        raise SecretError(KIND_ABORTED, "Not confirmed, so nothing was written.")
+    return list(file.fields)
 
 
 def confirm_share(tty: Tty, plan: SharePlan) -> None:
@@ -492,6 +540,61 @@ def confirm_share(tty: Tty, plan: SharePlan) -> None:
         != "anyone"
     ):
         raise SecretError(KIND_ABORTED, "Not confirmed, so no link was created.")
+
+
+def consume_secret_file(file: SecretFile) -> Consumed:
+    """Overwrite the file with zeros and delete it; what became of it.
+
+    Overwriting is best effort: on APFS and SSDs the old bytes may survive elsewhere on disk.
+    The file is opened once for writing; on that same descriptor its device, inode, link count
+    and SHA-256 are checked against what was read, and only then is it overwritten. What is left
+    is a small window: a process that edits the file in place between that read and the write
+    (microseconds) would have its edit zeroed, and a path swapped between the final check and
+    the delete would lose the swapped file. A file that is no longer what was read is left alone
+    and reported as changed, because it is not what was stored.
+    """
+    try:
+        fd = os.open(file.path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return Consumed(CONSUMED_MISSING, _MISSING)
+    except OSError:
+        # A read-only file (mode 0400) cannot be overwritten; the folder may still let it go.
+        if not _still_the_file(file):
+            return Consumed(CONSUMED_CHANGED, _CHANGED)
+        zeroed = False
+    else:
+        try:
+            if not _holds_what_was_read(fd, file):
+                return Consumed(CONSUMED_CHANGED, _CHANGED)
+            zeroed = True
+            try:
+                os.lseek(fd, 0, os.SEEK_SET)
+                remaining = os.fstat(fd).st_size
+                while remaining > 0:
+                    written = os.write(fd, bytes(min(remaining, 1 << 16)))
+                    if written <= 0:
+                        raise OSError(errno.EIO, "no progress")
+                    remaining -= written
+                os.fsync(fd)
+            except OSError:
+                zeroed = False
+        finally:
+            if not _close(fd):
+                zeroed = False  # the close reported an error: the overwrite may not be durable
+    try:
+        current = os.lstat(file.path)
+        if (current.st_dev, current.st_ino) != file.identity:
+            return Consumed(CONSUMED_CHANGED, _CHANGED)
+        os.unlink(file.path)
+    except FileNotFoundError:
+        return Consumed(CONSUMED_MISSING, _MISSING)
+    except OSError:
+        return Consumed(CONSUMED_LEFT, "could not be deleted")
+    if not zeroed:
+        return Consumed(
+            CONSUMED_UNZEROED, "was deleted but could not be overwritten with zeros first"
+        )
+    return Consumed(CONSUMED_DELETED, "was overwritten with zeros and deleted")
 
 
 def copy_reference(
@@ -775,9 +878,14 @@ async def put_secret(
     fields: Sequence[tuple[str, str]],
     *,
     category: str = DEFAULT_CATEGORY,
+    confirmed_vault_id: str | None = None,
     factory: ClientFactory | None = None,
 ) -> PutResult:
-    """Create one NEW item in ``vault`` whose fields are all concealed. Never overwrites."""
+    """Create one NEW item in ``vault`` whose fields are all concealed. Never overwrites.
+
+    With ``confirmed_vault_id`` the vault must still resolve to that id (the one the person
+    confirmed), otherwise nothing is written.
+    """
     check_vault_allowed(config, vault)
     names = [name for name, _ in fields]
     ids = check_put_request(title, names, category)
@@ -786,6 +894,13 @@ async def put_secret(
     sdk = _sdk_types()
     try:
         vault_id, vault_title = await _resolve_vault(client, vault)
+        if confirmed_vault_id is not None and vault_id != confirmed_vault_id:
+            raise SecretError(
+                KIND_USAGE,
+                "The vault now resolves to a different one than the one confirmed, so nothing "
+                "was written.",
+                hint="Run the command again and check the vault shown before typing yes.",
+            )
         existing = await asyncio.wait_for(client.items.list(vault_id), TIMEOUT_SECONDS)
     except SecretError:
         raise
@@ -822,6 +937,145 @@ async def put_secret(
         title=str(item.title),
         vault=vault_title,
         vault_id=vault_id,
+    )
+
+
+def read_secret_file(path: str) -> SecretFile:
+    """Check ``path`` and read it as a JSON object of field name to value.
+
+    Every refusal comes before anything is sent and carries fixed text: no part of the file
+    (a name, a value, a parse message) is ever shown, only a position.
+    """
+    # Not os.path.abspath: it would collapse `..` before a symlink before it is resolved.
+    target = os.path.expanduser(path)
+    if not os.path.isabs(target):
+        try:
+            target = os.path.join(os.getcwd(), target)
+        except OSError:
+            raise SecretError(
+                KIND_USAGE,
+                "The working directory is gone, so a relative --from-file path cannot be used.",
+                hint="Change to an existing directory, or give the file's absolute path.",
+            ) from None
+    try:
+        fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        if exc.errno == errno.ENOENT:
+            raise SecretError(KIND_USAGE, "The --from-file path does not exist.") from None
+        if exc.errno == errno.ELOOP:
+            raise SecretError(
+                KIND_USAGE, "The --from-file path is a symbolic link, which is refused."
+            ) from None
+        raise SecretError(KIND_USAGE, "The --from-file path could not be opened.") from None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise SecretError(
+                KIND_USAGE,
+                "The --from-file path is not a regular file (pipes and devices are refused).",
+            )
+        if info.st_uid != os.getuid():
+            raise SecretError(
+                KIND_USAGE, "The --from-file file is not owned by you, so it is refused."
+            )
+        if info.st_nlink != 1:
+            raise SecretError(
+                KIND_USAGE,
+                "The --from-file file has more than one name (a hard link), so it is refused: "
+                "wiping it would also wipe the other name.",
+            )
+        if _has_acl(target):
+            raise SecretError(
+                KIND_USAGE,
+                "The --from-file file has an access control list, which could give other "
+                "users access beyond its mode, so it is refused.",
+                hint="Remove it first (on macOS: chmod -N <file>), or make a new file.",
+            )
+        if info.st_mode & 0o177:
+            raise SecretError(
+                KIND_USAGE,
+                "The --from-file file allows more than owner read and write (group or other "
+                "access, or an execute bit), so it is refused.",
+                hint="Make it private first: chmod 600 <file>.",
+            )
+        if info.st_size > FILE_MAX_BYTES:
+            raise SecretError(
+                KIND_USAGE, f"The --from-file file is larger than {FILE_MAX_BYTES} bytes."
+            )
+        folder = os.path.realpath(os.path.dirname(target))
+        folder_info = os.stat(folder)
+        if folder_info.st_mode & 0o022 or folder_info.st_uid != os.getuid() or _has_acl(folder):
+            raise SecretError(
+                KIND_USAGE,
+                "The --from-file file is in a folder that others can write to or that is not "
+                "yours, so it is refused.",
+                hint="Keep it in a folder you own that only you can write to, such as one "
+                "under your home (chmod 700).",
+            )
+        if _in_git_tree(folder):
+            raise SecretError(
+                KIND_USAGE,
+                "The --from-file file is inside a git work tree, where it could be committed.",
+                hint="Keep it outside every repository, for example in a new folder under /tmp.",
+            )
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, FILE_MAX_BYTES + 1 - total)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+            if total > FILE_MAX_BYTES:
+                raise SecretError(
+                    KIND_USAGE, f"The --from-file file is larger than {FILE_MAX_BYTES} bytes."
+                )
+        identity = (info.st_dev, info.st_ino)
+    except OSError:
+        raise SecretError(KIND_USAGE, "The --from-file file could not be read.") from None
+    finally:
+        _close(fd)  # a read-only descriptor: a failed close must not replace a refusal
+    try:
+        parsed = json.loads(b"".join(chunks).decode("utf-8"), object_pairs_hook=_unique_pairs)
+    except SecretError:
+        raise
+    except UnicodeDecodeError:
+        raise SecretError(KIND_USAGE, "The --from-file file is not UTF-8 text.") from None
+    except json.JSONDecodeError as exc:
+        raise SecretError(
+            KIND_USAGE,
+            f"The --from-file file is not valid JSON (line {exc.lineno}, column {exc.colno}).",
+            hint='It must look like {"password": "..."}: one object of field name to value.',
+        ) from None
+    except RecursionError, ValueError:
+        raise SecretError(KIND_USAGE, "The --from-file file is not valid JSON.") from None
+    if not isinstance(parsed, dict) or not parsed:
+        raise SecretError(
+            KIND_USAGE,
+            "The --from-file file must hold one JSON object with at least one field.",
+            hint='It must look like {"password": "..."}: one object of field name to value.',
+        )
+    if len(parsed) > FILE_MAX_FIELDS:
+        raise SecretError(
+            KIND_USAGE, f"The --from-file file has more than {FILE_MAX_FIELDS} fields."
+        )
+    for value in parsed.values():
+        if not isinstance(value, str):
+            raise SecretError(KIND_USAGE, "Every value in the --from-file file must be a string.")
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            raise SecretError(
+                KIND_USAGE,
+                "A value in the --from-file file is not valid text (a lone surrogate escape).",
+            ) from None
+        if not value.strip():
+            raise SecretError(KIND_USAGE, "A field value in the --from-file file is empty.")
+    return SecretFile(
+        digest=hashlib.sha256(b"".join(chunks)).hexdigest(),
+        fields=tuple((str(name), str(value)) for name, value in parsed.items()),
+        identity=identity,
+        path=target,
     )
 
 
@@ -1035,6 +1289,7 @@ def run_sync(
     raise payload
 
 
+_CHANGED = "is no longer what was read (it changed), so it was left alone"
 _CLEAR_SCRIPT = """
 ObjC.import('AppKit');
 ObjC.import('Foundation');
@@ -1056,6 +1311,7 @@ _SESSION_ERRORS = frozenset(
 )
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _FIELD_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9 _.-]{0,63}$")
+_MISSING = "is no longer at that path (if it was renamed, the renamed file still holds the values)"
 _REFERENCE = re.compile(r"^op://([^/?#]+)/([^/?#]+)/([^/?#]+)(?:/([^/?#]+))?(?:\?[^#]*)?$")
 _T = TypeVar("_T")
 _WRITE_SCRIPT = """
@@ -1156,6 +1412,15 @@ async def _client(config: BlumkinConfig, factory: ClientFactory | None) -> Any:
     return await _connect(config)
 
 
+def _close(fd: int) -> bool:
+    """Close ``fd``; whether it worked (close can report a deferred I/O error, never retried)."""
+    try:
+        os.close(fd)
+    except OSError:
+        return False
+    return True
+
+
 async def _connect(config: BlumkinConfig) -> Any:
     """Authenticate with the SDK: the service account token, else the desktop app."""
     try:
@@ -1204,6 +1469,59 @@ def _field_id(name: str, category: str, index: int) -> str:
         return DEFAULT_FIELD
     slug = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
     return slug or f"field_{index}"
+
+
+def _has_acl(path: str) -> bool:
+    """Whether ``path`` carries an access control list.
+
+    Python has no ACL API, so ``ls`` is asked. On macOS ``ls -lde`` prints each ACL entry on its
+    own line (``0: user:...``); the trailing ``+`` of ``ls -l`` is not used there because a file
+    with extended attributes shows ``@`` instead and would hide an ACL. Elsewhere the ``+`` is
+    the marker. Unable to ask counts as an ACL: refuse, not guess.
+    """
+    macos = sys.platform == "darwin"
+    try:
+        done = subprocess.run(
+            ["/bin/ls", "-lde" if macos else "-ld", "--", path],
+            capture_output=True,
+            check=False,
+            timeout=5,
+        )
+    except OSError, subprocess.SubprocessError:
+        return True
+    # Bytes, decoded without ever failing: a file name that is not UTF-8 must not stop the check.
+    lines = done.stdout.decode("utf-8", errors="surrogateescape").splitlines()
+    if done.returncode != 0 or not lines or not lines[0].strip():
+        return True
+    if macos:
+        return any(re.match(r"^\s*\d+: ", line) for line in lines[1:])
+    return lines[0].split(None, 1)[0].endswith("+")
+
+
+def _holds_what_was_read(fd: int, file: SecretFile) -> bool:
+    """Whether the open file is the one that was read: same device, inode, links and content."""
+    try:
+        info = os.fstat(fd)
+        if (info.st_dev, info.st_ino) != file.identity or not stat.S_ISREG(info.st_mode):
+            return False
+        if info.st_nlink != 1 or info.st_size > FILE_MAX_BYTES:
+            return False
+        content = os.pread(fd, FILE_MAX_BYTES + 1, 0)
+    except OSError:
+        return False
+    return hashlib.sha256(content).hexdigest() == file.digest
+
+
+def _in_git_tree(folder: str) -> bool:
+    """Whether ``folder`` or any parent holds a ``.git`` entry (a repository or a worktree)."""
+    current = folder
+    while True:
+        if os.path.lexists(os.path.join(current, ".git")):
+            return True
+        parent = os.path.dirname(current)
+        if parent == current:
+            return False
+        current = parent
 
 
 def _interrupted(cleared: str) -> SecretError:
@@ -1532,6 +1850,50 @@ def _is_transport_error(exc: Exception) -> bool:
     )
 
 
+def _show_put_plan(
+    tty: Tty,
+    *,
+    vault: str,
+    title: str,
+    category: str,
+    names: Sequence[str],
+    source: str | None = None,
+) -> None:
+    """Print what `put` will create: names only, never a value."""
+    tty.write("")
+    tty.write("About to create a NEW 1Password item (an existing item is never changed):")
+    tty.write(f"  vault:    {vault}")
+    tty.write(f"  title:    {title.strip()}")
+    tty.write(f"  category: {category}")
+    tty.write(f"  fields:   {', '.join(names)}  (concealed)")
+    if source is not None:
+        tty.write(f"  values:   from {source}")
+
+
+def _still_the_file(file: SecretFile) -> bool:
+    """Whether the path still names the file that was read, with the content that was read."""
+    try:
+        fd = os.open(file.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return True  # nothing there to protect; the caller reports it as already gone
+    except OSError:
+        return False
+    try:
+        info = os.fstat(fd)
+        if (info.st_dev, info.st_ino) != file.identity or not stat.S_ISREG(info.st_mode):
+            return False
+        if info.st_nlink != 1:  # a hard link made since the file was read
+            return False
+        if info.st_size > FILE_MAX_BYTES:
+            return False
+        content = os.read(fd, FILE_MAX_BYTES + 1)
+    except OSError:
+        return False
+    finally:
+        _close(fd)
+    return hashlib.sha256(content).hexdigest() == file.digest
+
+
 def _unknown_link() -> SecretError:
     """A share whose reply never came: a link may exist, and a retry could make a second one."""
     return SecretError(
@@ -1552,6 +1914,18 @@ def _text(value: Any) -> str:
 def _tool_env() -> dict[str, str]:
     """The environment for the pasteboard tool: blumkin's own sign-in token is left out."""
     return {key: value for key, value in os.environ.items() if key != ENV_TOKEN}
+
+
+def _unique_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """JSON object hook that refuses a repeated key (a repeat would silently drop a value)."""
+    seen: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in seen:
+            raise SecretError(
+                KIND_USAGE, "The --from-file file repeats a field name (the name is not shown)."
+            )
+        seen[key] = value
+    return seen
 
 
 def _variants(value: str) -> set[bytes]:

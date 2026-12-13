@@ -4246,12 +4246,14 @@ Examples:
   blumkin secret put --vault Engineering --title "deploy key"
 \b
   blumkin secret put --vault Engineering --title "api" --field token --field secret
+\b
+  blumkin secret put --vault Engineering --title "bnsf" --from-file /tmp/handover/bnsf.json
 
-Run it yourself at a terminal. It shows the vault, title and field names (never a value), asks
-you to type yes, then asks for each value twice without echo. It creates a NEW item and never
-overwrites one. A value is never read from an argument, a file, a pipe or stdin, so an agent
-cannot run it: ask the user to run it in their own terminal window. The vault must be listed in the
-profile's `onepassword_vaults`, spelled exactly as given here.
+Run it yourself at a terminal (an agent cannot): it creates a NEW item in a vault listed in
+`onepassword_vaults`.
+--from-file reads a private JSON object of field name to value (no --field, no second entry) and
+then deletes it.
+The file checks, cleanup limits and APFS/SSD caveat are in the README.
 """
 
 SECRET_RUN_EPILOG = """
