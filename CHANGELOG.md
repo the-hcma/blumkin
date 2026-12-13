@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.21.0](https://github.com/the-hcma/blumkin/compare/blumkin-v1.20.0...blumkin-v1.21.0) (2026-12-13)
+
+
+### Features
+
+* **ledger:** one receipt tracks several supporting files with --also… ([#970](https://github.com/the-hcma/blumkin/issues/970)) ([42f490a](https://github.com/the-hcma/blumkin/commit/42f490a6aab0ef5a1e034ba83a96d9db673e33ec))
+* **mcp:** register the MCP server with Grok and retire the Cursor ag… ([#965](https://github.com/the-hcma/blumkin/issues/965)) ([27ad6a3](https://github.com/the-hcma/blumkin/commit/27ad6a339ec4277a130bdfa94b32a0943585bedf))
+* **onepassword:** manage users through the OAuth Users API ([#958](https://github.com/the-hcma/blumkin/issues/958)) ([#969](https://github.com/the-hcma/blumkin/issues/969)) ([779fbb8](https://github.com/the-hcma/blumkin/commit/779fbb80cfd317c5f30dd6a14bc94515bdbd4f2a))
+* **secret:** run commands with 1Password secrets masked, create items and copy by hand ([#957](https://github.com/the-hcma/blumkin/issues/957)) ([#962](https://github.com/the-hcma/blumkin/issues/962)) ([ed2e4dc](https://github.com/the-hcma/blumkin/commit/ed2e4dcdff6369eb430efe263146153beb38dc2d))
+* **secret:** share a 1Password item with verified recipients by link ([#956](https://github.com/the-hcma/blumkin/issues/956)) ([#967](https://github.com/the-hcma/blumkin/issues/967)) ([5c1b1a1](https://github.com/the-hcma/blumkin/commit/5c1b1a13bdbca6abaca8af6d2dcb723301d4aa0e))
+
+
+### Bug Fixes
+
+* **browser:** file-input probe follows slots and samples clip-paths; … ([#968](https://github.com/the-hcma/blumkin/issues/968)) ([680036d](https://github.com/the-hcma/blumkin/commit/680036dc452a398f1eb8aa5cd8662461a0a3bfa1))
+* **channel:** a taken channel name says so; channel posts report their reactions and mentions ([#960](https://github.com/the-hcma/blumkin/issues/960), [#961](https://github.com/the-hcma/blumkin/issues/961)) ([#963](https://github.com/the-hcma/blumkin/issues/963)) ([8462e8e](https://github.com/the-hcma/blumkin/commit/8462e8e33713d3e419f44bec86ac10965fbd5cc9))
+* **skill:** ask the user for the 1Password account id when it is missing ([#972](https://github.com/the-hcma/blumkin/issues/972)) ([eb5accd](https://github.com/the-hcma/blumkin/commit/eb5accd4349d9209adcd816844cc1c2e4dd18044))
+
 ## [1.20.0](https://github.com/the-hcma/blumkin/compare/blumkin-v1.19.0...blumkin-v1.20.0) (2026-12-12)
 
 
