@@ -4254,8 +4254,9 @@ _MATCH_INFO_JS = (
 #: into view there, so from then on that scroller's own box stands for the input on that axis;
 #: a clipping ancestor narrows the box to what it leaves, so the next one is judged against that.
 #: A `clip-path` on the input or an ancestor hides it only when it leaves nothing of the input
-#: to see, so it is asked where the page hands a click at the centre and the four corners (just
-#: inside) of the part of the input the ancestors leave (a clipped-out part gets none): the
+#: to see, so it is asked where the page hands a click at the four corners (just inside) and the
+#: centres of a ten-by-ten grid over the part of the input the ancestors leave (a clipped-out
+#: part gets none; a visible sliver thinner than a tenth of the input can still be missed): the
 #: input, its label, or something inside either at any of them means it is seen; with none of
 #: those points inside the viewport that cannot be asked, so a clipped input there counts as out
 #: of sight (a warning to check, never a silent pass). The walk climbs out of an open shadow
@@ -4305,9 +4306,11 @@ _UPLOAD_INFO_JS = (
     "const hi = [Math.min(r.right, bx[1]), Math.min(r.bottom, by[1])]; "
     "if (hi[0] <= lo[0] || hi[1] <= lo[1]) { lo[0] = r.left; lo[1] = r.top; "
     "hi[0] = r.right; hi[1] = r.bottom; } "
-    "const mid = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2]; "
-    "const spots = [mid, [lo[0] + 1, lo[1] + 1], [hi[0] - 1, lo[1] + 1], "
+    "const spots = [[lo[0] + 1, lo[1] + 1], [hi[0] - 1, lo[1] + 1], "
     "[lo[0] + 1, hi[1] - 1], [hi[0] - 1, hi[1] - 1]]; "
+    "for (let i = 0; i < 10; i++) { for (let j = 0; j < 10; j++) { "
+    "spots.push([lo[0] + (hi[0] - lo[0]) * (i + 0.5) / 10, "
+    "lo[1] + (hi[1] - lo[1]) * (j + 0.5) / 10]); } } "
     "const root = e.getRootNode(); "
     "const seen = (x, y) => { if (x < 0 || y < 0 || x >= window.innerWidth "
     "|| y >= window.innerHeight) return false; "

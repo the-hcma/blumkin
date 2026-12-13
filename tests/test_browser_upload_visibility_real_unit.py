@@ -64,6 +64,8 @@ _PAGE = """
 <div style="clip-path: polygon(0 0, 100% 0, 100% 40%, 0 40%, 0 60%, 100% 60%, 100% 100%, 0 100%);
   width: 200px">
   <input id="path-band" type="file" style="width: 200px; height: 40px"></div>
+<div style="clip-path: polygon(0 20%, 100% 20%, 100% 40%, 0 40%); width: 200px">
+  <input id="path-inner-band" type="file" style="width: 200px; height: 100px"></div>
 <div id="slot-host-faded"><input id="slotted-faded" type="file"></div>
 <div id="slot-host-plain"><input id="slotted-plain" type="file"></div>
 <div id="slot-host-nested"><input id="slotted-nested" type="file"></div>
@@ -124,6 +126,7 @@ _PAGE = """
         ("path-whole", False),  # a clip-path that leaves the whole input
         ("path-side", False),  # a clip-path that cuts the centre but leaves the right 40%
         ("path-band", False),  # a band cut out of the middle leaves the top and bottom edges
+        ("path-inner-band", False),  # only a band between 20% and 40% of the height is left
         ("slotted-faded", True),  # slotted under an opacity-0 wrapper inside the shadow root
         ("slotted-plain", False),  # slotted, nothing hiding it
         ("slotted-nested", True),  # slotted into a box in the shadow root that cuts it off
