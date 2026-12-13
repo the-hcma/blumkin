@@ -291,6 +291,24 @@ def test_app_secret_still_vaulted_propagates_a_backend_failure(
     assert not app_secrets.app_secret_still_vaulted(cfg, "onepassword_users_client_id")
 
 
+def test_app_secret_mutation_pending_sees_an_abandoned_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    cfg = _load(tmp_path, monkeypatch)
+    account = app_secrets._account(cfg, "onepassword_users_client_id")
+    release = threading.Event()
+    thread = threading.Thread(target=release.wait, daemon=True)
+    thread.start()
+    monkeypatch.setitem(secret_store._pending_mutations, account, thread)
+    assert app_secrets.app_secret_mutation_pending(cfg, "onepassword_users_client_id")
+    assert not app_secrets.app_secret_mutation_pending(cfg, "onepassword_users_client_secret")
+    release.set()
+    thread.join(timeout=2)
+    assert not app_secrets.app_secret_mutation_pending(cfg, "onepassword_users_client_id")
+
+
 def test_account_namespace_is_distinct_per_kind_and_never_collides_with_grants(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

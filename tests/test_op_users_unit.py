@@ -110,6 +110,32 @@ def test_403_says_other_causes_too(server: _Server) -> None:
     assert "last owner" in _run("list").output
 
 
+def test_a_first_chunk_that_arrives_after_the_limit_is_cut_off(server: _Server) -> None:
+    clock = [0.0]
+
+    class _Late(httpx.SyncByteStream):
+        def __iter__(self):  # type: ignore[no-untyped-def]
+            clock[0] += 31.0  # the first chunk comes after the 30 second limit
+            yield b"{}"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/oauth/token":
+            return httpx.Response(200, json={"access_token": _TOKEN, "expires_in": 900})
+        return httpx.Response(200, stream=_Late())
+
+    client = op_users.UsersClient(
+        "https://api.1password.com",
+        _ACCOUNT,
+        op_users.Credentials(_ID, _SECRET),
+        monotonic=lambda: clock[0],
+        sleep=lambda _s: None,
+        transport=httpx.MockTransport(handler),
+    )
+    with pytest.raises(op_secrets.SecretError) as caught:
+        client.get_user("U1")
+    assert "did not answer in time" in caught.value.message
+
+
 def test_a_reply_that_is_too_large_is_cut_off(
     server: _Server, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -155,8 +181,8 @@ def test_a_retry_that_would_run_past_the_budget_is_not_taken(server: _Server) ->
 
     def slow_429(request: httpx.Request) -> httpx.Response | None:
         if request.url.path.endswith("/users"):
-            clock[0] += op_users.TOTAL_BUDGET_SECONDS  # the request used up the whole budget
-            return httpx.Response(429, headers={"Retry-After": "1"}, json={})
+            # the reply arrives whole, and the request has then used up the whole budget
+            return _reply_then_spend(clock, 429, {}, headers={"Retry-After": "1"})
         return None
 
     server.overrides.append(slow_429)
@@ -185,6 +211,25 @@ def test_ambiguous_email_refuses_before_any_prompt(
     assert result.exit_code == EXIT_USAGE
     assert "U1" in result.output and "U9" in result.output
     assert person.prompts == [] and server.calls("POST") == []
+
+
+def test_an_abandoned_write_still_pending_makes_the_restore_incomplete(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A keychain write that timed out may land after the rollback has read the slot back, so
+    the old pair cannot be called restored while it is outstanding (issue #958 review)."""
+    old = {op_users.KEYCHAIN_CLIENT_ID: "old-id", op_users.KEYCHAIN_CLIENT_SECRET: "old-secret"}
+    vault = _Vault(old, fail_on=op_users.KEYCHAIN_CLIENT_SECRET)
+    vault.install(monkeypatch)
+    monkeypatch.setattr(
+        op_users.app_secrets,
+        "app_secret_mutation_pending",
+        lambda _c, kind: kind == op_users.KEYCHAIN_CLIENT_ID,
+    )
+    _typed(monkeypatch)
+    result = _run("set-credentials")
+    assert result.exit_code == EXIT_OTHER and "could not be fully put back" in result.output
+    _no_secret(result.output)
 
 
 def test_bad_identifier_is_not_echoed(server: _Server) -> None:
@@ -493,6 +538,18 @@ def test_no_op_asks_nothing(server: _Server, monkeypatch: pytest.MonkeyPatch) ->
     assert person.prompts == [] and server.calls("POST") == []
 
 
+def test_no_pending_write_leaves_a_clean_restore(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = {op_users.KEYCHAIN_CLIENT_ID: "old-id", op_users.KEYCHAIN_CLIENT_SECRET: "old-secret"}
+    vault = _Vault(old, fail_on=op_users.KEYCHAIN_CLIENT_SECRET)
+    vault.install(monkeypatch)
+    monkeypatch.setattr(op_users.app_secrets, "app_secret_mutation_pending", lambda _c, _k: False)
+    _typed(monkeypatch)
+    result = _run("set-credentials")
+    assert "could not be fully put back" not in result.output and vault.items == old
+
+
 def test_no_request_starts_after_the_budget_is_spent(server: _Server) -> None:
     clock = [0.0]
     seen: list[int] = []
@@ -500,8 +557,7 @@ def test_no_request_starts_after_the_budget_is_spent(server: _Server) -> None:
     def spend_then_reject(request: httpx.Request) -> httpx.Response | None:
         if request.url.path.endswith("/users") and not seen:
             seen.append(1)
-            clock[0] += op_users.TOTAL_BUDGET_SECONDS
-            return httpx.Response(401, json={"code": "unauthenticated", "message": "m"})
+            return _reply_then_spend(clock, 401, {"code": "unauthenticated", "message": "m"})
         return None
 
     server.overrides.append(spend_then_reject)
@@ -889,8 +945,7 @@ def test_the_budget_error_on_a_change_says_nothing_was_changed(
 
     def spend_then_reject(request: httpx.Request) -> httpx.Response | None:
         if request.url.path.endswith(":suspend"):
-            clock[0] += op_users.TOTAL_BUDGET_SECONDS
-            return httpx.Response(401, json={"code": "unauthenticated", "message": "m"})
+            return _reply_then_spend(clock, 401, {"code": "unauthenticated", "message": "m"})
         return None
 
     server.overrides.append(spend_then_reject)
@@ -1167,6 +1222,20 @@ def _read_with_retry_after(server: _Server, value: str, status: int) -> list[flo
     except op_secrets.SecretError:
         waits.append(-1.0)  # gave up instead of retrying
     return waits
+
+
+def _reply_then_spend(
+    clock: list[float], status: int, payload: dict[str, Any], headers: dict[str, str] | None = None
+) -> httpx.Response:
+    """A reply that arrives whole, after which the command's whole time budget is spent."""
+    body = json.dumps(payload).encode()
+
+    class _Stream(httpx.SyncByteStream):
+        def __iter__(self):  # type: ignore[no-untyped-def]
+            yield body
+            clock[0] += op_users.TOTAL_BUDGET_SECONDS
+
+    return httpx.Response(status, headers=headers, stream=_Stream())
 
 
 def _run(*args: str) -> Any:

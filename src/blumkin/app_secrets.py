@@ -153,6 +153,18 @@ def write_app_secret(cfg: BlumkinConfig, kind: AppSecretKind, value: str) -> Non
         raise SecretWriteError(f"could not write {kind} to the OS keychain: {exc}") from exc
 
 
+def app_secret_mutation_pending(cfg: BlumkinConfig, kind: AppSecretKind) -> bool:
+    """Whether a keychain write or delete for ``kind`` timed out and may still land.
+
+    The keychain call that timed out cannot be cancelled: its thread is registered by
+    ``secret_store`` and can change the entry after the caller has given up and read it back.
+    """
+    account = _account(cfg, kind)
+    with secret_store._pending_mutation_lock:
+        thread = secret_store._pending_mutations.get(account)
+    return thread is not None and thread.is_alive()
+
+
 def app_secret_still_vaulted(cfg: BlumkinConfig, kind: AppSecretKind) -> bool:
     """Whether ``kind`` is in the OS keychain right now, whatever ``token_storage`` says.
 

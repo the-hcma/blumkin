@@ -277,8 +277,8 @@ class UsersClient:
         """One request whose whole response must arrive within the time limit.
 
         HTTPX's timeouts bound each wait, not the total, so a peer that sends a chunk every few
-        seconds could run on for ever. The body is read in pieces against a clock, and a slow or
-        oversized reply is cut off as a timeout.
+        seconds could run on for ever. The body is read in pieces against a clock, and a late,
+        slow or oversized reply is cut off as a timeout.
         """
         limit = min(deadline, self._monotonic() + REQUEST_TIMEOUT_SECONDS)
         with self._http.stream(
@@ -286,9 +286,9 @@ class UsersClient:
         ) as streamed:
             body = bytearray()
             for chunk in streamed.iter_bytes():
-                # More data after the limit is a reply that is still dribbling in; a reply that
-                # is already whole when the limit passes is kept (the next request is refused).
-                if body and self._monotonic() >= limit:
+                # A chunk that arrives after the limit, the first one included, is a reply that
+                # came too late. A reply with no body at all has nothing to check.
+                if self._monotonic() >= limit:
                     raise httpx.ReadTimeout("response too slow")
                 body.extend(chunk)
                 if len(body) > MAX_RESPONSE_BYTES:
@@ -729,7 +729,8 @@ def _restore(config: BlumkinConfig, kinds: tuple[Any, ...], previous: list[str |
 
     A normal return from the keychain is not proof either (a delete it refused can look like
     success), so every slot is read back: a value that differs, or a slot that cannot be read,
-    counts as not restored. A slot that was empty and is empty again is fine.
+    counts as not restored, and so does a slot with a keychain write still outstanding after a
+    timeout (it may land later). A slot that was empty and is empty again is fine.
     """
     stuck = False
     for kind, old in zip(kinds, previous, strict=True):
@@ -744,6 +745,10 @@ def _restore(config: BlumkinConfig, kinds: tuple[Any, ...], previous: list[str |
             if _vaulted_value(config, kind) != old:
                 stuck = True
         except Exception:
+            stuck = True
+        # A write the keychain abandoned on a timeout may still land after this read-back, so
+        # the slot cannot be called restored while one is outstanding.
+        if app_secrets.app_secret_mutation_pending(config, kind):
             stuck = True
     return stuck
 
