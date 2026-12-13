@@ -548,8 +548,9 @@ def record_item(
         entry = _item_entry(kind, item, state, previous, model_version, sha256, low_confidence)
         attach = {"event": "attach", "item": item, "kind": kind.value, "also_sha256": list(also)}
         # A new item is written first and the files after it; for one that is already staged the
-        # files go first, since they attach only while it is staged. A crash between the two
-        # leaves a staged receipt that can be staged again with its files.
+        # files go first, since they attach only while it is staged. A crash between the
+        # two leaves a staged receipt that takes its files at its next move (`record filled`,
+        # `apply` or `verify`).
         if attaching and previous is not None:
             _append(journal, attach)
         _append(journal, entry)

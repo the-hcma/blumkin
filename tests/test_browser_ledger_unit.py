@@ -1400,23 +1400,50 @@ def test_an_older_blumkin_cannot_read_a_journal_that_holds_supporting_files(
     assert events == ["begin", "item", "attach"]
 
 
-@pytest.mark.parametrize("bad", ["notalist", [_SHA], [_PAID, _PAID], ["xyz"]])
-def test_a_journal_entry_with_a_bad_also_sha256_is_a_damaged_journal(
-    tmp_path: Path, bad: Any
-) -> None:
-    begin_instance(tmp_path, "expense-report", "trip")
+def _attach_line(tmp_path: Path, item: str, files: Any, kind: str = "receipt") -> None:
     path = _journal(tmp_path, "expense-report", "trip")
-    entry = {
-        "event": "item",
-        "item": "r1",
-        "kind": "receipt",
-        "model_version": None,
-        "sha256": _SHA,
-        "state": "staged",
-        "also_sha256": bad,
-    }
+    entry = {"event": "attach", "item": item, "kind": kind, "also_sha256": files}
+    entry["at"] = "2026-12-13T00:00:00Z"
     with path.open("a") as handle:
         handle.write(json.dumps(entry) + "\n")
-        handle.write(json.dumps({"event": "note"}) + "\n")  # not the last line: it must parse
+        handle.write(json.dumps({"event": "expect", "expected": {}, "at": entry["at"]}) + "\n")
+
+
+@pytest.mark.parametrize(
+    "files",
+    ["notalist", [], [_SHA], [_PAID, _PAID], ["xyz"]],
+    ids=["str", "empty", "primary", "dup", "bad"],
+)
+def test_a_bad_attach_entry_is_a_damaged_journal(tmp_path: Path, files: Any) -> None:
+    begin_instance(tmp_path, "expense-report", "trip")
+    _stage_with(tmp_path, "r1", ())
+    _attach_line(tmp_path, "r1", files)
+    with pytest.raises(LedgerJournalError):
+        instance_status(tmp_path, "expense-report", "trip")
+
+
+def test_an_attach_for_a_day_a_filled_item_or_a_second_list_is_a_damaged_journal(
+    tmp_path: Path,
+) -> None:
+    begin_instance(tmp_path, "expense-report", "trip")
+    record_item(tmp_path, "expense-report", "trip", ItemKind.DAY, "2026-01-05", ItemState.STAGED)
+    _attach_line(tmp_path, "2026-01-05", [_PAID], kind="day")
+    with pytest.raises(LedgerJournalError):
+        instance_status(tmp_path, "expense-report", "trip")
+
+
+def test_an_attach_after_the_item_moved_on_is_a_damaged_journal(tmp_path: Path) -> None:
+    begin_instance(tmp_path, "expense-report", "trip")
+    _stage_with(tmp_path, "r1", ())
+    record_item(tmp_path, "expense-report", "trip", ItemKind.RECEIPT, "r1", ItemState.FILLED)
+    _attach_line(tmp_path, "r1", [_PAID])
+    with pytest.raises(LedgerJournalError):
+        instance_status(tmp_path, "expense-report", "trip")
+
+
+def test_a_second_attach_is_a_damaged_journal(tmp_path: Path) -> None:
+    begin_instance(tmp_path, "expense-report", "trip")
+    _stage_with(tmp_path, "r1", (_PAID,))
+    _attach_line(tmp_path, "r1", ["12ab34cd" * 8])
     with pytest.raises(LedgerJournalError):
         instance_status(tmp_path, "expense-report", "trip")
