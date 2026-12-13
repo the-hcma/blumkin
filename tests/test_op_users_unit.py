@@ -1,0 +1,659 @@
+"""`blumkin onepassword users` against a fake HTTP layer (issue #958).
+
+Nothing here reaches 1Password: the HTTP transport is an in-memory fake, and the client id,
+secret and tokens are obvious placeholders. The rule behind the feature: none of them is ever
+printed, put in JSON or included in an error, and suspend/reactivate need a person at a terminal.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from click.testing import CliRunner
+
+from blumkin import op_secrets, op_users
+from blumkin.cli import main
+from blumkin.config import load_config
+from blumkin.exit_codes import EXIT_AUTH, EXIT_NOT_FOUND, EXIT_OTHER, EXIT_USAGE
+
+_ACCOUNT = "WX52YXL2MVEPBK43P3R4XMWKXI"
+_ID = "fake-client-id-not-real"
+_SECRET = "fake-client-secret/not+real"
+_TOKEN = "fake-access-token-not-real"
+_ALEX = {"id": "U1", "email": "alex@example.com", "display_name": "Alex", "state": "ACTIVE"}
+_SAM = {"id": "U2", "email": "sam@example.com", "display_name": "Sam", "state": "SUSPENDED"}
+_PENDING = {"id": "U3", "email": "pat@example.com", "display_name": "Pat"}
+
+
+class _Server:
+    """A fake Users API: records every request, answers from a handler or the defaults."""
+
+    def __init__(self, users: list[dict[str, Any]] | None = None, *, page: int = 100) -> None:
+        self.users = [dict(u) for u in (users if users is not None else [_ALEX, _SAM])]
+        self.page = page
+        self.requests: list[httpx.Request] = []
+        self.overrides: list[Callable[[httpx.Request], httpx.Response | None]] = []
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        for override in self.overrides:
+            reply = override(request)
+            if reply is not None:
+                return reply
+        path = request.url.path
+        if path == "/v1/oauth/token":
+            return httpx.Response(200, json={"access_token": _TOKEN, "expires_in": 900})
+        base = f"/v1/accounts/{_ACCOUNT}/users"
+        if request.method == "GET" and path == base:
+            start = int(request.url.params.get("page_token") or 0)
+            chunk = self.users[start : start + self.page]
+            body: dict[str, Any] = {"results": chunk}
+            if start + self.page < len(self.users):
+                body["next_page_token"] = str(start + self.page)
+            return httpx.Response(200, json=body)
+        for user in self.users:
+            if path == f"{base}/{user['id']}":
+                return httpx.Response(200, json=user)
+            if path == f"{base}/{user['id']}:suspend":
+                user["state"] = "SUSPENDED"
+                return httpx.Response(200, json=user)
+            if path == f"{base}/{user['id']}:reactivate":
+                user["state"] = "ACTIVE"
+                return httpx.Response(200, json=user)
+        return httpx.Response(404, json={"code": "not_found", "message": "no"})
+
+    def calls(self, method: str) -> list[httpx.Request]:
+        return [r for r in self.requests if r.method == method and r.url.path != "/v1/oauth/token"]
+
+
+class _Person:
+    """A scripted person at a terminal."""
+
+    def __init__(self, answer: str = "alex@example.com") -> None:
+        self.answer = answer
+        self.prompts: list[str] = []
+        self.shown: list[str] = []
+
+    def tty(self) -> op_secrets.Tty:
+        def ask(prompt: str) -> str:
+            self.prompts.append(prompt)
+            return self.answer
+
+        return op_secrets.Tty(ask=ask, ask_hidden=ask, write=self.shown.append)
+
+
+@pytest.fixture
+def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Server:
+    monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "config.toml").write_text(
+        f'[profiles.default]\nclient_id = "abc"\nonepassword_users_account_id = "{_ACCOUNT}"\n'
+    )
+    monkeypatch.setenv(op_users.ENV_CLIENT_ID, _ID)
+    monkeypatch.setenv(op_users.ENV_CLIENT_SECRET, _SECRET)
+    fake = _Server()
+    real = op_users.UsersClient
+
+    def build(config: Any, credentials: Any, **_kw: Any) -> op_users.UsersClient:
+        base, account = op_users.settings(config)
+        return real(
+            base,
+            account,
+            credentials,
+            sleep=lambda _s: None,
+            transport=httpx.MockTransport(fake.handle),
+        )
+
+    monkeypatch.setattr(op_users, "build_client", build)
+    return fake
+
+
+def _run(*args: str) -> Any:
+    return CliRunner().invoke(main, ["onepassword", "users", *args])
+
+
+def _person(monkeypatch: pytest.MonkeyPatch, person: _Person | None) -> None:
+    monkeypatch.setattr(
+        op_secrets, "real_tty", lambda **_kw: person.tty() if person is not None else None
+    )
+
+
+def _config_for(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, base_url: str) -> Any:
+    monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "config.toml").write_text(
+        f'[profiles.default]\nclient_id = "abc"\nonepassword_users_account_id = "{_ACCOUNT}"\n'
+        f'onepassword_users_base_url = "{base_url}"\n'
+    )
+    return load_config()
+
+
+def _no_secret(*texts: str) -> None:
+    for text in texts:
+        for value in (_ID, _SECRET, _TOKEN, base64.b64encode(f"{_ID}:{_SECRET}".encode()).decode()):
+            assert value not in text
+
+
+def test_token_request_shape(server: _Server) -> None:
+    result = _run("list")
+    assert result.exit_code == 0, result.output
+    token = server.requests[0]
+    assert (token.method, token.url.path) == ("POST", "/v1/oauth/token")
+    assert token.url.host == "api.1password.com"
+    expected = "Basic " + base64.b64encode(f"{_ID}:{_SECRET}".encode()).decode()
+    assert token.headers["Authorization"] == expected
+    assert token.headers["Content-Type"] == "application/x-www-form-urlencoded"
+    assert token.content == b"grant_type=client_credentials"
+    assert token.headers["User-Agent"].startswith("blumkin/")
+    api = server.requests[1]
+    assert api.headers["Authorization"] == f"Bearer {_TOKEN}"
+
+
+def test_list_shows_users_and_never_secrets(server: _Server) -> None:
+    result = _run("list")
+    assert "alex@example.com  Alex  ACTIVE  U1" in result.output
+    assert "sam@example.com  Sam  SUSPENDED  U2" in result.output
+    _no_secret(result.output)
+    as_json = _run("list", "--json")
+    assert [u["email"] for u in json.loads(as_json.output)["users"]] == [
+        "alex@example.com",
+        "sam@example.com",
+    ]
+    _no_secret(as_json.output)
+
+
+def test_list_state_filter_and_unspecified(server: _Server) -> None:
+    server.users.append(dict(_PENDING))
+    result = _run("list", "--state", "suspended")
+    assert "sam@example.com" in result.output and "alex@example.com" not in result.output
+    assert "UNSPECIFIED" in _run("list").output
+
+
+def test_list_follows_page_tokens(server: _Server) -> None:
+    server.page = 1
+    server.users = [dict(_ALEX), dict(_SAM), dict(_PENDING)]
+    result = _run("list")
+    assert all(e in result.output for e in ("alex@", "sam@", "pat@"))
+    lists = server.calls("GET")
+    assert [r.url.params.get("page_token") for r in lists] == [None, "1", "2"]
+    assert lists[0].url.params["max_page_size"] == "1000"
+    assert "max_page_size" not in lists[1].url.params
+
+
+def test_one_token_is_reused_in_memory(server: _Server) -> None:
+    client = op_users.UsersClient(
+        "https://api.1password.com",
+        _ACCOUNT,
+        op_users.Credentials(_ID, _SECRET),
+        transport=httpx.MockTransport(server.handle),
+    )
+    client.list_users()
+    client.get_user("U1")
+    assert sum(r.url.path == "/v1/oauth/token" for r in server.requests) == 1
+    assert _SECRET not in repr(client) and _SECRET not in repr(op_users.Credentials(_ID, _SECRET))
+
+
+def test_expired_token_is_renewed_once(server: _Server) -> None:
+    seen: list[str] = []
+
+    def reject_first(request: httpx.Request) -> httpx.Response | None:
+        if request.url.path.endswith("/users") and not seen:
+            seen.append("x")
+            return httpx.Response(401, json={"code": "unauthenticated", "message": "m"})
+        return None
+
+    server.overrides.append(reject_first)
+    result = _run("list")
+    assert result.exit_code == 0, result.output
+    assert sum(r.url.path == "/v1/oauth/token" for r in server.requests) == 2
+
+
+def test_get_by_email_and_by_id(server: _Server) -> None:
+    by_email = _run("get", "ALEX@example.com", "--json")
+    assert json.loads(by_email.output)["user"]["id"] == "U1"
+    by_id = _run("get", "U2")
+    assert "sam@example.com" in by_id.output
+
+
+def test_get_unknown_email_is_not_found(server: _Server) -> None:
+    result = _run("get", "nobody@example.com")
+    assert result.exit_code == EXIT_NOT_FOUND
+    assert "nobody@example.com" not in result.output
+
+
+def test_bad_identifier_is_not_echoed(server: _Server) -> None:
+    result = _run("get", "postgres://u:hunter2@h/db")
+    assert result.exit_code == EXIT_USAGE
+    assert "hunter2" not in result.output
+    assert server.requests == []
+
+
+def test_403_names_the_scope(server: _Server) -> None:
+    server.overrides.append(
+        lambda r: (
+            httpx.Response(403, json={"code": "permission_denied", "message": "m"})
+            if r.url.path.endswith(":suspend")
+            else None
+        )
+    )
+    result = _run("list")
+    assert result.exit_code == 0
+    client = op_users.UsersClient(
+        "https://api.1password.com",
+        _ACCOUNT,
+        op_users.Credentials(_ID, _SECRET),
+        transport=httpx.MockTransport(server.handle),
+    )
+    with pytest.raises(op_secrets.SecretError) as caught:
+        client.change_state("U1", op_users.ACTION_SUSPEND)
+    assert "users.suspend" in caught.value.message
+    assert "lacks the `users.suspend` scope" in caught.value.message
+    assert "create an app with it" in caught.value.message
+    assert caught.value.kind == op_secrets.KIND_AUTH
+
+
+def test_403_on_read_names_view_scope(server: _Server) -> None:
+    server.overrides.append(
+        lambda r: (
+            httpx.Response(403, json={"code": "permission_denied", "message": "m"})
+            if r.url.path.endswith("/users")
+            else None
+        )
+    )
+    result = _run("list")
+    assert result.exit_code == EXIT_AUTH
+    assert "users.view" in result.output
+
+
+def test_401_on_token_gives_credentials_hint(server: _Server) -> None:
+    server.overrides.append(
+        lambda r: (
+            httpx.Response(401, json={"code": "unauthenticated", "message": _SECRET})
+            if r.url.path == "/v1/oauth/token"
+            else None
+        )
+    )
+    result = _run("list")
+    assert result.exit_code == EXIT_AUTH
+    assert "set-credentials" in result.output and "client id and secret" in result.output
+    _no_secret(result.output)
+
+
+def test_rate_limit_is_retried_with_retry_after(server: _Server) -> None:
+    waits: list[float] = []
+    hits: list[int] = []
+
+    def limited(request: httpx.Request) -> httpx.Response | None:
+        if request.url.path.endswith("/users") and not hits:
+            hits.append(1)
+            return httpx.Response(429, headers={"Retry-After": "7"}, json={"code": "x"})
+        return None
+
+    server.overrides.append(limited)
+    client = op_users.UsersClient(
+        "https://api.1password.com",
+        _ACCOUNT,
+        op_users.Credentials(_ID, _SECRET),
+        sleep=waits.append,
+        transport=httpx.MockTransport(server.handle),
+    )
+    assert len(client.list_users()) == 2
+    assert waits == [7.0]
+
+
+def test_rate_limit_gives_up_after_bounded_attempts(server: _Server) -> None:
+    server.overrides.append(
+        lambda r: (
+            httpx.Response(429, headers={"Retry-After": "1"}, json={})
+            if r.url.path.endswith("/users")
+            else None
+        )
+    )
+    result = _run("list")
+    assert result.exit_code == EXIT_OTHER and "rate limit" in result.output
+    assert len(server.calls("GET")) == op_users.MAX_ATTEMPTS
+
+
+def test_server_error_on_a_write_is_not_retried(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server.overrides.append(
+        lambda r: httpx.Response(503, json={}) if r.url.path.endswith(":suspend") else None
+    )
+    _person(monkeypatch, _Person())
+    result = _run("suspend", "alex@example.com")
+    assert result.exit_code == EXIT_OTHER
+    assert len(server.calls("POST")) == 1
+
+
+def test_timeout_on_a_write_says_it_may_have_applied(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(request: httpx.Request) -> httpx.Response | None:
+        if request.url.path.endswith(":suspend"):
+            raise httpx.ReadTimeout(_SECRET)
+        return None
+
+    server.overrides.append(boom)
+    _person(monkeypatch, _Person())
+    result = _run("suspend", "alex@example.com")
+    assert result.exit_code == EXIT_OTHER
+    assert "may or may not" in result.output
+    _no_secret(result.output)
+    assert len(server.calls("POST")) == 1
+
+
+@pytest.mark.parametrize("action", ["suspend", "reactivate"])
+def test_change_refuses_without_a_terminal(
+    server: _Server, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    _person(monkeypatch, None)
+    result = _run(action, "alex@example.com")
+    assert result.exit_code == EXIT_USAGE
+    assert "own terminal window" in result.output
+    assert "alex@example.com" not in result.output
+    assert server.requests == []
+
+
+def test_change_has_no_yes_and_no_json(server: _Server, monkeypatch: pytest.MonkeyPatch) -> None:
+    _person(monkeypatch, _Person())
+    assert _run("suspend", "alex@example.com", "--yes").exit_code == 2
+    refused = _run("suspend", "alex@example.com", "--json")
+    assert refused.exit_code == EXIT_USAGE
+    assert server.calls("POST") == []
+
+
+def test_suspend_needs_the_typed_email(server: _Server, monkeypatch: pytest.MonkeyPatch) -> None:
+    person = _Person(answer="yes")
+    _person(monkeypatch, person)
+    result = _run("suspend", "alex@example.com")
+    assert result.exit_code == EXIT_OTHER and "Not confirmed" in result.output
+    assert server.calls("POST") == []
+    shown = "\n".join(person.shown)
+    assert _ACCOUNT in shown and "alex@example.com" in shown and "U1" in shown
+    _no_secret(shown, result.output)
+
+
+def test_suspend_with_the_typed_email_changes_the_user(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _person(monkeypatch, _Person())
+    result = _run("suspend", "alex@example.com")
+    assert result.exit_code == 0, result.output
+    assert "SUSPENDED" in result.output
+    posts = server.calls("POST")
+    assert [r.url.path for r in posts] == [f"/v1/accounts/{_ACCOUNT}/users/U1:suspend"]
+    assert posts[0].content == b""
+    _no_secret(result.output)
+
+
+def test_reactivate_works_on_a_suspended_user(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _person(monkeypatch, _Person("sam@example.com"))
+    result = _run("reactivate", "sam@example.com")
+    assert result.exit_code == 0, result.output
+    assert server.users[1]["state"] == "ACTIVE"
+
+
+def test_no_op_asks_nothing(server: _Server, monkeypatch: pytest.MonkeyPatch) -> None:
+    person = _Person()
+    _person(monkeypatch, person)
+    result = _run("suspend", "sam@example.com")
+    assert result.exit_code == 0 and "already SUSPENDED" in result.output
+    assert person.prompts == [] and server.calls("POST") == []
+
+
+def test_pending_user_cannot_be_changed_and_is_not_prompted(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server.users.append(dict(_PENDING))
+    person = _Person()
+    _person(monkeypatch, person)
+    result = _run("suspend", "pat@example.com")
+    assert result.exit_code == EXIT_OTHER and "UNSPECIFIED" in result.output
+    assert person.prompts == [] and server.calls("POST") == []
+
+
+def test_ambiguous_email_refuses_before_any_prompt(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server.users.append({**_ALEX, "id": "U9"})
+    person = _Person()
+    _person(monkeypatch, person)
+    result = _run("suspend", "alex@example.com")
+    assert result.exit_code == EXIT_USAGE
+    assert "U1" in result.output and "U9" in result.output
+    assert person.prompts == [] and server.calls("POST") == []
+
+
+def test_user_changed_while_confirming_is_not_changed(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    person = _Person()
+
+    def ask(prompt: str) -> str:
+        server.users[0]["state"] = "SUSPENDED"  # someone else got there first
+        return "alex@example.com"
+
+    monkeypatch.setattr(
+        op_secrets,
+        "real_tty",
+        lambda **_kw: op_secrets.Tty(ask=ask, ask_hidden=ask, write=person.shown.append),
+    )
+    result = _run("suspend", "alex@example.com")
+    assert result.exit_code == EXIT_OTHER and "changed while you were confirming" in result.output
+    assert server.calls("POST") == []
+
+
+def test_account_id_is_required(
+    server: _Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "config.toml").write_text('[profiles.default]\nclient_id = "abc"\n')
+    result = _run("list")
+    assert result.exit_code == EXIT_USAGE and "onepassword_users_account_id" in result.output
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://api.1password.com",
+        "https://evil.example.com",
+        "https://api.1password.com.evil.example",
+        "https://user@api.1password.com",
+        "https://api.1password.com/v1",
+        "https://api.1password.com:8443",
+    ],
+)
+def test_base_url_must_be_a_1password_host(
+    url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _config_for(tmp_path, monkeypatch, url)
+    with pytest.raises(op_secrets.SecretError):
+        op_users.settings(config)
+
+
+def test_regional_base_url_is_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = _config_for(tmp_path, monkeypatch, "https://api.1password.eu/")
+    assert op_users.settings(config) == ("https://api.1password.eu", _ACCOUNT)
+
+
+def test_credentials_need_both_or_neither(server: _Server, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(op_users.ENV_CLIENT_SECRET)
+    result = _run("list")
+    assert result.exit_code == EXIT_USAGE
+    _no_secret(result.output)
+
+
+def test_missing_credentials_point_to_set_credentials(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(op_users.ENV_CLIENT_ID)
+    monkeypatch.delenv(op_users.ENV_CLIENT_SECRET)
+    monkeypatch.setattr(op_users.app_secrets, "read_app_secret_or_reason", lambda *_a: (None, None))
+    result = _run("list")
+    assert result.exit_code == EXIT_AUTH and "set-credentials" in result.output
+
+
+def test_credentials_come_from_the_keychain(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(op_users.ENV_CLIENT_ID)
+    monkeypatch.delenv(op_users.ENV_CLIENT_SECRET)
+    vault = {op_users.KEYCHAIN_CLIENT_ID: _ID, op_users.KEYCHAIN_CLIENT_SECRET: _SECRET}
+    monkeypatch.setattr(
+        op_users.app_secrets, "read_app_secret_or_reason", lambda _c, kind: (vault[kind], None)
+    )
+    assert _run("list").exit_code == 0
+    expected = "Basic " + base64.b64encode(f"{_ID}:{_SECRET}".encode()).decode()
+    assert server.requests[0].headers["Authorization"] == expected
+
+
+def test_set_credentials_is_typed_hidden_and_vaulted(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    saved: dict[str, str] = {}
+    monkeypatch.setattr(
+        op_users.app_secrets,
+        "write_app_secret",
+        lambda _c, kind, value: saved.update({kind: value}),
+    )
+    answers = iter([_ID, _SECRET])
+    monkeypatch.setattr(
+        op_secrets,
+        "real_tty",
+        lambda **_kw: op_secrets.Tty(
+            ask=lambda _p: "", ask_hidden=lambda _p: next(answers), write=lambda _t: None
+        ),
+    )
+    result = _run("set-credentials")
+    assert result.exit_code == 0, result.output
+    assert saved == {op_users.KEYCHAIN_CLIENT_ID: _ID, op_users.KEYCHAIN_CLIENT_SECRET: _SECRET}
+    _no_secret(result.output)
+
+
+def test_set_credentials_refuses_without_a_terminal(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _person(monkeypatch, None)
+    result = _run("set-credentials")
+    assert result.exit_code == EXIT_USAGE and "own terminal window" in result.output
+    assert _run("set-credentials", "--json").exit_code == EXIT_USAGE
+
+
+def test_unexpected_exception_text_is_not_shown(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(request: httpx.Request) -> httpx.Response | None:
+        if request.url.path.endswith("/users"):
+            raise RuntimeError(f"leak {_SECRET} {_TOKEN}")
+        return None
+
+    server.overrides.append(boom)
+    result = _run("list")
+    assert result.exit_code == EXIT_OTHER
+    _no_secret(result.output)
+
+
+def test_transport_error_text_is_not_shown(server: _Server) -> None:
+    def boom(request: httpx.Request) -> httpx.Response | None:
+        if request.url.path.endswith("/users"):
+            raise httpx.ConnectError(f"leak {_SECRET} {_TOKEN}")
+        return None
+
+    server.overrides.append(boom)
+    result = _run("list")
+    assert result.exit_code == EXIT_OTHER and "Could not reach" in result.output
+    _no_secret(result.output)
+
+
+def test_error_body_message_is_never_shown(server: _Server) -> None:
+    server.overrides.append(
+        lambda r: (
+            httpx.Response(400, json={"code": f"x{_SECRET}", "message": _SECRET})
+            if r.url.path.endswith("/users")
+            else None
+        )
+    )
+    result = _run("list")
+    _no_secret(result.output)
+
+
+def test_suspend_with_an_app_that_has_no_suspend_scope_names_it(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server.overrides.append(
+        lambda r: (
+            httpx.Response(403, json={"code": "permission_denied", "message": "m"})
+            if r.url.path.endswith(":suspend")
+            else None
+        )
+    )
+    _person(monkeypatch, _Person())
+    result = _run("suspend", "alex@example.com")
+    assert result.exit_code == EXIT_AUTH
+    assert "lacks the `users.suspend` scope (suspend user)" in result.output
+    assert "create an app with it" in result.output
+    assert server.users[0]["state"] == "ACTIVE"
+    _no_secret(result.output)
+
+
+def test_state_with_control_characters_is_never_shown(server: _Server) -> None:
+    server.users[0]["state"] = "ACTIVE\x1b]0;pwned\x07"
+    result = _run("list")
+    assert "\x1b" not in result.output and "UNSPECIFIED" in result.output
+
+
+def test_set_credentials_failure_text_is_fixed(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(_c: Any, _k: Any, _v: str) -> None:
+        raise op_users.SecretWriteError(f"leak {_SECRET}")
+
+    monkeypatch.setattr(op_users.app_secrets, "write_app_secret", refuse)
+    answers = iter([_ID, _SECRET])
+    monkeypatch.setattr(
+        op_secrets,
+        "real_tty",
+        lambda **_kw: op_secrets.Tty(
+            ask=lambda _p: "", ask_hidden=lambda _p: next(answers), write=lambda _t: None
+        ),
+    )
+    result = _run("set-credentials")
+    assert result.exit_code == EXIT_OTHER and "keychain" in result.output
+    _no_secret(result.output)
+
+
+def test_set_credentials_with_file_storage_says_why(
+    server: _Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "config.toml").write_text(
+        f'[profiles.default]\nclient_id = "abc"\ntoken_storage = "file"\n'
+        f'onepassword_users_account_id = "{_ACCOUNT}"\n'
+    )
+    answers = iter([_ID, _SECRET])
+    monkeypatch.setattr(
+        op_secrets,
+        "real_tty",
+        lambda **_kw: op_secrets.Tty(
+            ask=lambda _p: "", ask_hidden=lambda _p: next(answers), write=lambda _t: None
+        ),
+    )
+    result = _run("set-credentials")
+    assert result.exit_code == EXIT_OTHER and "token_storage" in result.output
+    _no_secret(result.output)
+
+
+def test_set_credentials_delete(server: _Server, monkeypatch: pytest.MonkeyPatch) -> None:
+    gone: list[str] = []
+    monkeypatch.setattr(
+        op_users.app_secrets, "delete_app_secret", lambda _c, kind: gone.append(kind)
+    )
+    _person(monkeypatch, _Person())
+    result = _run("set-credentials", "--delete")
+    assert result.exit_code == 0
+    assert gone == [op_users.KEYCHAIN_CLIENT_ID, op_users.KEYCHAIN_CLIENT_SECRET]

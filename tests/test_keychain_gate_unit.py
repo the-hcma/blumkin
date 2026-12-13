@@ -195,7 +195,7 @@ def test_touch_keychain_reads_each_secret_with_a_patient_timeout(monkeypatch, tm
 
     secret_store.touch_keychain(cfg)  # type: ignore[arg-type]
 
-    assert len(calls) == 4
+    assert len(calls) == 6
     assert all(t == secret_store._AUTHORIZE_TIMEOUT_SECONDS for _a, t in calls)
 
 

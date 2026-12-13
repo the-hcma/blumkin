@@ -124,6 +124,10 @@ class BlumkinConfig:
     # 1Password desktop-app account name for `secret run|put|copy|list` (issue #957). A service
     # account token comes from OP_SERVICE_ACCOUNT_TOKEN, never from config.toml.
     onepassword_account: str = ""
+    # The account id and regional API host for `onepassword users` (issue #958); not secrets. The
+    # OAuth client id and secret are, and never live here (environment or OS keychain only).
+    onepassword_users_account_id: str = ""
+    onepassword_users_base_url: str = ""
     # Vaults (by title or id, exact) `secret put` may write to; empty means deny every vault.
     # Reads (`secret list`, `secret run`) are not gated by it.
     onepassword_vaults: tuple[str, ...] = ()
@@ -612,6 +616,8 @@ def load_config(*, profile: str | None = None) -> BlumkinConfig:
         mail_signature=_mail_signature_config(table),
         message_policy=_message_policy_config(table, profile=selected),
         onepassword_account=string_values.get("onepassword_account", "").strip(),
+        onepassword_users_account_id=string_values.get("onepassword_users_account_id", "").strip(),
+        onepassword_users_base_url=string_values.get("onepassword_users_base_url", "").strip(),
         onepassword_vaults=_onepassword_vaults(table)[0],
         onepassword_vaults_error=_onepassword_vaults(table)[1],
         preferences=_preferences_config(table, _top_level_preferences(file_data), profile=selected),

@@ -29,6 +29,7 @@ from blumkin import (
     keychain_gate,
     keychain_unlock,
     op_secrets,
+    op_users,
     secret_store,
 )
 from blumkin.agent import client as agent_client
@@ -11817,6 +11818,210 @@ def _show_share_link(shared: op_secrets.SharePlan, link: str) -> None:
         ]
     )
     sys.stdout.flush()
+
+
+def _users_ask_the_user(config: BlumkinConfig, tail: str) -> str:
+    return (
+        "Ask the user to run this themselves in their own terminal window (not through the "
+        "agent's shell, and not with the `!` prefix, which gives no real terminal): "
+        f"blumkin --profile {shlex.quote(config.profile)} onepassword users {tail}"
+    )
+
+
+def _users_change(ctx: click.Context, user: str, action: str, as_json_flag: bool) -> None:
+    """`suspend` / `reactivate`: resolve and check first, then a typed confirmation, then act."""
+    as_json = _as_json(ctx, as_json_flag)
+    op_secrets.disable_core_dumps()
+    config = _load_config()
+    try:
+        if as_json:
+            raise op_secrets.SecretError(
+                op_secrets.KIND_USAGE,
+                f"`{action}` has no --json form.",
+                hint="Run it without --json, in your own terminal window.",
+            )
+        tty = op_secrets.real_tty()
+        if tty is None:
+            raise op_secrets.SecretError(
+                op_secrets.KIND_HUMAN_REQUIRED,
+                f"Changing a person's access ({action}) is for a person at a terminal: an "
+                "agent cannot confirm it.",
+                # The argument is never repeated: it is unvalidated text.
+                hint=_users_ask_the_user(config, f"{action} EMAIL-OR-ID"),
+            )
+        client = _users_client(config)
+        try:
+            planned, needed = _users_guard(lambda: op_users.plan_change(client, user, action))
+            if not needed:
+                who = op_users.plain(planned.email or planned.id)
+                emit_lines([f"{who} is already {planned.state}; nothing to do."])
+                return
+            op_users.confirm_change(tty, config.onepassword_users_account_id, planned, action)
+            done = _users_guard(lambda: op_users.apply_change(client, planned, action))
+        finally:
+            client.close()
+    except op_secrets.SecretError as exc:
+        _secret_fail(exc, as_json=as_json)
+    emit_lines([f"Done: {_user_line(done)}"])
+
+
+def _users_client(config: BlumkinConfig) -> op_users.UsersClient:
+    """A Users API client from the profile and the credentials (never shown)."""
+    return _users_guard(lambda: op_users.build_client(config, op_users.load_credentials(config)))
+
+
+def _users_guard[T](call: Callable[[], T]) -> T:
+    """Run ``call``; an unexpected failure becomes a fixed message (no text with a secret)."""
+    try:
+        return call()
+    except op_secrets.SecretError:
+        raise
+    except Exception:
+        raise op_secrets.SecretError(
+            op_secrets.KIND_FAILED,
+            "The 1Password Users API call failed unexpectedly.",
+            hint="Retry; if it keeps failing, check the network and the profile settings.",
+        ) from None
+
+
+def _user_line(user: op_users.User) -> str:
+    return (
+        f"{op_users.plain(user.email)}  {op_users.plain(user.display_name)}  "
+        f"{user.state}  {op_users.plain(user.id)}"
+    )
+
+
+@main.group(epilog=help_text.ONEPASSWORD_EPILOG)
+def onepassword() -> None:
+    """Manage a 1Password account through its OAuth APIs (Business or Enterprise only)."""
+
+
+@onepassword.group("users", epilog=help_text.ONEPASSWORD_USERS_EPILOG)
+def onepassword_users() -> None:
+    """List, look up, suspend and reactivate the people in a 1Password account.
+
+    Needs an OAuth app made by an account owner (Integrations > OAuth Application) and
+    `onepassword_users_account_id` in the profile. The app's client id and secret come from the
+    environment (`OP_USERS_CLIENT_ID`, `OP_USERS_CLIENT_SECRET`) or the OS keychain
+    (`set-credentials`), and are never shown. `list` and `get` only read; `suspend` and
+    `reactivate` are for a person at a terminal.
+    """
+
+
+@onepassword_users.command("get", epilog=help_text.ONEPASSWORD_USERS_GET_EPILOG)
+@click.argument("user")
+@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
+@click.pass_context
+def onepassword_users_get(ctx: click.Context, user: str, as_json_flag: bool) -> None:
+    """Show one user, by email or id (needs the `users.view` scope)."""
+    as_json = _as_json(ctx, as_json_flag)
+    op_secrets.disable_core_dumps()
+    config = _load_config()
+    try:
+        client = _users_client(config)
+        try:
+            found = _users_guard(lambda: op_users.find_user(client, user))
+        finally:
+            client.close()
+    except op_secrets.SecretError as exc:
+        _secret_fail(exc, as_json=as_json)
+    if as_json:
+        emit_json({"user": op_users.user_json(found)})
+    else:
+        emit_lines([_user_line(found)])
+
+
+@onepassword_users.command("list", epilog=help_text.ONEPASSWORD_USERS_LIST_EPILOG)
+@click.option(
+    "--state",
+    "state",
+    type=click.Choice(["active", "suspended"]),
+    default=None,
+    help="Only users in this state.",
+)
+@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
+@click.pass_context
+def onepassword_users_list(ctx: click.Context, state: str | None, as_json_flag: bool) -> None:
+    """List the people in the account: email, name, state and id (needs `users.view`)."""
+    as_json = _as_json(ctx, as_json_flag)
+    op_secrets.disable_core_dumps()
+    config = _load_config()
+    try:
+        client = _users_client(config)
+        try:
+            users = _users_guard(client.list_users)
+        finally:
+            client.close()
+    except op_secrets.SecretError as exc:
+        _secret_fail(exc, as_json=as_json)
+    if state is not None:
+        users = [u for u in users if u.state == state.upper()]
+    if as_json:
+        emit_json({"users": [op_users.user_json(u) for u in users]})
+    else:
+        emit_lines([_user_line(u) for u in users])
+
+
+@onepassword_users.command("reactivate", epilog=help_text.ONEPASSWORD_USERS_REACTIVATE_EPILOG)
+@click.argument("user")
+@click.option("--json", "as_json_flag", is_flag=True, hidden=True, help="Refused: no JSON form.")
+@click.pass_context
+def onepassword_users_reactivate(ctx: click.Context, user: str, as_json_flag: bool) -> None:
+    """Restore a suspended user's access, for a person at a terminal (needs `users.reactivate`)."""
+    _users_change(ctx, user, op_users.ACTION_REACTIVATE, as_json_flag)
+
+
+@onepassword_users.command("set-credentials", epilog=help_text.ONEPASSWORD_USERS_SET_EPILOG)
+@click.option("--delete", "delete_flag", is_flag=True, help="Remove the vaulted credentials.")
+@click.option("--json", "as_json_flag", is_flag=True, hidden=True, help="Refused: no JSON form.")
+@click.pass_context
+def onepassword_users_set_credentials(
+    ctx: click.Context, delete_flag: bool, as_json_flag: bool
+) -> None:
+    """Vault the OAuth app's client id and secret in the OS keychain (typed, hidden)."""
+    as_json = _as_json(ctx, as_json_flag)
+    op_secrets.disable_core_dumps()
+    config = _load_config()
+    try:
+        if as_json:
+            raise op_secrets.SecretError(
+                op_secrets.KIND_USAGE,
+                "`set-credentials` has no --json form.",
+                hint="Run it without --json, in your own terminal window.",
+            )
+        tty = op_secrets.real_tty()
+        if tty is None:
+            raise op_secrets.SecretError(
+                op_secrets.KIND_HUMAN_REQUIRED,
+                "The OAuth credentials are typed by a person at a terminal: they must not "
+                "pass through an agent.",
+                hint=_users_ask_the_user(
+                    config, "set-credentials" + (" --delete" if delete_flag else "")
+                ),
+            )
+        if delete_flag:
+            op_users.delete_credentials(config)
+            emit_lines(["Removed the vaulted 1Password OAuth client credentials."])
+            return
+        client_id = tty.ask_hidden("OAuth client id (hidden): ").strip()
+        client_secret = tty.ask_hidden("OAuth client secret (hidden): ").strip()
+        if not client_id or not client_secret:
+            raise op_secrets.SecretError(
+                op_secrets.KIND_USAGE, "Both the client id and the client secret are required."
+            )
+        op_users.store_credentials(config, op_users.Credentials(client_id, client_secret))
+    except op_secrets.SecretError as exc:
+        _secret_fail(exc, as_json=as_json)
+    emit_lines(["Vaulted the 1Password OAuth client credentials in the OS keychain."])
+
+
+@onepassword_users.command("suspend", epilog=help_text.ONEPASSWORD_USERS_SUSPEND_EPILOG)
+@click.argument("user")
+@click.option("--json", "as_json_flag", is_flag=True, hidden=True, help="Refused: no JSON form.")
+@click.pass_context
+def onepassword_users_suspend(ctx: click.Context, user: str, as_json_flag: bool) -> None:
+    """Cut off a user's access, for a person at a terminal (needs `users.suspend`)."""
+    _users_change(ctx, user, op_users.ACTION_SUSPEND, as_json_flag)
 
 
 @main.group(epilog=help_text.DOCS_EPILOG)

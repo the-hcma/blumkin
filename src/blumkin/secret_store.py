@@ -620,10 +620,15 @@ def touch_keychain(cfg: BlumkinConfig) -> bool:
     keychain_unlock.ensure_unlocked(cfg.keychain_unlock)
     resolved = str(cfg.config_dir.resolve())
     accounts = [_keyring_account(cfg, kind) for kind in ("auth_record", "google_token")]
-    # The two app secrets of ``app_secrets`` share this profile's namespace.
+    # The app secrets of ``app_secrets`` share this profile's namespace.
     accounts += [
         json.dumps([resolved, cfg.profile, slot], separators=(",", ":"))
-        for slot in ("google_client_secret", "ms_client_id")
+        for slot in (
+            "google_client_secret",
+            "ms_client_id",
+            "onepassword_users_client_id",
+            "onepassword_users_client_secret",
+        )
     ]
     global _direct_budget_override_s
     _direct_budget_override_s = _AUTHORIZE_TIMEOUT_SECONDS

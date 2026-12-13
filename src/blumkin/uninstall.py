@@ -358,7 +358,12 @@ def remove_package(install: Install) -> Outcome:
     )
 
 
-_APP_SECRET_KINDS: tuple[AppSecretKind, ...] = ("google_client_secret", "ms_client_id")
+_APP_SECRET_KINDS: tuple[AppSecretKind, ...] = (
+    "google_client_secret",
+    "ms_client_id",
+    "onepassword_users_client_id",
+    "onepassword_users_client_secret",
+)
 _PACKAGE_UNINSTALL_TIMEOUT_S = 60
 _SECRET_KINDS: tuple[SecretKind, ...] = ("auth_record", "token_cache", "google_token")
 

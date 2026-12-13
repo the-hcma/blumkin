@@ -2624,6 +2624,108 @@ CHANNEL_MEMBERS_SET_ROLE_EPILOG = _members_epilog(
     "--user ana@example.com --role owner --dry-run",
     "Say --yes instead of --dry-run to change it. The same role again changes nothing.",
 )
+ONEPASSWORD_EPILOG = """
+Examples:
+
+\b
+  blumkin onepassword users list
+\b
+  blumkin onepassword users suspend alex@example.com
+
+Manages a 1Password Business or Enterprise account through its OAuth APIs. Today that is the
+Users API: see `blumkin onepassword users --help`.
+"""
+
+ONEPASSWORD_USERS_EPILOG = """
+Examples:
+
+\b
+  blumkin onepassword users set-credentials
+\b
+  blumkin onepassword users list --state suspended
+\b
+  blumkin onepassword users get alex@example.com
+\b
+  blumkin onepassword users suspend alex@example.com
+
+One-time setup: an account owner makes an OAuth app (1Password > Integrations > OAuth
+Application, client credentials grant) with the scopes `users.view`, `users.suspend` and
+`users.reactivate` (scopes cannot be changed later), and gives you its client id and secret.
+Put the account id in the profile as `onepassword_users_account_id` (and, outside the US region,
+`onepassword_users_base_url`, for example `https://api.1password.eu`). Then run
+`set-credentials` in your own terminal, or set `OP_USERS_CLIENT_ID` and
+`OP_USERS_CLIENT_SECRET` in the environment.
+
+The client id and secret and the short-lived access token are never shown, logged, put in JSON
+or kept on disk. `suspend` and `reactivate` need a person at a terminal, who types the user's
+email to confirm; an agent is refused. Not available for accounts that use automated
+provisioning: manage users in the identity provider.
+"""
+
+ONEPASSWORD_USERS_GET_EPILOG = """
+Examples:
+
+\b
+  blumkin onepassword users get alex@example.com
+\b
+  blumkin onepassword users get alex@example.com --json
+
+Shows one user's email, name, state (ACTIVE, SUSPENDED or UNSPECIFIED for someone who has not
+finished joining) and id. An email that more than one user has is refused: use the id. Needs the
+`users.view` scope.
+"""
+
+ONEPASSWORD_USERS_LIST_EPILOG = """
+Examples:
+
+\b
+  blumkin onepassword users list
+\b
+  blumkin onepassword users list --state suspended --json
+
+Lists every user (all pages) as email, name, state and id. People who were invited but have not
+joined have no id and are not listed by the API. Needs the `users.view` scope. The API allows
+100 requests a minute; a rate limit is waited out briefly, then reported.
+"""
+
+ONEPASSWORD_USERS_REACTIVATE_EPILOG = """
+Examples:
+
+\b
+  blumkin onepassword users reactivate alex@example.com
+
+Restores a suspended user's access. Run it yourself in a terminal: it shows the account, the
+user's email and id and the change, then asks you to type the email. A user who is not suspended
+is reported and nothing is changed. There is no --yes and no --json. Needs the
+`users.reactivate` scope; the audit log shows the OAuth app as the actor.
+"""
+
+ONEPASSWORD_USERS_SET_EPILOG = """
+Examples:
+
+\b
+  blumkin onepassword users set-credentials
+\b
+  blumkin onepassword users set-credentials --delete
+
+Asks for the OAuth app's client id and secret with a hidden prompt and vaults them in the OS
+keychain. Run it yourself in a terminal; neither value is ever an argument, a file or output.
+`OP_USERS_CLIENT_ID` and `OP_USERS_CLIENT_SECRET` in the environment take precedence.
+"""
+
+ONEPASSWORD_USERS_SUSPEND_EPILOG = """
+Examples:
+
+\b
+  blumkin onepassword users suspend alex@example.com
+
+Cuts off a user's access (they can be reactivated). Run it yourself in a terminal: it shows the
+account, the user's email and id and the change, then asks you to type the email. A user who is
+already suspended is reported and nothing is changed; so is an email shared by two users (use the
+id). There is no --yes and no --json. Needs the `users.suspend` scope; the last owner cannot be
+suspended.
+"""
+
 TEAM_MEMBERS_EPILOG = """
 Examples:
 

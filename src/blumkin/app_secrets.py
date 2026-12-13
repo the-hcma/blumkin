@@ -60,7 +60,12 @@ from blumkin.secret_store import (
     _is_not_found,
 )
 
-AppSecretKind = Literal["google_client_secret", "ms_client_id"]
+AppSecretKind = Literal[
+    "google_client_secret",
+    "ms_client_id",
+    "onepassword_users_client_id",
+    "onepassword_users_client_secret",
+]
 
 
 def app_secret_backend(cfg: BlumkinConfig, kind: AppSecretKind) -> Literal["keyring", "none"]:
