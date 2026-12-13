@@ -6004,6 +6004,31 @@ def test_goto_does_not_count_equal_reads_made_at_different_addresses_as_settled(
     assert payload["waited_for_page_s"] == GOTO_LANDMARK_WAIT_S
 
 
+def test_goto_does_not_count_equal_reads_when_the_address_changes_between_reads(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    from blumkin.browser.actions import GOTO_LANDMARK_WAIT_S, goto_task
+    from blumkin.config import load_browser_setup
+
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    _card_model(_config_dir)
+    clock = _Clock()
+    pauses = 0
+
+    def pause_and_move(seconds: float) -> None:
+        nonlocal pauses
+        pauses += 1
+        clock.sleep(seconds)
+        raw._url = f"{_CARD}?view={pauses % 2}"  # noqa: SLF001 - moves between reads only
+
+    raw.on_wait = pause_and_move
+    raw.aria_snapshot = lambda: '- heading "Loading"\n'  # type: ignore[method-assign]
+    payload = goto_task(load_browser_setup(), "expense-report", _CARD, now=clock.now)
+
+    assert "landmark_settled" not in payload
+    assert payload["waited_for_page_s"] == GOTO_LANDMARK_WAIT_S
+
+
 def test_goto_keeps_waiting_through_a_placeholder_that_holds_for_a_few_seconds(
     raw: _Raw, _config_dir: Path
 ) -> None:
