@@ -5217,6 +5217,17 @@ def test_nothing_in_the_output_of_a_sign_in_read_carries_an_address_or_a_token(
     assert "SECRET" not in text_mode.output
 
 
+def test_a_sign_in_page_is_read_whole_so_no_dropdown_option_hides_from_the_scan(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.url = "https://login.microsoftonline.com/common/oauth2/authorize"
+
+    _run("browser", "read", "expense-report")
+
+    assert raw.collapsed[-1] is False
+
+
 def test_a_task_page_read_keeps_its_full_url_and_title(raw: _Raw, _config_dir: Path) -> None:
     _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
     raw.url = "https://erp.example.com/expenses?id=7"

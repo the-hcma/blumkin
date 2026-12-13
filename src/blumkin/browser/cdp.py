@@ -1700,6 +1700,8 @@ class PlaywrightDriver:
         try:
             full = None
             if collapse_options:
+                # The plain read waits for the body; this one has to as well.
+                self._page.wait_for_selector("body", state="attached", timeout=self._timeout_ms)
                 with self._bounded(self._call_deadline_s(), "read the page text"):
                     got = self._page.evaluate(_PAGE_TEXT_JS, True)
                 text, full = str(got["text"]), str(got["full"])
@@ -1707,8 +1709,9 @@ class PlaywrightDriver:
                 text = str(self._page.inner_text("body", timeout=self._timeout_ms))
         except _playwright_error() as exc:
             raise self._action_error("read the page text", exc) from exc
-        # The scan reads the page's whole text, option names included, not the summary of it.
-        scanned = text if full is None else full
+        # The scan reads the page's whole text, option names included, and the summary too (it
+        # shows an option's `label`, which the page's own text does not).
+        scanned = text if full is None else f"{full}\n{text}"
         return PageText(
             text=text,
             injection_warning=scan_for_injection(scanned, location="page.text").to_payload(),

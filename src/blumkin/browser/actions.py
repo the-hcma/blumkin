@@ -1554,10 +1554,12 @@ def read_task(
                     snapshot = collapse_options(snapshot)
                 page = PageText(text=snapshot, injection_warning=warning)
             else:
+                # A sign-in page is read whole: its text is redacted and scanned again below, and a
+                # summary would hide unselected options from that scan.
                 page = (
                     (
                         driver.read_text()
-                        if expand_options
+                        if expand_options or on_sign_in
                         else driver.read_text(collapse_options=True)
                     )
                     if frame is None
