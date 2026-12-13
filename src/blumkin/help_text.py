@@ -4103,12 +4103,14 @@ Examples:
   blumkin secret put --vault Engineering --title "deploy key"
 \b
   blumkin secret copy op://Engineering/portal/password
+\b
+  blumkin secret share --vault Engineering --item "deploy key" --to alex@example.com
 
 No command prints a value, so an agent never sees one. `run` gives a command its secrets in the
-environment and masks them in its output; `put` and `copy` are for a person at a terminal; `list`
-shows titles only. Sign in with a service account (`OP_SERVICE_ACCOUNT_TOKEN` in the
-environment) or the 1Password desktop app (`onepassword_account` in the profile). Needs the
-`onepassword` extra.
+environment and masks them in its output; `put`, `copy` and `share` are for a person at a
+terminal; `list` shows titles only. Sign in with a service account
+(`OP_SERVICE_ACCOUNT_TOKEN` in the environment) or the 1Password desktop app
+(`onepassword_account` in the profile). Needs the `onepassword` extra.
 """
 
 SECRET_LIST_EPILOG = """
@@ -4156,6 +4158,27 @@ see a value the command transforms (base64, a hash) or sends elsewhere. The comm
 is readable by the same user's other processes while it runs, and output a background process
 writes more than 2 seconds after the command exits is dropped. The command's output is piped, so
 it is not a terminal.
+"""
+
+SECRET_SHARE_EPILOG = """
+Examples:
+
+\b
+  blumkin secret share --vault Engineering --item "deploy key" --to alex@example.com
+\b
+  blumkin secret share --vault Engineering --item "deploy key" --to alex@example.com \\
+    --expires 1h --single-view
+
+Run it yourself at a terminal. It creates a 1Password share link for an existing item and shows the
+link on the terminal only: never as JSON, in a log or on the clipboard. The link is a capability,
+not the secret itself, and no item value is read for display or printed. It shows the vault, item,
+recipients, expiry and view limit, and asks you to type yes. Recipients are verified by email (each
+must prove the address to open the link); a link anyone can open needs `--anyone` and a second
+typed confirmation. --expires is 1h, 1d, 7d, 14d or 30d; without it the account's default expiry is
+used (never longer than its maximum), and the account's view limit is applied and shown. Its
+refusals are shown. The vault must be in the profile's `onepassword_vaults`. An agent cannot run
+it: ask the user to run it in their own terminal window. A service account may not be allowed to
+create links; use the desktop app sign-in if it is refused.
 """
 
 SKILLS_EPILOG = """

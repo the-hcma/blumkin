@@ -759,7 +759,7 @@ def test_secret_put_refuses_stdin_an_argument_and_a_file_even_at_a_terminal(
     _write_config(tmp_path, monkeypatch, _ALLOW)
     client = _FakeClient()
     _patch_client(monkeypatch, client)
-    monkeypatch.setattr(op_secrets, "real_tty", lambda: _FakeTty().tty())
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: _FakeTty().tty())
     result = CliRunner().invoke(main, _put_args("--json", *extra))
     assert result.exit_code == EXIT_USAGE
     assert json.loads(result.output)["error"] == "human_required"
@@ -774,7 +774,7 @@ def test_secret_put_at_a_terminal_confirms_then_creates_and_prints_no_value(
     client = _FakeClient()
     _patch_client(monkeypatch, client)
     script = _FakeTty()
-    monkeypatch.setattr(op_secrets, "real_tty", lambda: script.tty())
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: script.tty())
     result = CliRunner().invoke(main, _put_args("--json"))
     assert result.exit_code == EXIT_SUCCESS, result.output
     assert _FAKE_VALUE not in result.output
@@ -790,7 +790,7 @@ def test_secret_put_declined_at_the_terminal_writes_nothing(
     client = _FakeClient()
     _patch_client(monkeypatch, client)
     script = _FakeTty(answer="no")
-    monkeypatch.setattr(op_secrets, "real_tty", lambda: script.tty())
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: script.tty())
     result = CliRunner().invoke(main, _put_args("--json"))
     assert result.exit_code == EXIT_OTHER
     assert json.loads(result.output)["error"] == "aborted"
@@ -805,7 +805,7 @@ def test_secret_put_refuses_an_unlisted_vault_before_asking_for_anything(
     client = _FakeClient()
     _patch_client(monkeypatch, client)
     script = _FakeTty()
-    monkeypatch.setattr(op_secrets, "real_tty", lambda: script.tty())
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: script.tty())
     result = CliRunner().invoke(main, _put_args("--json"))
     assert result.exit_code == EXIT_USAGE
     assert script.prompts == []
@@ -829,6 +829,9 @@ def test_without_a_real_terminal_the_person_is_none(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: False, raising=False)
     assert op_secrets.real_tty() is None  # both ends must be a terminal
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: False, raising=False)
+    assert op_secrets.real_tty() is None  # the plan and prompts go to stderr: it must be one too
 
 
 # --- nothing carries a value -------------------------------------------------------------------
@@ -968,7 +971,7 @@ class _FakePasteboard:
 
 
 def _as_person(monkeypatch: pytest.MonkeyPatch, board: _FakePasteboard, *, macos: bool = True):
-    monkeypatch.setattr(op_secrets, "real_tty", lambda: _FakeTty().tty())
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: _FakeTty().tty())
     monkeypatch.setattr(op_secrets, "is_macos", lambda: macos)
     monkeypatch.setattr(op_secrets, "MacPasteboard", lambda *a, **k: board)
 
@@ -1127,7 +1130,7 @@ def test_the_copy_refusal_hint_never_echoes_the_argument(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _write_config(tmp_path, monkeypatch, _ALLOW)
-    monkeypatch.setattr(op_secrets, "real_tty", lambda: None)
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: None)
     result = CliRunner().invoke(main, ["secret", "copy", "hunter2-not-a-reference"])
     assert "hunter2" not in result.output
     assert "op://VAULT/ITEM/FIELD" in result.output
@@ -1404,6 +1407,7 @@ def test_the_interactive_text_goes_to_stderr_so_json_on_stdout_stays_valid(
 ) -> None:
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True, raising=False)
     monkeypatch.setattr(sys, "stdin", io.StringIO("yes\n"))
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
     tty = op_secrets.real_tty()
@@ -1550,7 +1554,7 @@ def test_a_value_typed_as_a_field_name_is_never_echoed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tty: bool
 ) -> None:
     _write_config(tmp_path, monkeypatch, _ALLOW)
-    monkeypatch.setattr(op_secrets, "real_tty", lambda: _FakeTty().tty() if tty else None)
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: _FakeTty().tty() if tty else None)
     for flags in (["--json"], []):
         result = CliRunner().invoke(main, _put_args("--field", "password=hunter2xyz", *flags))
         assert "hunter2xyz" not in result.output
@@ -1684,7 +1688,7 @@ def test_a_value_typed_as_a_category_is_never_echoed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tty: bool
 ) -> None:
     _write_config(tmp_path, monkeypatch, _ALLOW)
-    monkeypatch.setattr(op_secrets, "real_tty", lambda: _FakeTty().tty() if tty else None)
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: _FakeTty().tty() if tty else None)
     for flags in (["--json"], []):
         result = CliRunner().invoke(main, _put_args("--category", "hunter2xyz", *flags))
         assert "hunter2xyz" not in result.output
@@ -1814,7 +1818,7 @@ def test_put_to_an_ambiguous_vault_title_shows_no_prompt_and_writes_nothing(
     client.vaults = _TwoVaults()  # type: ignore[assignment]
     _patch_client(monkeypatch, client)
     script = _FakeTty()
-    monkeypatch.setattr(op_secrets, "real_tty", lambda: script.tty())
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: script.tty())
     result = CliRunner().invoke(main, _put_args("--json"))
     assert result.exit_code == EXIT_USAGE
     assert script.prompts == [] and script.shown == []  # nobody was asked for anything
@@ -1830,8 +1834,908 @@ def test_the_put_success_line_names_the_vault_id_too(
     client = _FakeClient()
     _patch_client(monkeypatch, client)
     script = _FakeTty()
-    monkeypatch.setattr(op_secrets, "real_tty", lambda: script.tty())
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: script.tty())
     result = CliRunner().invoke(main, _put_args())
     assert result.exit_code == EXIT_SUCCESS, result.output
     assert "(id vault-id-1)" in result.output
     assert "id vault-id-1" in " ".join(script.shown)  # the plan shows it before the question
+
+
+# --- share ---------------------------------------------------------------------------------
+
+_LINK = "https://share.example.invalid/l/not-a-real-link"
+
+
+class _Policy:
+    def __init__(
+        self,
+        *,
+        max_expiry: str = "ThirtyDays",
+        default_expiry: str = "OneDay",
+        max_views: int | None = None,
+        types: tuple[str, ...] = ("Authenticated",),
+    ) -> None:
+        self.max_expiry = max_expiry
+        self.default_expiry = default_expiry
+        self.max_views = max_views
+        self.allowed_types = list(types)
+        self.files_allowed = False
+
+
+class _ShareClient(_FakeClient):
+    """The fake SDK plus an item to share and the sharing calls."""
+
+    def __init__(
+        self,
+        *,
+        policy: _Policy | None = None,
+        titles: tuple[str, ...] = ("deploy key",),
+        vaults: tuple[tuple[str, str], ...] = (("vault-id-1", "Engineering"),),
+        create_error: Exception | None = None,
+        recipient_error: Exception | None = None,
+        notes: str = "",
+        changing_titles: list[tuple[str, ...]] | None = None,
+    ) -> None:
+        super().__init__()
+        outer = self
+        self.shared: list[Any] = []
+        self.validated: list[list[str]] = []
+        self.policy = policy or _Policy()
+        self.revision = "rev-1"
+        self.fetched_revision = ""
+
+        class _Items:
+            async def list(self, vault_id: str) -> list[Any]:
+                current = changing_titles.pop(0) if changing_titles else titles
+                return [
+                    _Obj(id=f"item-{n}", title=t, category="Password", updated_at=outer.revision)
+                    for n, t in enumerate(current)
+                ]
+
+            async def get(self, vault_id: str, item_id: str) -> Any:
+                return _Obj(
+                    id=item_id,
+                    title="deploy key",
+                    fields=[_Obj(id="password", value=_FAKE_VALUE)],
+                    notes=notes,
+                    updated_at=outer.fetched_revision or outer.revision,
+                )
+
+        class _Shares:
+            async def get_account_policy(self, vault_id: str, item_id: str) -> Any:
+                return outer.policy
+
+            async def validate_recipients(self, policy: Any, emails: list[str]) -> list[Any]:
+                outer.validated.append(list(emails))
+                if recipient_error is not None:
+                    raise recipient_error
+                from onepassword.types import ValidRecipientEmail, ValidRecipientEmailInner
+
+                return [
+                    ValidRecipientEmail(parameters=ValidRecipientEmailInner(email=e))
+                    for e in emails
+                ]
+
+            async def create(self, item: Any, policy: Any, params: Any) -> str:
+                outer.shared.append(params)
+                if create_error is not None:
+                    raise create_error
+                return _LINK
+
+        class _Vaults:
+            async def list(self) -> list[Any]:
+                return [_Obj(id=i, title=t) for i, t in vaults]
+
+        _Items.shares = _Shares()  # type: ignore[attr-defined]
+        self.items = _Items()  # type: ignore[assignment]
+        self.items.shares = _Items.shares  # type: ignore[attr-defined]
+        self.vaults = _Vaults()  # type: ignore[assignment]
+
+
+def _share_args(*extra: str) -> list[str]:
+    return ["secret", "share", "--vault", "Engineering", "--item", "deploy key", *extra]
+
+
+def _share_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, client: _ShareClient, *, tty: _FakeTty | None
+) -> None:
+    _write_config(tmp_path, monkeypatch, _ALLOW)
+    _patch_client(monkeypatch, client)
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: tty.tty() if tty else None)
+
+
+def _sdk_available() -> bool:
+    try:
+        import onepassword.types  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+pytestmark_share = pytest.mark.skipif(not _sdk_available(), reason="needs the onepassword extra")
+
+
+@pytestmark_share
+def test_share_creates_a_link_for_a_verified_recipient_and_prints_it_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    client, tty = _ShareClient(), _FakeTty(answer="yes")
+    _share_env(tmp_path, monkeypatch, client, tty=tty)
+    result = CliRunner().invoke(main, _share_args("--to", "alex@example.com"))
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    assert result.stdout.splitlines().count(_LINK) == 1 and "capability" in result.output
+    assert _FAKE_VALUE not in result.output + " ".join(tty.shown)
+    assert client.validated and all(v == ["alex@example.com"] for v in client.validated)
+    params = client.shared[0]
+    assert params.one_time_only is False
+    assert params.expire_after.value == "OneDay"  # the default
+    assert "alex@example.com" in " ".join(tty.shown) and "deploy key" in " ".join(tty.shown)
+
+
+@pytestmark_share
+@pytest.mark.parametrize(
+    ("flag", "sdk"),
+    [
+        ("1h", "OneHour"),
+        ("1d", "OneDay"),
+        ("7d", "SevenDays"),
+        ("14d", "FourteenDays"),
+        ("30d", "ThirtyDays"),
+    ],
+)
+def test_share_maps_each_expiry_to_the_sdk_duration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag: str, sdk: str
+) -> None:
+    client = _ShareClient()
+    _share_env(tmp_path, monkeypatch, client, tty=_FakeTty())
+    result = CliRunner().invoke(
+        main, _share_args("--to", "a@example.com", "--expires", flag, "--single-view")
+    )
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    assert client.shared[0].expire_after.value == sdk
+    assert client.shared[0].one_time_only is True
+
+
+def test_share_refuses_a_non_tty_with_the_own_terminal_hint_and_no_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _ShareClient()
+    _share_env(tmp_path, monkeypatch, client, tty=None)
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code == EXIT_USAGE
+    assert "own terminal window" in result.output and "!" in result.output
+    assert client.shared == [] and _LINK not in result.output
+
+
+def test_share_refuses_json_and_never_puts_a_link_in_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _ShareClient()
+    _share_env(tmp_path, monkeypatch, client, tty=_FakeTty())
+    result = CliRunner().invoke(main, ["--json", *_share_args("--to", "a@example.com")])
+    assert result.exit_code == EXIT_USAGE
+    assert client.shared == [] and _LINK not in result.output
+
+
+@pytestmark_share
+def test_share_needs_recipients_and_anyone_needs_its_flag_and_a_second_confirmation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, tty = _ShareClient(policy=_Policy(types=("Authenticated", "Public"))), _FakeTty()
+    _share_env(tmp_path, monkeypatch, client, tty=tty)
+    refused = CliRunner().invoke(main, _share_args())
+    assert refused.exit_code == EXIT_USAGE and tty.prompts == [] and client.shared == []
+    # --anyone with the typed word creates a link ...
+    tty2 = _FakeTty()
+    answers = iter(["yes", "anyone"])
+    tty2.tty()  # (shape check)
+    monkeypatch.setattr(
+        op_secrets,
+        "real_tty",
+        lambda **_kw: op_secrets.Tty(
+            ask=lambda prompt: next(answers), ask_hidden=lambda p: "", write=lambda t: None
+        ),
+    )
+    ok = CliRunner().invoke(main, _share_args("--anyone"))
+    assert ok.exit_code == EXIT_SUCCESS, ok.output
+    assert client.shared[0].recipients is None
+    # ... and a wrong second answer does not.
+    client.shared.clear()
+    wrong = iter(["yes", "no"])
+    monkeypatch.setattr(
+        op_secrets,
+        "real_tty",
+        lambda **_kw: op_secrets.Tty(
+            ask=lambda prompt: next(wrong), ask_hidden=lambda p: "", write=lambda t: None
+        ),
+    )
+    declined = CliRunner().invoke(main, _share_args("--anyone"))
+    assert declined.exit_code != EXIT_SUCCESS and client.shared == []
+    assert _LINK not in declined.output
+
+
+@pytestmark_share
+def test_share_declined_at_the_prompt_creates_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _ShareClient()
+    _share_env(tmp_path, monkeypatch, client, tty=_FakeTty(answer="no"))
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code != EXIT_SUCCESS and client.shared == []
+
+
+@pytestmark_share
+def test_share_to_an_ambiguous_vault_title_shows_no_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _ShareClient(vaults=(("id-1", "Engineering"), ("id-2", "Engineering")))
+    tty = _FakeTty()
+    _share_env(tmp_path, monkeypatch, client, tty=tty)
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code == EXIT_USAGE
+    assert tty.prompts == [] and tty.shown == [] and client.shared == []
+    assert "id-1" in result.output and "id-2" in result.output
+
+
+@pytestmark_share
+def test_share_of_an_ambiguous_item_title_shows_no_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _ShareClient(titles=("deploy key", "deploy key"))
+    tty = _FakeTty()
+    _share_env(tmp_path, monkeypatch, client, tty=tty)
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code == EXIT_USAGE and tty.prompts == [] and client.shared == []
+    assert "item-0" in result.output and "item-1" in result.output
+
+
+@pytestmark_share
+def test_share_by_item_id_works(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _ShareClient()
+    _share_env(tmp_path, monkeypatch, client, tty=_FakeTty())
+    result = CliRunner().invoke(
+        main,
+        ["secret", "share", "--vault", "Engineering", "--item", "item-0", "--to", "a@example.com"],
+    )
+    assert result.exit_code == EXIT_SUCCESS, result.output
+
+
+@pytestmark_share
+def test_share_surfaces_a_policy_refusal_of_a_recipient_without_a_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _ShareClient(recipient_error=Exception("recipient domain is not allowed"))
+    tty = _FakeTty()
+    _share_env(tmp_path, monkeypatch, client, tty=tty)
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code == EXIT_USAGE
+    assert "refused a recipient" in result.output and "not allowed" in result.output
+    assert tty.prompts == [] and client.shared == []
+
+
+@pytestmark_share
+def test_share_honours_the_policy_maximum_expiry_and_caps_the_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _ShareClient(policy=_Policy(max_expiry="OneHour"))
+    _share_env(tmp_path, monkeypatch, client, tty=_FakeTty())
+    too_long = CliRunner().invoke(main, _share_args("--to", "a@example.com", "--expires", "7d"))
+    assert too_long.exit_code == EXIT_USAGE and "1h" in too_long.output and client.shared == []
+    capped = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert capped.exit_code == EXIT_SUCCESS, capped.output
+    assert client.shared[0].expire_after.value == "OneHour"  # the default, capped
+
+
+@pytestmark_share
+def test_share_refuses_a_public_link_when_the_policy_forbids_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _ShareClient(policy=_Policy(types=("Authenticated",)))
+    tty = _FakeTty()
+    _share_env(tmp_path, monkeypatch, client, tty=tty)
+    result = CliRunner().invoke(main, _share_args("--anyone"))
+    assert result.exit_code == EXIT_USAGE and tty.prompts == [] and client.shared == []
+
+
+def test_share_is_gated_by_the_vault_allow_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _ShareClient()
+    _write_config(tmp_path, monkeypatch, 'onepassword_account = "a"\n')  # no vaults allowed
+    _patch_client(monkeypatch, client)
+    tty = _FakeTty()
+    monkeypatch.setattr(op_secrets, "real_tty", lambda **_kw: tty.tty())
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code == EXIT_USAGE and tty.prompts == [] and client.shared == []
+
+
+def test_a_value_typed_as_a_recipient_or_expiry_is_never_echoed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _ShareClient()
+    for tty in (_FakeTty(), None):
+        _share_env(tmp_path, monkeypatch, client, tty=tty)
+        for extra in (["--to", "hunter2xyz"], ["--to", "a@example.com", "--expires", "hunter2xyz"]):
+            result = CliRunner().invoke(main, _share_args(*extra))
+            assert "hunter2xyz" not in result.output
+            assert result.exit_code != EXIT_SUCCESS
+
+
+@pytestmark_share
+def test_a_service_account_that_may_not_share_gets_a_clear_hint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _ShareClient(create_error=Exception("permission denied: cannot create share links"))
+    tty = _FakeTty()
+    _share_env(tmp_path, monkeypatch, client, tty=tty)
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code == EXIT_AUTH
+    assert "desktop app" in result.output and "service account" in result.output
+    assert _LINK not in result.output
+
+
+@pytestmark_share
+def test_a_share_failure_never_carries_an_item_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _ShareClient(create_error=Exception(f"failed while handling {_FAKE_VALUE}"))
+    _share_env(tmp_path, monkeypatch, client, tty=_FakeTty())
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code != EXIT_SUCCESS
+    assert _FAKE_VALUE not in result.output
+
+
+@pytestmark_share
+def test_the_link_is_not_copied_logged_or_sent_to_stderr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    client = _ShareClient()
+    _share_env(tmp_path, monkeypatch, client, tty=_FakeTty())
+    board_used: list[str] = []
+    monkeypatch.setattr(op_secrets, "MacPasteboard", lambda *a, **k: board_used.append("x"))
+    with caplog.at_level("DEBUG"):
+        result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code == EXIT_SUCCESS
+    assert board_used == [] and _LINK not in caplog.text
+    assert _LINK not in result.stderr if result.stderr_bytes else True
+
+
+def test_share_shows_in_the_secret_help_and_the_epilog_states_the_rules() -> None:
+    result = CliRunner().invoke(main, ["secret", "share", "--help"])
+    assert result.exit_code == EXIT_SUCCESS
+    assert "capability" in result.output and "verified" in result.output.lower()
+
+
+@pytestmark_share
+def test_share_uses_the_account_default_expiry_and_caps_it_at_the_maximum(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _ShareClient(policy=_Policy(default_expiry="OneHour"))
+    _share_env(tmp_path, monkeypatch, client, tty=_FakeTty())
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    assert client.shared[0].expire_after.value == "OneHour"  # the account default, not 1d
+    client.shared.clear()
+    both = _ShareClient(policy=_Policy(default_expiry="SevenDays", max_expiry="OneDay"))
+    _share_env(tmp_path, monkeypatch, both, tty=_FakeTty())
+    CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert both.shared[0].expire_after.value == "OneDay"  # default above the maximum is capped
+
+
+@pytestmark_share
+def test_share_applies_and_shows_the_account_view_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, tty = _ShareClient(policy=_Policy(max_views=1)), _FakeTty()
+    _share_env(tmp_path, monkeypatch, client, tty=tty)
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    assert client.shared[0].one_time_only is True
+    shown = " ".join(tty.shown)
+    assert "once per recipient" in shown and "any number of times" not in shown
+
+
+@pytestmark_share
+def test_share_creates_nothing_if_the_item_changed_while_confirming(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The title names item-0 at the prompt; by the time the link is made it no longer exists.
+    client = _ShareClient(changing_titles=[("deploy key",), ("x",)])
+    _share_env(tmp_path, monkeypatch, client, tty=_FakeTty())
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code != EXIT_SUCCESS and client.shared == []
+    assert _LINK not in result.output
+
+
+@pytestmark_share
+def test_share_does_not_follow_a_title_that_now_names_another_item(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Confirmed: item-0, titled "deploy key". Afterwards item-0 is retitled "other" and a second
+    # item (item-1) takes the title "deploy key". A title lookup would now pick item-1; creation
+    # addresses the confirmed id, finds item-0 under a new title, and so creates nothing.
+    client = _ShareClient(changing_titles=[("deploy key",), ("other", "deploy key")])
+    _share_env(tmp_path, monkeypatch, client, tty=_FakeTty())
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code != EXIT_SUCCESS and client.shared == []
+    assert _LINK not in result.output
+
+
+@pytestmark_share
+def test_share_creates_nothing_if_the_policy_changed_while_confirming(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _ShareClient()
+    _share_env(tmp_path, monkeypatch, client, tty=None)
+    tty = _FakeTty()
+
+    def answer(prompt: str) -> str:
+        client.policy = _Policy(max_expiry="OneHour", default_expiry="OneHour")
+        return "yes"
+
+    monkeypatch.setattr(
+        op_secrets,
+        "real_tty",
+        lambda **_kw: op_secrets.Tty(ask=answer, ask_hidden=lambda p: "", write=tty.shown.append),
+    )
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com", "--expires", "1d"))
+    assert result.exit_code != EXIT_SUCCESS and client.shared == []
+    assert "changed while you were confirming" in result.output  # not "lasts that long"
+    assert _LINK not in result.output
+
+
+@pytestmark_share
+def test_share_shows_a_domain_the_policy_turned_a_recipient_into(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from onepassword.types import ValidRecipientDomain, ValidRecipientDomainInner
+
+    client, tty = _ShareClient(), _FakeTty()
+
+    async def as_domain(policy: Any, emails: list[str]) -> list[Any]:
+        return [ValidRecipientDomain(parameters=ValidRecipientDomainInner(domain="example.com"))]
+
+    client.items.shares.validate_recipients = as_domain  # type: ignore[attr-defined]
+    _share_env(tmp_path, monkeypatch, client, tty=tty)
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    assert "everyone at example.com" in " ".join(tty.shown)
+
+
+@pytestmark_share
+def test_a_timeout_validating_recipients_is_not_called_a_policy_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _ShareClient(recipient_error=TimeoutError())
+    _share_env(tmp_path, monkeypatch, client, tty=_FakeTty())
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code != EXIT_USAGE
+    assert "refused a recipient" not in result.output and "did not answer" in result.output
+
+
+@pytestmark_share
+def test_a_timeout_creating_the_link_says_a_link_may_exist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _ShareClient(create_error=TimeoutError())
+    _share_env(tmp_path, monkeypatch, client, tty=_FakeTty())
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code != EXIT_SUCCESS
+    assert "sharing history" in result.output and "two active links" in result.output
+    assert "secret list" not in result.output and "duplicate" not in result.output
+
+
+def test_a_hard_timeout_or_ctrl_c_during_a_share_says_a_link_may_exist(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading as _t
+
+    async def slow() -> None:
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(op_secrets, "HARD_TIMEOUT_SECONDS", 0.05)
+    with pytest.raises(op_secrets.SecretError) as timed_out:
+        op_secrets.run_sync(slow(), link=True, wrote=True)
+    assert "link may or may not" in timed_out.value.message
+    assert "sharing history" in (timed_out.value.hint or "")
+    real_join = _t.Thread.join
+
+    def interrupted(self: Any, timeout: float | None = None) -> None:
+        if self.name == "blumkin-onepassword":
+            raise KeyboardInterrupt
+        real_join(self, timeout)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(_t.Thread, "join", interrupted)
+        with pytest.raises(op_secrets.SecretError) as aborted:
+            op_secrets.run_sync(slow(), link=True, wrote=True)
+    assert "link may or may not" in aborted.value.message
+
+
+@pytestmark_share
+def test_an_item_note_is_scrubbed_from_a_share_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    note = "note-text-not-a-secret"
+    client = _ShareClient(create_error=Exception(f"cannot share: {note}"), notes=note)
+    _share_env(tmp_path, monkeypatch, client, tty=_FakeTty())
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code != EXIT_SUCCESS
+    assert note not in result.output and _FAKE_VALUE not in result.output
+
+
+def test_the_non_tty_hint_keeps_the_expiry_and_single_view(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _ShareClient()
+    _share_env(tmp_path, monkeypatch, client, tty=None)
+    result = CliRunner().invoke(
+        main, _share_args("--to", "a@example.com", "--expires", "1h", "--single-view")
+    )
+    assert "--expires 1h" in result.output and "--single-view" in result.output
+    bad = CliRunner().invoke(main, _share_args("--to", "a@example.com", "--expires", "hunter2xyz"))
+    assert "hunter2xyz" not in bad.output
+
+
+@pytestmark_share
+def test_the_link_is_not_printed_if_the_terminal_went_away(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, tty = _ShareClient(), _FakeTty()
+    _share_env(tmp_path, monkeypatch, client, tty=tty)
+    calls = {"n": 0}
+
+    def flaky(**_kw: Any) -> Any:
+        calls["n"] += 1
+        return tty.tty() if calls["n"] == 1 else None
+
+    monkeypatch.setattr(op_secrets, "real_tty", flaky)
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code != EXIT_SUCCESS and _LINK not in result.output
+
+
+@pytestmark_share
+def test_share_shows_an_account_view_limit_above_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, tty = _ShareClient(policy=_Policy(max_views=3)), _FakeTty()
+    _share_env(tmp_path, monkeypatch, client, tty=tty)
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    shown = " ".join(tty.shown)
+    assert "at most 3 times" in shown and "any number of times" not in shown
+    assert client.shared[0].one_time_only is False  # the server enforces the limit of 3
+
+
+@pytestmark_share
+def test_share_creates_nothing_if_only_the_item_revision_changed_while_confirming(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Same id, same title; the item is edited after the plan was shown, so the fetched one differs.
+    client = _ShareClient()
+    client.fetched_revision = "rev-2"
+    _share_env(tmp_path, monkeypatch, client, tty=_FakeTty())
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code != EXIT_SUCCESS and client.shared == []
+    assert "item changed while you were confirming" in result.output
+    assert _LINK not in result.output and _FAKE_VALUE not in result.output
+    unchanged = _ShareClient()
+    _share_env(tmp_path, monkeypatch, unchanged, tty=_FakeTty())
+    ok = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert ok.exit_code == EXIT_SUCCESS, ok.output  # an unchanged item still gets its link
+
+
+def test_the_non_tty_hint_keeps_the_selected_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _ShareClient()
+    _share_env(tmp_path, monkeypatch, client, tty=None)
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert "blumkin --profile default secret share" in result.output
+
+
+def test_a_non_tty_stderr_is_not_a_person_at_a_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, value in (("stdin", True), ("stdout", True), ("stderr", False)):
+        monkeypatch.setattr(getattr(sys, name), "isatty", lambda value=value: value, raising=False)
+    assert op_secrets.real_tty() is None
+
+
+@pytestmark_share
+def test_a_failed_write_after_the_link_exists_points_to_the_sharing_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin import cli
+
+    client = _ShareClient()
+    _share_env(tmp_path, monkeypatch, client, tty=_FakeTty())
+
+    def broken(shared: Any, link: str) -> None:
+        raise BrokenPipeError
+
+    monkeypatch.setattr(cli, "_show_share_link", broken)
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code != EXIT_SUCCESS
+    assert "sharing history" in result.output and _LINK not in result.output
+
+
+def test_a_huge_malformed_recipient_is_rejected_quickly_and_without_echo() -> None:
+    import time as _time
+
+    started = _time.monotonic()
+    for bad in ("x." * 8000 + "@", "a@" + "x." * 8000 + "@", "a" * 300 + "@example.com"):
+        assert not op_secrets.is_email(bad)
+        with pytest.raises(op_secrets.SecretError) as caught:
+            op_secrets.check_share_request([bad], None, anyone=False)
+        assert bad not in caught.value.message
+    assert _time.monotonic() - started < 0.5
+    assert op_secrets.is_email("alex@example.com") and not op_secrets.is_email("alex@example")
+
+
+@pytestmark_share
+def test_a_dropped_connection_while_validating_recipients_is_not_a_policy_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _ShareClient(recipient_error=Exception("connection was unexpectedly dropped"))
+    _share_env(tmp_path, monkeypatch, client, tty=_FakeTty())
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code != EXIT_SUCCESS and client.shared == []
+    assert (
+        "refused a recipient" not in result.output
+        and "check each --to" not in result.output.lower()
+    )
+    assert "desktop app" in result.output
+
+
+@pytestmark_share
+def test_an_omitted_expiry_follows_the_policy_default_if_it_changes_while_confirming(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _ShareClient(policy=_Policy(default_expiry="SevenDays"))
+    _share_env(tmp_path, monkeypatch, client, tty=None)
+    tty = _FakeTty()
+
+    def answer(prompt: str) -> str:
+        client.policy = _Policy(default_expiry="OneDay")  # an admin shortens the default
+        return "yes"
+
+    monkeypatch.setattr(
+        op_secrets,
+        "real_tty",
+        lambda **_kw: op_secrets.Tty(ask=answer, ask_hidden=lambda p: "", write=tty.shown.append),
+    )
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code != EXIT_SUCCESS and client.shared == []  # 7d was confirmed, not 1d
+    assert "changed while you were confirming" in result.output
+
+
+@pytestmark_share
+def test_a_failure_reading_the_item_shows_no_sdk_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _ShareClient()
+
+    async def broken(vault_id: str, item_id: str) -> Any:
+        raise Exception(f"field validation failed for value {_FAKE_VALUE}")
+
+    client.items.get = broken  # type: ignore[attr-defined]
+    _share_env(tmp_path, monkeypatch, client, tty=_FakeTty())
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code != EXIT_SUCCESS and client.shared == []
+    assert _FAKE_VALUE not in result.output and "validation failed" not in result.output
+
+
+@pytestmark_share
+def test_a_dropped_connection_while_creating_the_link_says_a_link_may_exist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _ShareClient(create_error=Exception("connection was unexpectedly dropped"))
+    _share_env(tmp_path, monkeypatch, client, tty=_FakeTty())
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code != EXIT_SUCCESS
+    assert "sharing history" in result.output and "two active links" in result.output
+
+
+@pytestmark_share
+def test_the_creation_gets_exactly_the_budget_left_after_preparation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _ShareClient()
+    _share_env(tmp_path, monkeypatch, client, tty=_FakeTty())
+    from blumkin import cli
+
+    ticks = {"n": 0}
+
+    def clock() -> float:  # the first reading starts preparation; every later one is 88 s on
+        ticks["n"] += 1
+        return 1000.0 if ticks["n"] == 1 else 1088.0
+
+    monkeypatch.setattr(cli.time, "monotonic", clock)
+    seen: list[float | None] = []
+    real = op_secrets.run_sync
+
+    def spy(awaitable: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs.get("timeout"))
+        return real(awaitable, **{**kwargs, "timeout": None})
+
+    monkeypatch.setattr(op_secrets, "run_sync", spy)
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    assert seen[0] is None and seen[1] == pytest.approx(op_secrets.HARD_TIMEOUT_SECONDS - 88)
+
+
+@pytestmark_share
+def test_no_creation_is_started_when_preparation_used_the_whole_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _ShareClient()
+    _share_env(tmp_path, monkeypatch, client, tty=_FakeTty())
+    from blumkin import cli
+
+    ticks = {"n": 0}
+
+    def clock() -> float:  # preparation took 100 s
+        ticks["n"] += 1
+        return 1000.0 if ticks["n"] == 1 else 1100.0
+
+    monkeypatch.setattr(cli.time, "monotonic", clock)
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code != EXIT_SUCCESS and client.shared == []
+    assert "no link was created" in result.output
+
+
+@pytestmark_share
+@pytest.mark.parametrize(
+    "text", ["connection-demo", "ordinary-demo", "channel is closed with ordinary-demo"]
+)
+def test_no_item_read_failure_shows_sdk_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    client = _ShareClient()
+
+    async def broken(vault_id: str, item_id: str) -> Any:
+        raise Exception(f"validation failed for {text}")
+
+    client.items.get = broken  # type: ignore[attr-defined]
+    _share_env(tmp_path, monkeypatch, client, tty=_FakeTty())
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code != EXIT_SUCCESS and client.shared == []
+    assert "demo" not in result.output and "validation failed" not in result.output
+
+
+def test_copy_needs_only_stdin_and_stdout_to_be_a_terminal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name, value in (("stdin", True), ("stdout", True), ("stderr", False)):
+        monkeypatch.setattr(getattr(sys, name), "isatty", lambda value=value: value, raising=False)
+    assert op_secrets.real_tty(needs_stderr=False) is not None  # `copy` prompts nowhere
+    assert op_secrets.real_tty() is None  # `put` and `share` write their plan to stderr
+
+
+def test_a_timeout_is_not_taken_for_a_dropped_connection() -> None:
+    assert not op_secrets._is_transport_error(TimeoutError())
+    assert op_secrets._is_transport_error(ConnectionResetError())
+    assert op_secrets._is_transport_error(Exception("connection was unexpectedly dropped"))
+    plain = op_secrets._share_error(TimeoutError(), [])
+    assert "did not answer in time" in plain.message and "desktop app connection" not in (
+        plain.hint or ""
+    )
+
+
+def test_copy_asks_for_a_terminal_without_requiring_stderr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_config(tmp_path, monkeypatch, _ALLOW)
+    asked: list[bool] = []
+
+    def tty(*, needs_stderr: bool = True) -> Any:
+        asked.append(needs_stderr)
+        return None if needs_stderr else _FakeTty().tty()  # stderr redirected: only copy passes
+
+    monkeypatch.setattr(op_secrets, "real_tty", tty)
+    monkeypatch.setattr(op_secrets, "is_macos", lambda: True)
+    monkeypatch.setattr(op_secrets, "MacPasteboard", lambda *a, **k: _FakePasteboard())
+    _patch_client(monkeypatch, _FakeClient())
+    result = CliRunner().invoke(main, ["secret", "copy", "op://V/item/password"])
+    assert asked[0] is False
+    assert result.exit_code == EXIT_SUCCESS, result.output
+
+
+@pytestmark_share
+def test_an_exhausted_budget_refuses_before_any_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin import cli
+
+    client, tty = _ShareClient(), _FakeTty()
+    _share_env(tmp_path, monkeypatch, client, tty=tty)
+    ticks = {"n": 0}
+
+    def clock() -> float:
+        ticks["n"] += 1
+        return 1000.0 if ticks["n"] == 1 else 1100.0
+
+    monkeypatch.setattr(cli.time, "monotonic", clock)
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code != EXIT_SUCCESS and client.shared == []
+    assert tty.prompts == [] and tty.shown == []  # nobody was asked to confirm
+
+
+def test_the_non_tty_hint_never_repeats_a_recipient_and_keeps_only_a_valid_expiry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _ShareClient()
+    _share_env(tmp_path, monkeypatch, client, tty=None)
+    uri = "postgres://user:hunter2xyz@db.example.com/app"
+    for flags in ([], ["--json"]):
+        bad = CliRunner().invoke(main, _share_args("--to", uri, "--expires", "1H", *flags))
+        assert "hunter2xyz" not in bad.output and "alex" not in bad.output
+        assert "--to EMAIL" in bad.output or "--json" in flags
+    shown = CliRunner().invoke(main, _share_args("--to", "alex@example.com", "--expires", "1H"))
+    assert "alex@example.com" not in shown.output  # not even a well-formed address is repeated
+    assert "--expires DURATION" in shown.output and "1H" not in shown.output
+    good = CliRunner().invoke(main, _share_args("--to", "alex@example.com", "--expires", "1h"))
+    assert "--expires 1h" in good.output
+
+
+def test_a_connection_string_is_not_taken_for_a_recipient(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    uri = "postgres://user:hunter2xyz@db.example.com/app"
+    assert not op_secrets.is_email(uri)
+    with pytest.raises(op_secrets.SecretError) as caught:
+        op_secrets.check_share_request([uri], None, anyone=False)
+    assert "hunter2xyz" not in caught.value.message + (caught.value.hint or "")
+    assert op_secrets.is_email("alex.smith+tag@example.co.uk")
+
+
+@pytestmark_share
+def test_a_change_to_any_part_of_the_account_policy_stops_the_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _ShareClient()
+    _share_env(tmp_path, monkeypatch, client, tty=None)
+    tty = _FakeTty()
+
+    def answer(prompt: str) -> str:
+        client.policy.files_allowed = True  # a field the plan does not show changes
+        return "yes"
+
+    monkeypatch.setattr(
+        op_secrets,
+        "real_tty",
+        lambda **_kw: op_secrets.Tty(ask=answer, ask_hidden=lambda p: "", write=tty.shown.append),
+    )
+    result = CliRunner().invoke(main, _share_args("--to", "a@example.com"))
+    assert result.exit_code != EXIT_SUCCESS and client.shared == []
+    assert "changed while you were confirming" in result.output
+
+
+@pytestmark_share
+def test_no_request_is_sent_if_the_deadline_passed_during_the_item_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _config()
+    client = _ShareClient()
+    plan = asyncio.run(
+        op_secrets.prepare_share(
+            config,
+            "Engineering",
+            "deploy key",
+            ["a@example.com"],
+            None,
+            anyone=False,
+            single_view=False,
+            factory=_factory(client),
+        )
+    )
+    with pytest.raises(op_secrets.SecretError) as caught:
+        asyncio.run(
+            op_secrets.create_share(
+                config,
+                "Engineering",
+                plan,
+                deadline=time.monotonic() - 1,
+                factory=_factory(client),
+            )
+        )
+    assert client.shared == [] and "no link was created" in caught.value.message
