@@ -4597,6 +4597,13 @@ def browser_ledger() -> None:
 @click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
 @click.option("--sha256", default=None, help="SHA-256 of a receipt's file (64 hex digits).")
 @click.option(
+    "--also-sha256",
+    "also_sha256",
+    multiple=True,
+    help="SHA-256 of another file that supports the same receipt, such as proof of payment "
+    "(64 hex digits, repeatable).",
+)
+@click.option(
     "--from-step",
     "from_step",
     type=click.IntRange(min=1),
@@ -4621,6 +4628,7 @@ def browser_ledger_apply(
     value: tuple[str, ...],
     as_json_flag: bool,
     sha256: str | None,
+    also_sha256: tuple[str, ...],
     from_step: int | None,
     restart: bool,
 ) -> None:
@@ -4636,6 +4644,7 @@ def browser_ledger_apply(
             flow=flow,
             value=value,
             sha256=sha256,
+            also_sha256=also_sha256,
             from_step=from_step,
             restart=restart,
         )
@@ -4919,6 +4928,13 @@ def browser_ledger_reconcile(
 @click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
 @click.option("--model-version", type=int, default=None, help="Site model version in use.")
 @click.option("--sha256", default=None, help="SHA-256 of a receipt's file (64 hex digits).")
+@click.option(
+    "--also-sha256",
+    "also_sha256",
+    multiple=True,
+    help="SHA-256 of another file that supports the same receipt, such as proof of payment "
+    "(64 hex digits, repeatable).",
+)
 @click.pass_context
 def browser_ledger_record(
     ctx: click.Context,
@@ -4930,6 +4946,7 @@ def browser_ledger_record(
     as_json_flag: bool,
     model_version: int | None,
     sha256: str | None,
+    also_sha256: tuple[str, ...],
 ) -> None:
     """Move one item to a new state."""
     as_json = _as_json(ctx, as_json_flag)
@@ -4943,6 +4960,7 @@ def browser_ledger_record(
             state,
             model_version=model_version,
             sha256=sha256,
+            also_sha256=also_sha256,
         )
     except Exception as exc:  # noqa: BLE001 - _browser_fail owns the mapping
         _browser_fail(exc, as_json=as_json, task=task)
@@ -4965,6 +4983,13 @@ def browser_ledger_record(
 @click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
 @click.option("--model-version", type=int, default=None, help="Site model version in use.")
 @click.option("--sha256", default=None, help="SHA-256 of a receipt's file (64 hex digits).")
+@click.option(
+    "--also-sha256",
+    "also_sha256",
+    multiple=True,
+    help="SHA-256 of another file that supports the same receipt, such as proof of payment "
+    "(64 hex digits, repeatable).",
+)
 @click.pass_context
 def browser_ledger_stage(
     ctx: click.Context,
@@ -4975,6 +5000,7 @@ def browser_ledger_stage(
     as_json_flag: bool,
     model_version: int | None,
     sha256: str | None,
+    also_sha256: tuple[str, ...],
 ) -> None:
     """Stage one item (no-op if already verified)."""
     as_json = _as_json(ctx, as_json_flag)
@@ -4986,6 +5012,7 @@ def browser_ledger_stage(
             kind,
             item,
             sha256=sha256,
+            also_sha256=also_sha256,
             model_version=model_version,
         )
     except Exception as exc:  # noqa: BLE001 - _browser_fail owns the mapping
@@ -5135,6 +5162,13 @@ def browser_ledger_submitted(
 @click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
 @click.option("--model-version", type=int, default=None, help="Site model version in use.")
 @click.option("--sha256", default=None, help="SHA-256 of a receipt's file (64 hex digits).")
+@click.option(
+    "--also-sha256",
+    "also_sha256",
+    multiple=True,
+    help="SHA-256 of another file that supports the same receipt, such as proof of payment "
+    "(64 hex digits, repeatable).",
+)
 @click.pass_context
 def browser_ledger_verify(
     ctx: click.Context,
@@ -5146,6 +5180,7 @@ def browser_ledger_verify(
     as_json_flag: bool,
     model_version: int | None,
     sha256: str | None,
+    also_sha256: tuple[str, ...],
 ) -> None:
     """Mark an item verified when the page shows it, otherwise failed."""
     as_json = _as_json(ctx, as_json_flag)
@@ -5158,6 +5193,7 @@ def browser_ledger_verify(
             item,
             present=present,
             sha256=sha256,
+            also_sha256=also_sha256,
             model_version=model_version,
         )
     except Exception as exc:  # noqa: BLE001 - _browser_fail owns the mapping

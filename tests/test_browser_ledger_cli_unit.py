@@ -614,3 +614,25 @@ def test_decide_refuses_an_unknown_decision_an_amount_and_a_missing_answer() -> 
     assert (
         _json(_run("browser", "ledger", "status", "timesheet", "2026-p21"))["open_decisions"] == 1
     )
+
+
+# ------------------------------------------------------- one item, several files (#932)
+
+
+def test_one_receipt_tracks_its_supporting_files_through_stage_status_and_verify() -> None:
+    _begin()
+    other = "b" * 64
+    staged = _run(
+        *("browser", "ledger", "stage", "timesheet", "2026-p21", "receipt", "r1"),
+        *("--sha256", "a" * 64, "--also-sha256", other),
+    )
+    assert staged.exit_code == EXIT_SUCCESS, staged.output
+
+    status = _json(_run("browser", "ledger", "status", "timesheet", "2026-p21", "--json"))
+    assert status["items"][0]["also_sha256"] == [other]
+
+    verify = ("browser", "ledger", "verify", "timesheet", "2026-p21", "receipt", "r1")
+    assert _run(*verify).exit_code != EXIT_SUCCESS  # the supporting file is not confirmed
+    done = _run(*verify, "--sha256", "a" * 64, "--also-sha256", other)
+    assert done.exit_code == EXIT_SUCCESS, done.output
+    assert _json(done)["item"]["state"] == "verified"

@@ -1309,7 +1309,9 @@ Examples:
   blumkin browser ledger stage expense-report trip-lisbon receipt r1 --sha256 HEX --model-version 3
 
 Stages one item so it can be filled. An item that is already verified is left alone, so
-running it again is safe. A receipt needs the SHA-256 of its file.
+running it again is safe. A receipt needs the SHA-256 of its file; when more than one file
+supports the same receipt (the invoice and a screenshot of the payment), the invoice goes in
+--sha256 and each other file in --also-sha256 (repeat it), so the one item tracks them all.
 """
 
 BROWSER_LEDGER_CLOSE_EPILOG = """
@@ -1374,7 +1376,9 @@ Examples:
   blumkin browser ledger verify expense-report trip-lisbon receipt r1 --sha256 HEX
 
 Records whether the item was found on the live page: --present (the default) marks it
-verified, --missing marks it failed so it can be staged again.
+verified, --missing marks it failed so it can be staged again. A receipt staged with
+--also-sha256 files is verified only when each of them is passed again with --also-sha256,
+which says that each one shows on the page.
 """
 
 BROWSER_MODEL_CHECK_EPILOG = """

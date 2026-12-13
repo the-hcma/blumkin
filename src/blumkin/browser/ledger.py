@@ -66,6 +66,9 @@ class ItemRecord:
     resume_step: int | None = None
     #: Why an `excluded` item was left out, one of `EXCLUDE_REASONS` (never free text).
     excluded_reason: str | None = None
+    #: The hashes of the other files that support this receipt (the invoice is `sha256`, a
+    #: payment screenshot is one of these), in the order they were given (issue #932).
+    also_sha256: tuple[str, ...] = ()
 
 
 class ItemState(StrEnum):
@@ -484,8 +487,12 @@ def record_item(
     low_confidence: bool | None = None,
     model_version: int | None = None,
     sha256: str | None = None,
+    also_sha256: Sequence[str] | None = None,
 ) -> ItemRecord:
     """Move one item to `state`; a receipt carries the SHA-256 of its file from the start.
+
+    `also_sha256` lists the hashes of further files that support the same receipt; once
+    recorded the list stays as it is, and a call that omits it keeps it.
 
     `low_confidence` marks a receipt filed from a best reading; a later call that omits it
     keeps the last recorded value.
@@ -506,6 +513,7 @@ def record_item(
             "Expected a sha256 of 64 lowercase hex digits for a receipt only, "
             f"got {sha256!r} for a {kind.value}"
         )
+    also = _check_also(kind, sha256, also_sha256)
     if low_confidence is not None and (
         kind is not ItemKind.RECEIPT or not isinstance(low_confidence, bool)
     ):
@@ -525,14 +533,17 @@ def record_item(
         _require_open(folded, "record an item")
         previous = folded.items.get((kind, item))
         if previous is None and sha256 is not None:
+            wanted = {sha256, *also}
             for held in folded.items.values():
-                if held.state is ItemState.EXCLUDED and held.sha256 == sha256:
+                if held.state is ItemState.EXCLUDED and wanted & {held.sha256, *held.also_sha256}:
                     raise LedgerError(
                         f"Expected a receipt file that was not excluded, got the file of "
                         f"{held.item!r} (excluded: {held.excluded_reason}); run `ledger include` "
                         "for it first if the person changed their mind"
                     )
-        entry = _item_entry(kind, item, state, previous, model_version, sha256, low_confidence)
+        entry = _item_entry(
+            kind, item, state, previous, model_version, sha256, low_confidence, also
+        )
         _append(journal, entry)
         return _record(entry, _now())
 
@@ -697,6 +708,27 @@ def _check_resume(flow: Any, step: Any) -> None:
         raise LedgerError(f"Expected a step to resume from between 1 and {_MAX_STEP}, got {step!r}")
 
 
+def _check_also(
+    kind: ItemKind, sha256: str | None, also_sha256: Sequence[str] | None
+) -> tuple[str, ...]:
+    """The supporting hashes as a tuple: a receipt only, each valid, none repeated."""
+    if also_sha256 is None:
+        return ()
+    also = tuple(also_sha256)
+    if also and (
+        kind is not ItemKind.RECEIPT
+        or isinstance(also_sha256, str)
+        or not all(isinstance(h, str) and _SHA256.fullmatch(h) for h in also)
+        or len({*also, *([] if sha256 is None else [sha256])})
+        != len(also) + (0 if sha256 is None else 1)
+    ):
+        raise LedgerError(
+            "Expected also_sha256 to be distinct 64-digit lowercase hex hashes, other than the "
+            f"receipt's own, for a receipt only, got {list(also)!r} for a {kind.value}"
+        )
+    return also
+
+
 def _check_expected(expected: Mapping[ItemKind, int]) -> dict[ItemKind, int]:
     checked: dict[ItemKind, int] = {}
     for kind, total in expected.items():
@@ -800,6 +832,7 @@ def _item_entry(
     model_version: int | None,
     sha256: str | None,
     low_confidence: bool | None = None,
+    also_sha256: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     if previous is None:
         if state is not ItemState.STAGED:
@@ -823,6 +856,8 @@ def _item_entry(
             )
         if sha256 is not None and sha256 != previous.sha256:
             raise LedgerError(f"Expected the sha256 of {item!r} to stay the same, got another")
+        if also_sha256 and previous.also_sha256 and also_sha256 != previous.also_sha256:
+            raise LedgerError(f"Expected the also_sha256 of {item!r} to stay the same, got another")
     entry: dict[str, Any] = {
         "event": "item",
         "item": item,
@@ -833,6 +868,9 @@ def _item_entry(
         "sha256": sha256 if sha256 is not None else (previous.sha256 if previous else None),
         "state": state.value,
     }
+    kept = also_sha256 or (previous.also_sha256 if previous else ())
+    if kept:
+        entry["also_sha256"] = list(kept)
     flag = (
         low_confidence
         if low_confidence is not None
@@ -906,6 +944,7 @@ def _record(entry: dict[str, Any], at: str) -> ItemRecord:
         model_version=entry["model_version"],
         sha256=entry["sha256"],
         state=ItemState(entry["state"]),
+        also_sha256=tuple(entry.get("also_sha256") or ()),
     )
 
 
@@ -981,6 +1020,8 @@ def _apply(folded: _Folded | None, entry: dict[str, Any]) -> _Folded:
         if (
             not _ITEM.fullmatch(record.item)
             or (record.sha256 is not None and not _SHA256.fullmatch(record.sha256))
+            or not all(_SHA256.fullmatch(h) for h in record.also_sha256)
+            or len({record.sha256, *record.also_sha256}) != len(record.also_sha256) + 1
             or (record.low_confidence is not None and not isinstance(record.low_confidence, bool))
         ):
             raise ValueError("bad item")
@@ -993,6 +1034,7 @@ def _apply(folded: _Folded | None, entry: dict[str, Any]) -> _Folded:
             record.model_version,
             record.sha256,
             record.low_confidence,
+            record.also_sha256,
         )
         folded.items[(record.kind, record.item)] = record
     elif event == "report":

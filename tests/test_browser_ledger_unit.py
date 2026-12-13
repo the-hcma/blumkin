@@ -1137,3 +1137,132 @@ def test_one_filed_item_with_no_plan_reads_in_the_singular(tmp_path: Path) -> No
     assert instance_status(tmp_path, "expense-report", "trip-b").summary() == (
         "1 receipt filed, not submitted"
     )
+
+
+# ------------------------------------------------------- one item, several files (#932)
+
+_PAID = "cd56ef78" * 8
+
+
+def _stage_with(config: Path, item: str, also: tuple[str, ...]) -> Any:
+    return record_item(
+        config,
+        "expense-report",
+        "trip",
+        ItemKind.RECEIPT,
+        item,
+        ItemState.STAGED,
+        sha256=_SHA,
+        also_sha256=also,
+    )
+
+
+def test_a_receipt_holds_its_supporting_files_and_keeps_them_through_later_changes(
+    tmp_path: Path,
+) -> None:
+    begin_instance(tmp_path, "expense-report", "trip", expected={ItemKind.RECEIPT: 1})
+    staged = _stage_with(tmp_path, "r1", (_PAID,))
+    assert staged.also_sha256 == (_PAID,)
+    filled = record_item(
+        tmp_path, "expense-report", "trip", ItemKind.RECEIPT, "r1", ItemState.FILLED
+    )
+    assert filled.also_sha256 == (_PAID,)
+    (held,) = instance_status(tmp_path, "expense-report", "trip").items
+    assert held.sha256 == _SHA and held.also_sha256 == (_PAID,)
+    # One item, however many files: the count stays in items.
+    record_item(tmp_path, "expense-report", "trip", ItemKind.RECEIPT, "r1", ItemState.VERIFIED)
+    assert (
+        instance_status(tmp_path, "expense-report", "trip")
+        .summary()
+        .startswith("1 of 1 receipt filed")
+    )
+
+
+def test_a_receipt_without_supporting_files_has_none(tmp_path: Path) -> None:
+    begin_instance(tmp_path, "expense-report", "trip")
+    assert _stage_with(tmp_path, "r1", ()).also_sha256 == ()
+
+
+@pytest.mark.parametrize(
+    "also",
+    [("xyz",), (_SHA,), (_PAID, _PAID), ("AB12" * 16,)],
+    ids=["bad", "primary", "dup", "caps"],
+)
+def test_a_bad_supporting_hash_is_refused(tmp_path: Path, also: tuple[str, ...]) -> None:
+    begin_instance(tmp_path, "expense-report", "trip")
+    with pytest.raises(LedgerError, match="also_sha256"):
+        _stage_with(tmp_path, "r1", also)
+
+
+def test_supporting_hashes_are_for_a_receipt_only(tmp_path: Path) -> None:
+    begin_instance(tmp_path, "timesheet", "p1")
+    with pytest.raises(LedgerError, match="also_sha256"):
+        record_item(
+            tmp_path,
+            "timesheet",
+            "p1",
+            ItemKind.DAY,
+            "2026-01-05",
+            ItemState.STAGED,
+            also_sha256=(_PAID,),
+        )
+
+
+def test_the_supporting_files_cannot_change_once_recorded(tmp_path: Path) -> None:
+    begin_instance(tmp_path, "expense-report", "trip")
+    _stage_with(tmp_path, "r1", (_PAID,))
+    with pytest.raises(LedgerError, match="also_sha256"):
+        record_item(
+            tmp_path,
+            "expense-report",
+            "trip",
+            ItemKind.RECEIPT,
+            "r1",
+            ItemState.FILLED,
+            also_sha256=("12ab34cd" * 8,),
+        )
+    same = record_item(
+        tmp_path,
+        "expense-report",
+        "trip",
+        ItemKind.RECEIPT,
+        "r1",
+        ItemState.FILLED,
+        also_sha256=(_PAID,),
+    )
+    assert same.also_sha256 == (_PAID,)
+
+
+def test_an_excluded_file_is_refused_as_a_supporting_file_too(tmp_path: Path) -> None:
+    begin_instance(tmp_path, "expense-report", "trip")
+    _staged_receipt(tmp_path, "dup", _PAID)
+    exclude_item(tmp_path, "expense-report", "trip", ItemKind.RECEIPT, "dup", reason="duplicate")
+    with pytest.raises(LedgerError, match="excluded"):
+        _stage_with(tmp_path, "r1", (_PAID,))
+
+
+def test_verifying_an_item_with_supporting_files_needs_each_one_confirmed(tmp_path: Path) -> None:
+    from blumkin.browser.ledger_ops import verify_item
+
+    begin_instance(tmp_path, "expense-report", "trip")
+    _stage_with(tmp_path, "r1", (_PAID,))
+    with pytest.raises(LedgerError, match="also_sha256"):
+        verify_item(
+            tmp_path, "expense-report", "trip", ItemKind.RECEIPT, "r1", present_on_page=True
+        )
+    done = verify_item(
+        tmp_path,
+        "expense-report",
+        "trip",
+        ItemKind.RECEIPT,
+        "r1",
+        present_on_page=True,
+        also_sha256=(_PAID,),
+    )
+    assert done.item.state is ItemState.VERIFIED
+    # Absent needs no list: the item fails whatever was attached.
+    _stage_with(tmp_path, "r2", ())
+    failed = verify_item(
+        tmp_path, "expense-report", "trip", ItemKind.RECEIPT, "r2", present_on_page=False
+    )
+    assert failed.item.state is ItemState.FAILED

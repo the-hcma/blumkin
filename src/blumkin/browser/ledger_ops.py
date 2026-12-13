@@ -151,6 +151,7 @@ def apply_item(
     flow_name: str,
     values: Mapping[str, str] | None = None,
     sha256: str | None = None,
+    also_sha256: Sequence[str] | None = None,
     low_confidence: bool | None = None,
     model: SiteModel | None = None,
     models_store: Path | None = None,
@@ -250,6 +251,7 @@ def apply_item(
             kind,
             item,
             sha256=sha256,
+            also_sha256=also_sha256,
             low_confidence=low_confidence,
             model_version=site.version,
         )
@@ -324,6 +326,7 @@ def apply_item(
             low_confidence=low_confidence,
             model_version=site.version,
             sha256=sha256 if kind is ItemKind.RECEIPT else None,
+            also_sha256=also_sha256 if kind is ItemKind.RECEIPT else None,
         )
         raise
     record = record_item(
@@ -336,6 +339,7 @@ def apply_item(
         low_confidence=low_confidence,
         model_version=site.version,
         sha256=sha256 if kind is ItemKind.RECEIPT else None,
+        also_sha256=also_sha256 if kind is ItemKind.RECEIPT else None,
     )
     return ApplyResult(
         item=record,
@@ -438,6 +442,7 @@ def stage_item(
     item: str,
     *,
     sha256: str | None = None,
+    also_sha256: Sequence[str] | None = None,
     low_confidence: bool | None = None,
     model_version: int | None = None,
 ) -> ApplyResult:
@@ -456,6 +461,7 @@ def stage_item(
         low_confidence=low_confidence,
         model_version=model_version,
         sha256=sha256 if kind is ItemKind.RECEIPT else None,
+        also_sha256=also_sha256 if kind is ItemKind.RECEIPT else None,
     )
     return ApplyResult(
         item=record,
@@ -473,6 +479,7 @@ def verify_item(
     *,
     present_on_page: bool,
     sha256: str | None = None,
+    also_sha256: Sequence[str] | None = None,
     model_version: int | None = None,
 ) -> ApplyResult:
     """Mark ``item`` verified when the page shows it; otherwise failed. Verified is a no-op."""
@@ -484,7 +491,18 @@ def verify_item(
         raise LedgerError(
             f"Expected {kind.value} {item!r} to be staged or filled before verify, got none"
         )
+    if (
+        present_on_page
+        and existing.also_sha256
+        and set(also_sha256 or ()) != set(existing.also_sha256)
+    ):
+        raise LedgerError(
+            f"Expected {item!r} to be verified with each of its {len(existing.also_sha256)} "
+            "supporting files confirmed on the page (pass each with also_sha256), got "
+            f"{len(set(also_sha256 or ()))}"
+        )
     digest = sha256 if kind is ItemKind.RECEIPT else existing.sha256
+    also = also_sha256 if kind is ItemKind.RECEIPT else None
     # Staged items may be verified in one call: filled first, then verified or failed.
     if existing.state is ItemState.STAGED and present_on_page:
         record_item(
@@ -496,6 +514,7 @@ def verify_item(
             ItemState.FILLED,
             model_version=model_version,
             sha256=digest,
+            also_sha256=also,
         )
     state = ItemState.VERIFIED if present_on_page else ItemState.FAILED
     record = record_item(
@@ -507,6 +526,7 @@ def verify_item(
         state,
         model_version=model_version,
         sha256=digest,
+        also_sha256=also,
     )
     return ApplyResult(
         item=record,
