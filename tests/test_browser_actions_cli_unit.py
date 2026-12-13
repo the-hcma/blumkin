@@ -5975,6 +5975,35 @@ def test_goto_stops_waiting_once_a_readable_page_stops_changing_without_the_land
     assert clock.sleeps == GOTO_LANDMARK_SETTLED_READS - 1
 
 
+def test_goto_does_not_count_equal_reads_made_at_different_addresses_as_settled(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    from blumkin.browser.actions import GOTO_LANDMARK_SETTLED_READS, GOTO_LANDMARK_WAIT_S
+
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    _card_model(_config_dir)
+    from blumkin.browser.actions import goto_task
+    from blumkin.config import load_browser_setup
+
+    clock = _Clock()
+    raw.on_wait = clock.sleep
+    reads = 0
+
+    def alternating() -> str:
+        nonlocal reads
+        reads += 1
+        raw._url = f"{_CARD}?view={reads % 2}"  # noqa: SLF001 - the page keeps moving
+        return '- heading "Loading"\n'
+
+    raw.aria_snapshot = alternating  # type: ignore[method-assign]
+    payload = goto_task(load_browser_setup(), "expense-report", _CARD, now=clock.now)
+
+    assert GOTO_LANDMARK_SETTLED_READS < GOTO_LANDMARK_WAIT_S
+    assert "landmark_settled" not in payload
+    assert payload["landmark_timeout"] is True
+    assert payload["waited_for_page_s"] == GOTO_LANDMARK_WAIT_S
+
+
 def test_goto_keeps_waiting_through_a_placeholder_that_holds_for_a_few_seconds(
     raw: _Raw, _config_dir: Path
 ) -> None:
