@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.22.0](https://github.com/the-hcma/blumkin/compare/blumkin-v1.21.1...blumkin-v1.22.0) (2026-12-13)
+
+
+### Features
+
+* **browser:** a text read summarizes dropdowns; ambiguous fields in … ([#977](https://github.com/the-hcma/blumkin/issues/977)) ([0594a6c](https://github.com/the-hcma/blumkin/commit/0594a6c6be6dedba9c37b2fc06df664e68206e0f))
+* **onepassword:** create secrets from a temporary file with secret put --from-file ([#979](https://github.com/the-hcma/blumkin/issues/979)) ([5457d8c](https://github.com/the-hcma/blumkin/commit/5457d8c012868fc02ed770403c6c660673789a85))
+
 ## [1.21.1](https://github.com/the-hcma/blumkin/compare/blumkin-v1.21.0...blumkin-v1.21.1) (2026-12-13)
 
 
