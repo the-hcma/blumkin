@@ -206,6 +206,31 @@ def test_a_gzip_reply_keeps_the_headers_that_still_apply(server: _Server) -> Non
     assert waits == [7.0]  # Retry-After survived the rebuild
 
 
+def test_a_gzip_reply_with_a_non_ascii_raw_header_still_works(server: _Server) -> None:
+    """A header value that is not ASCII (a raw byte string) must survive the rebuild: turning the
+    headers into text and back would raise, escaping the request's error handling."""
+    packed = _gzipped({"results": [_ALEX]})
+
+    def raw_headers(request: httpx.Request) -> httpx.Response | None:
+        if request.method == "GET" and request.url.path.endswith("/users"):
+            return httpx.Response(
+                200,
+                headers=[
+                    (b"content-encoding", b"gzip"),
+                    (b"x-note", b"caf\xe9"),
+                    (b"x-dup", b"one"),
+                    (b"x-dup", b"two"),
+                ],
+                content=packed,
+            )
+        return None
+
+    server.overrides.append(raw_headers)
+    result = _run("list", "--json")
+    assert result.exit_code == 0, result.output
+    assert [u["id"] for u in json.loads(result.output)["users"]] == ["U1"]
+
+
 def test_a_reply_that_is_too_large_is_cut_off(
     server: _Server, monkeypatch: pytest.MonkeyPatch
 ) -> None:

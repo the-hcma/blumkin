@@ -296,11 +296,12 @@ class UsersClient:
             # `iter_bytes` has already decoded the body, so the headers that describe the wire
             # form (compression, its length, chunking) must not be carried over: httpx would
             # decode the decoded bytes a second time and fail on every compressed reply.
-            headers_now = [
-                (name, value)
-                for name, value in streamed.headers.multi_items()
-                if name.lower() not in _WIRE_HEADERS
-            ]
+            # Copy, then delete: the raw header bytes and any repeated headers survive as they
+            # came (turning them into text and back would fail on a non-ASCII value).
+            headers_now = streamed.headers.copy()
+            for name in _WIRE_HEADERS:
+                if name in headers_now:
+                    del headers_now[name]
             return httpx.Response(streamed.status_code, headers=headers_now, content=bytes(body))
 
     def _fits(self, wait: float, deadline: float) -> bool:
