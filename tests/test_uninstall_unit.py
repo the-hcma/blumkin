@@ -454,8 +454,34 @@ def test_remove_keyring_does_not_claim_removal_when_the_readback_cannot_tell(
 
     outcome = uninstall.remove_keyring(((cfg.profile, cfg),))
 
+    assert outcome.outcome == "failed"  # known present, delete ran, removal not shown
     assert "removed keyring entries" not in outcome.detail
     assert "could not be confirmed" in outcome.detail
+
+
+def test_remove_keyring_attempted_cleanup_when_even_the_probe_could_not_tell(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    monkeypatch.setattr(secret_store, "_keyring_module", lambda: _FakeKeyring())
+    monkeypatch.setattr(
+        uninstall,
+        "_profile_keyring_state",
+        lambda cfg: uninstall._KeyringState(backend_unavailable=False, present=False, unknown=True),
+    )
+    monkeypatch.setattr(uninstall, "delete_keyring_entry", lambda cfg, kind: None)
+    monkeypatch.setattr(uninstall.app_secrets_mod, "delete_app_secret", lambda cfg, kind: None)
+
+    def cannot_tell(cfg: Any, kind: Any) -> bool:
+        raise TimeoutError("x")
+
+    monkeypatch.setattr(uninstall.app_secrets_mod, "app_secret_still_vaulted", cannot_tell)
+
+    outcome = uninstall.remove_keyring(((cfg.profile, cfg),))
+
+    assert outcome.outcome == "removed"
+    assert "attempted cleanup" in outcome.detail
 
 
 def test_file_mode_profile_still_probes_and_removes_app_secrets(

@@ -622,9 +622,12 @@ def store_credentials(config: BlumkinConfig, credentials: Credentials) -> None:
         for kind, value in zip(kinds, values, strict=True):
             attempted += 1  # a write that failed may still have landed
             app_secrets.write_app_secret(config, kind, value)
-    except SecretWriteError:
+    except (KeyboardInterrupt, SecretWriteError) as exc:
+        # Ctrl+C between the two writes must not leave a new id next to the old secret.
         stuck = _restore(config, kinds[:attempted], previous[:attempted])
         message = _fixed_write_error(config)
+        if isinstance(exc, KeyboardInterrupt):
+            message = "Interrupted while storing the credentials."
         if stuck:
             message += (
                 " The previous credentials could not be fully put back: run "

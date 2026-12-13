@@ -11820,6 +11820,13 @@ def _show_share_link(shared: op_secrets.SharePlan, link: str) -> None:
     sys.stdout.flush()
 
 
+def _user_line(user: op_users.User) -> str:
+    return (
+        f"{op_users.plain(user.email)}  {op_users.plain(user.display_name)}  "
+        f"{user.state}  {op_users.plain(user.id)}"
+    )
+
+
 def _users_ask_the_user(config: BlumkinConfig, tail: str) -> str:
     return (
         "Ask the user to run this themselves in their own terminal window (not through the "
@@ -11882,13 +11889,6 @@ def _users_guard[T](call: Callable[[], T]) -> T:
             "The 1Password Users API call failed unexpectedly.",
             hint="Retry; if it keeps failing, check the network and the profile settings.",
         ) from None
-
-
-def _user_line(user: op_users.User) -> str:
-    return (
-        f"{op_users.plain(user.email)}  {op_users.plain(user.display_name)}  "
-        f"{user.state}  {op_users.plain(user.id)}"
-    )
 
 
 @main.group(epilog=help_text.ONEPASSWORD_EPILOG)
