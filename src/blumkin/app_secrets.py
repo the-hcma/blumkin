@@ -153,6 +153,25 @@ def write_app_secret(cfg: BlumkinConfig, kind: AppSecretKind, value: str) -> Non
         raise SecretWriteError(f"could not write {kind} to the OS keychain: {exc}") from exc
 
 
+def app_secret_still_vaulted(cfg: BlumkinConfig, kind: AppSecretKind) -> bool:
+    """Whether ``kind`` is in the OS keychain right now, whatever ``token_storage`` says.
+
+    A delete does not look at ``token_storage``, so confirming one must not either. A backend
+    failure propagates: "could not tell" is not "gone". No keyring backend at all means nothing
+    can be vaulted.
+    """
+    keyring_module = secret_store._keyring_module()
+    if keyring_module is None:
+        return False
+    account = _account(cfg, kind)
+    keychain_unlock.ensure_unlocked(cfg.keychain_unlock)
+    _await_pending_mutation(account, timeout=_KEYRING_IO_TIMEOUT_SECONDS)
+    raw = secret_store._call_keyring_with_timeout(
+        keyring_module.get_password, _KEYRING_SERVICE, account
+    )
+    return bool(raw)
+
+
 def delete_app_secret(cfg: BlumkinConfig, kind: AppSecretKind) -> None:
     """Remove any vaulted value for ``kind``. A missing entry is not an error.
 

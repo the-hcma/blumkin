@@ -199,7 +199,8 @@ class UsersClient:
             return SecretError(
                 KIND_AUTH,
                 f"This OAuth app lacks the `{needed}` scope ({_SCOPE_NAMES[scope]}); create an "
-                "app with it." + detail,
+                "app with it. (1Password also answers 403 for the last owner and for another "
+                "account's user.)" + detail,
                 hint=(
                     "An OAuth app's scopes are fixed when it is created: make a new app with "
                     f"`{needed}` in 1Password (Integrations > OAuth Application). Other causes: "
@@ -252,6 +253,10 @@ class UsersClient:
         self._expires_at = self._monotonic() + max(0.0, min(seconds, 900.0) - 30.0)
         return token
 
+    def _fits(self, wait: float, deadline: float) -> bool:
+        """Whether waiting ``wait`` seconds still leaves time before the deadline."""
+        return self._monotonic() + wait < deadline
+
     def _request(
         self,
         method: str,
@@ -268,13 +273,21 @@ class UsersClient:
         attempt = 0
         while True:
             attempt += 1
-            can_retry = attempt < MAX_ATTEMPTS and self._monotonic() < deadline
+            if self._monotonic() >= deadline:
+                # Checked before a request is sent: this command's own time ran out, whatever
+                # 1Password said earlier, and nothing was started or changed by this attempt.
+                raise SecretError(
+                    KIND_FAILED,
+                    "This command ran out of its time allowance, so no further request was made.",
+                    hint="Retry; nothing was changed by this attempt.",
+                )
+            can_retry = attempt < MAX_ATTEMPTS
             try:
                 response = self._http.request(
                     method, url, content=content, headers=all_headers, params=params
                 )
             except httpx.TimeoutException:
-                if retry_transient and can_retry:
+                if retry_transient and can_retry and self._fits(2.0**attempt, deadline):
                     self._sleep(float(2**attempt))
                     continue
                 raise SecretError(
@@ -288,7 +301,7 @@ class UsersClient:
                     ),
                 ) from None
             except httpx.HTTPError:
-                if retry_transient and can_retry:
+                if retry_transient and can_retry and self._fits(2.0**attempt, deadline):
                     self._sleep(float(2**attempt))
                     continue
                 raise SecretError(
@@ -300,12 +313,15 @@ class UsersClient:
             status = response.status_code
             if status == 429:
                 wait = _retry_after(response)
-                if can_retry and wait <= MAX_RETRY_AFTER_SECONDS:
+                if can_retry and wait <= MAX_RETRY_AFTER_SECONDS and self._fits(wait, deadline):
                     self._sleep(wait)
                     continue
             elif status in (500, 502, 503, 504) and retry_transient and can_retry:
-                self._sleep(float(2**attempt))
-                continue
+                asked = response.headers.get("Retry-After")
+                wait = _retry_after(response) if asked else float(2**attempt)
+                if wait <= MAX_RETRY_AFTER_SECONDS and self._fits(wait, deadline):
+                    self._sleep(wait)
+                    continue
             return response
 
     def _send(
@@ -385,15 +401,18 @@ def delete_credentials(config: BlumkinConfig) -> None:
     """Remove both vaulted credentials, then confirm neither is still there.
 
     A missing entry is not an error, but the keychain's "not found" answer also covers a delete
-    it refused, so success is only reported once a read finds nothing.
+    it refused, so success is only reported once a check (which ignores ``token_storage``, as the
+    delete does) finds nothing.
     """
     for kind in (KEYCHAIN_CLIENT_ID, KEYCHAIN_CLIENT_SECRET):
         try:
             app_secrets.delete_app_secret(config, kind)
-            remaining, problem = app_secrets.read_app_secret_or_reason(config, kind)
+            remaining = app_secrets.app_secret_still_vaulted(config, kind)
         except SecretWriteError:
             raise SecretError(KIND_FAILED, _fixed_write_error(config)) from None
-        if remaining or problem:
+        except Exception:
+            remaining = True  # could not tell: not the same as gone
+        if remaining:
             raise SecretError(
                 KIND_FAILED,
                 "The OS keychain did not confirm that the credentials were removed.",
@@ -415,7 +434,11 @@ def find_user(client: UsersClient, identifier: str) -> User:
         raise SecretError(
             KIND_NOT_FOUND,
             "No user in the account has that email.",
-            hint="Run `blumkin onepassword users list` to see who is there.",
+            hint=(
+                "Run `blumkin onepassword users list` to see who is there. A person who has "
+                "not finished joining, or is in account recovery, is not listed: look them up "
+                "by id."
+            ),
         )
     if len(found) > 1:
         raise SecretError(
@@ -496,21 +519,24 @@ def settings(config: BlumkinConfig) -> tuple[str, str]:
             "`onepassword_users_account_id` is not set (or is not a 26-character account id) "
             "in the profile.",
             hint=(
-                'Set `onepassword_users_account_id = "<26-character account id>"` in '
-                "config.toml (the account owner can read it from the 1Password OAuth app page)."
+                "Open the 1Password web app signed in: the first path segment after `#/` in the "
+                "address (`https://<team>.1password.com/app#/<26 characters>/AllItems`) is the "
+                'id. Set `onepassword_users_account_id = "<that id>"` in config.toml.'
             ),
         )
     base_url = (config.onepassword_users_base_url or BASE_URL_DEFAULT).rstrip("/")
-    parts = urlsplit(base_url)
-    if (
-        parts.scheme != "https"
-        or parts.hostname not in ALLOWED_HOSTS
-        or parts.port is not None
-        or parts.username is not None
-        or parts.path
-        or parts.query
-        or parts.fragment
-    ):
+    try:
+        parts = urlsplit(base_url)
+        allowed = (
+            parts.scheme == "https"
+            and parts.hostname in ALLOWED_HOSTS
+            and parts.port is None
+            and parts.username is None
+            and not (parts.path or parts.query or parts.fragment)
+        )
+    except ValueError:  # a bad port or an unmatched bracket
+        allowed = False
+    if not allowed:
         raise SecretError(
             KIND_USAGE,
             "`onepassword_users_base_url` must be one of 1Password's own https hosts: "
@@ -522,12 +548,37 @@ def settings(config: BlumkinConfig) -> tuple[str, str]:
 
 
 def store_credentials(config: BlumkinConfig, credentials: Credentials) -> None:
-    """Vault both credentials in the OS keychain; a failure says why, without any value."""
+    """Vault both credentials as a pair: a failure puts the previous pair back.
+
+    A new id next to an old secret would be accepted and then fail to sign in, so when the second
+    write fails the first is undone, and what could not be undone is said.
+    """
+    if config.token_storage == "file":
+        raise SecretError(KIND_FAILED, _fixed_write_error(config))  # nothing was changed
+    kinds = (KEYCHAIN_CLIENT_ID, KEYCHAIN_CLIENT_SECRET)
+    values = (credentials.client_id, credentials.client_secret)
     try:
-        app_secrets.write_app_secret(config, KEYCHAIN_CLIENT_ID, credentials.client_id)
-        app_secrets.write_app_secret(config, KEYCHAIN_CLIENT_SECRET, credentials.client_secret)
+        previous = [_vaulted_value(config, kind) for kind in kinds]
+    except Exception:
+        raise SecretError(
+            KIND_FAILED,
+            "The OS keychain could not be read, so the credentials were not changed.",
+            hint="Unlock the keychain and retry.",
+        ) from None
+    attempted = 0
+    try:
+        for kind, value in zip(kinds, values, strict=True):
+            attempted += 1  # a write that failed may still have landed
+            app_secrets.write_app_secret(config, kind, value)
     except SecretWriteError:
-        raise SecretError(KIND_FAILED, _fixed_write_error(config)) from None
+        stuck = _restore(config, kinds[:attempted], previous[:attempted])
+        message = _fixed_write_error(config)
+        if stuck:
+            message += (
+                " The previous credentials could not be fully put back: run "
+                "`blumkin onepassword users set-credentials` again."
+            )
+        raise SecretError(KIND_FAILED, message) from None
 
 
 def user_json(user: User) -> dict[str, str]:
@@ -605,10 +656,34 @@ def _retry_after(response: httpx.Response) -> float:
         return 5.0
 
 
+def _restore(config: BlumkinConfig, kinds: tuple[Any, ...], previous: list[str | None]) -> bool:
+    """Put each written kind back as it was; True when any could not be."""
+    stuck = False
+    for kind, old in zip(kinds, previous, strict=True):
+        try:
+            if old is None:
+                app_secrets.delete_app_secret(config, kind)
+            else:
+                app_secrets.write_app_secret(config, kind, old)
+        except Exception:
+            # The undo failed, but the slot may already be as it was (no keychain, nothing
+            # written): only a slot that cannot be shown to be right counts as stuck.
+            try:
+                stuck = stuck or _vaulted_value(config, kind) != old
+            except Exception:
+                stuck = True
+    return stuck
+
+
 def _state(raw: str) -> str:
     """The state, only ever one of the three known words (anything else is UNSPECIFIED)."""
     name = raw.removeprefix("STATE_")
     return name if name in (STATE_ACTIVE, STATE_SUSPENDED) else STATE_UNSPECIFIED
+
+
+def _vaulted_value(config: BlumkinConfig, kind: Any) -> str | None:
+    """What is in the keychain for ``kind``; a keychain failure propagates."""
+    return app_secrets._read_app_secret_or_raise(config, kind)
 
 
 def _unreadable() -> SecretError:

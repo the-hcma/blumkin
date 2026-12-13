@@ -2649,10 +2649,14 @@ Examples:
   blumkin onepassword users suspend alex@example.com
 
 One-time setup: an account owner makes an OAuth app (1Password > Integrations > OAuth
-Application, client credentials grant) with the scopes `users.view`, `users.suspend` and
-`users.reactivate` (scopes cannot be changed later), and gives you its client id and secret.
-Put the account id in the profile as `onepassword_users_account_id` (and, outside the US region,
-`onepassword_users_base_url`, for example `https://api.1password.eu`). Then run
+Application, under Developer > Directory > Integrations; client credentials grant) with the
+scopes `users.view`, `users.suspend` and `users.reactivate` (scopes cannot be changed later),
+and gives you its client id and secret.
+Put the account id in the profile as `onepassword_users_account_id`: open the 1Password web app
+signed in, and copy the first path segment after `#/` in the address
+(`https://<team>.1password.com/app#/ABCDEFGHIJKLMNOPQRSTUVWXYZ/AllItems`); it is 26 characters and
+not a secret. Outside the US region also set `onepassword_users_base_url`, for example
+`https://api.1password.eu`. Then run
 `set-credentials` in your own terminal, or set `OP_USERS_CLIENT_ID` and
 `OP_USERS_CLIENT_SECRET` in the environment.
 
@@ -2670,9 +2674,10 @@ Examples:
 \b
   blumkin onepassword users get alex@example.com --json
 
-Shows one user's email, name, state (ACTIVE, SUSPENDED or UNSPECIFIED for someone who has not
-finished joining) and id. An email that more than one user has is refused: use the id. Needs the
-`users.view` scope.
+Shows one user's email, name, state (ACTIVE, SUSPENDED, or UNSPECIFIED for someone who has not
+finished joining or is in account recovery) and id. Such a person is not in `list` and cannot be
+found by email: use their id. An email that more than one user has is refused: use the id. Needs
+the `users.view` scope.
 """
 
 ONEPASSWORD_USERS_LIST_EPILOG = """

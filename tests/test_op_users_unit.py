@@ -52,9 +52,10 @@ class _Server:
         base = f"/v1/accounts/{_ACCOUNT}/users"
         if request.method == "GET" and path == base:
             start = int(request.url.params.get("page_token") or 0)
-            chunk = self.users[start : start + self.page]
+            listed = [u for u in self.users if u.get("state")]  # the API omits pending users
+            chunk = listed[start : start + self.page]
             body: dict[str, Any] = {"results": chunk}
-            if start + self.page < len(self.users):
+            if start + self.page < len(listed):
                 body["next_page_token"] = str(start + self.page)
             return httpx.Response(200, json=body)
         for user in self.users:
@@ -167,15 +168,15 @@ def test_list_shows_users_and_never_secrets(server: _Server) -> None:
 
 
 def test_list_state_filter_and_unspecified(server: _Server) -> None:
-    server.users.append(dict(_PENDING))
     result = _run("list", "--state", "suspended")
     assert "sam@example.com" in result.output and "alex@example.com" not in result.output
+    server.users[0]["state"] = "STATE_UNSPECIFIED"
     assert "UNSPECIFIED" in _run("list").output
 
 
 def test_list_follows_page_tokens(server: _Server) -> None:
     server.page = 1
-    server.users = [dict(_ALEX), dict(_SAM), dict(_PENDING)]
+    server.users = [dict(_ALEX), dict(_SAM), {**_ALEX, "id": "U3", "email": "pat@example.com"}]
     result = _run("list")
     assert all(e in result.output for e in ("alex@", "sam@", "pat@"))
     lists = server.calls("GET")
@@ -408,15 +409,24 @@ def test_no_op_asks_nothing(server: _Server, monkeypatch: pytest.MonkeyPatch) ->
     assert person.prompts == [] and server.calls("POST") == []
 
 
-def test_pending_user_cannot_be_changed_and_is_not_prompted(
+def test_pending_user_by_id_cannot_be_changed_and_is_not_prompted(
     server: _Server, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     server.users.append(dict(_PENDING))
     person = _Person()
     _person(monkeypatch, person)
-    result = _run("suspend", "pat@example.com")
+    result = _run("suspend", "U3")
     assert result.exit_code == EXIT_OTHER and "UNSPECIFIED" in result.output
     assert person.prompts == [] and server.calls("POST") == []
+
+
+def test_pending_user_is_not_found_by_email_and_the_hint_says_to_use_the_id(
+    server: _Server,
+) -> None:
+    server.users.append(dict(_PENDING))
+    result = _run("get", "pat@example.com")
+    assert result.exit_code == EXIT_NOT_FOUND and "by id" in result.output
+    assert "UNSPECIFIED" in _run("get", "U3").output
 
 
 def test_ambiguous_email_refuses_before_any_prompt(
@@ -456,6 +466,7 @@ def test_account_id_is_required(
     (tmp_path / "config.toml").write_text('[profiles.default]\nclient_id = "abc"\n')
     result = _run("list")
     assert result.exit_code == EXIT_USAGE and "onepassword_users_account_id" in result.output
+    assert "first path segment after `#/`" in result.output  # says where to find it
 
 
 @pytest.mark.parametrize(
@@ -653,9 +664,7 @@ def test_set_credentials_delete(server: _Server, monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(
         op_users.app_secrets, "delete_app_secret", lambda _c, kind: gone.append(kind)
     )
-    monkeypatch.setattr(
-        op_users.app_secrets, "read_app_secret_or_reason", lambda _c, _k: (None, None)
-    )
+    monkeypatch.setattr(op_users.app_secrets, "app_secret_still_vaulted", lambda _c, _k: False)
     _person(monkeypatch, _Person())
     result = _run("set-credentials", "--delete")
     assert result.exit_code == 0
@@ -681,19 +690,264 @@ def test_user_shifted_across_pages_is_one_user(
     assert _run("suspend", "alex@example.com").exit_code == 0
 
 
-def test_set_credentials_delete_must_be_confirmed(
+@pytest.mark.parametrize("url", ["https://api.1password.com:bad", "https://[abc"])
+def test_malformed_base_url_gets_the_host_message(
+    url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _config_for(tmp_path, monkeypatch, url)
+    with pytest.raises(op_secrets.SecretError) as caught:
+        op_users.settings(config)
+    assert "1Password's own https hosts" in caught.value.message
+    assert caught.value.kind == op_secrets.KIND_USAGE
+
+
+def test_server_error_honours_retry_after_on_reads(server: _Server) -> None:
+    waits: list[float] = []
+    hits: list[int] = []
+
+    def flaky(request: httpx.Request) -> httpx.Response | None:
+        if request.url.path.endswith("/users") and len(hits) < 2:
+            hits.append(1)
+            headers = {"Retry-After": "20"} if len(hits) == 1 else {}
+            return httpx.Response(503, headers=headers, json={})
+        return None
+
+    server.overrides.append(flaky)
+    client = op_users.UsersClient(
+        "https://api.1password.com",
+        _ACCOUNT,
+        op_users.Credentials(_ID, _SECRET),
+        sleep=waits.append,
+        transport=httpx.MockTransport(server.handle),
+    )
+    assert len(client.list_users()) == 2
+    assert waits == [20.0, 4.0]  # the server's wait, then the exponential one
+
+
+def test_server_error_with_a_too_long_retry_after_is_not_retried_early(server: _Server) -> None:
+    server.overrides.append(
+        lambda r: (
+            httpx.Response(503, headers={"Retry-After": "999"}, json={})
+            if r.url.path.endswith("/users")
+            else None
+        )
+    )
+    result = _run("list")
+    assert result.exit_code == EXIT_OTHER
+    assert len(server.calls("GET")) == 1
+
+
+class _Vault:
+    """An in-memory keychain behind the app_secrets functions."""
+
+    def __init__(self, items: dict[str, str] | None = None, *, fail_on: str | None = None) -> None:
+        self.items = dict(items or {})
+        self.fail_on = fail_on
+        self.stays: set[str] = set()
+
+    def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def write(_c: Any, kind: str, value: str) -> None:
+            if kind == self.fail_on and value != self.items.get(kind):
+                self.fail_on = None
+                raise op_users.SecretWriteError("no")
+            self.items[kind] = value
+
+        def delete(_c: Any, kind: str) -> None:
+            if kind not in self.stays:
+                self.items.pop(kind, None)
+
+        monkeypatch.setattr(op_users.app_secrets, "write_app_secret", write)
+        monkeypatch.setattr(op_users.app_secrets, "delete_app_secret", delete)
+        monkeypatch.setattr(
+            op_users.app_secrets, "_read_app_secret_or_raise", lambda _c, k: self.items.get(k)
+        )
+        monkeypatch.setattr(
+            op_users.app_secrets, "app_secret_still_vaulted", lambda _c, k: k in self.items
+        )
+
+
+def _typed(monkeypatch: pytest.MonkeyPatch) -> None:
+    answers = iter([_ID, _SECRET])
+    monkeypatch.setattr(
+        op_secrets,
+        "real_tty",
+        lambda **_kw: op_secrets.Tty(
+            ask=lambda _p: "", ask_hidden=lambda _p: next(answers), write=lambda _t: None
+        ),
+    )
+
+
+def test_failed_second_write_restores_the_previous_pair(
     server: _Server, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(op_users.app_secrets, "delete_app_secret", lambda _c, _k: None)
-    monkeypatch.setattr(
-        op_users.app_secrets, "read_app_secret_or_reason", lambda _c, _k: (_SECRET, None)
-    )
+    old = {op_users.KEYCHAIN_CLIENT_ID: "old-id", op_users.KEYCHAIN_CLIENT_SECRET: "old-secret"}
+    vault = _Vault(old, fail_on=op_users.KEYCHAIN_CLIENT_SECRET)
+    vault.install(monkeypatch)
+    _typed(monkeypatch)
+    result = _run("set-credentials")
+    assert result.exit_code == EXIT_OTHER
+    assert vault.items == old
+    assert "could not be fully put back" not in result.output
+    _no_secret(result.output)
+
+
+def test_failed_second_write_on_an_empty_keychain_removes_the_new_id(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = _Vault(fail_on=op_users.KEYCHAIN_CLIENT_SECRET)
+    vault.install(monkeypatch)
+    _typed(monkeypatch)
+    assert _run("set-credentials").exit_code == EXIT_OTHER
+    assert vault.items == {}
+
+
+def test_delete_confirms_with_a_check_that_ignores_token_storage(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = _Vault({op_users.KEYCHAIN_CLIENT_SECRET: "kept"})
+    vault.stays.add(op_users.KEYCHAIN_CLIENT_SECRET)  # the keychain refused the delete
+    vault.install(monkeypatch)
     _person(monkeypatch, _Person())
     result = _run("set-credentials", "--delete")
     assert result.exit_code == EXIT_OTHER and "did not confirm" in result.output
     assert "Removed" not in result.output
-    _no_secret(result.output)
-    monkeypatch.setattr(
-        op_users.app_secrets, "read_app_secret_or_reason", lambda _c, _k: (None, "TimeoutError")
-    )
+
+
+def test_delete_failing_to_check_is_not_success(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(op_users.app_secrets, "delete_app_secret", lambda _c, _k: None)
+
+    def cannot_tell(_c: Any, _k: Any) -> bool:
+        raise TimeoutError("x")
+
+    monkeypatch.setattr(op_users.app_secrets, "app_secret_still_vaulted", cannot_tell)
+    _person(monkeypatch, _Person())
     assert _run("set-credentials", "--delete").exit_code == EXIT_OTHER
+
+
+def test_email_changed_while_confirming_is_not_changed(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def ask(_prompt: str) -> str:
+        server.users[0]["email"] = "someone.else@example.com"  # same id, same state
+        return "alex@example.com"
+
+    monkeypatch.setattr(
+        op_secrets,
+        "real_tty",
+        lambda **_kw: op_secrets.Tty(ask=ask, ask_hidden=ask, write=lambda _t: None),
+    )
+    result = _run("suspend", "alex@example.com")
+    assert result.exit_code == EXIT_OTHER and "changed while you were confirming" in result.output
+    assert server.calls("POST") == []
+
+
+def test_403_says_other_causes_too(server: _Server) -> None:
+    server.overrides.append(
+        lambda r: (
+            httpx.Response(403, json={"code": "permission_denied", "message": "m"})
+            if r.url.path.endswith("/users")
+            else None
+        )
+    )
+    assert "last owner" in _run("list").output
+
+
+def _clocked(server: _Server, clock: list[float]) -> op_users.UsersClient:
+    return op_users.UsersClient(
+        "https://api.1password.com",
+        _ACCOUNT,
+        op_users.Credentials(_ID, _SECRET),
+        monotonic=lambda: clock[0],
+        sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds),
+        transport=httpx.MockTransport(server.handle),
+    )
+
+
+def test_a_retry_that_would_run_past_the_budget_is_not_taken(server: _Server) -> None:
+    clock = [0.0]
+
+    def slow_429(request: httpx.Request) -> httpx.Response | None:
+        if request.url.path.endswith("/users"):
+            clock[0] += op_users.TOTAL_BUDGET_SECONDS  # the request used up the whole budget
+            return httpx.Response(429, headers={"Retry-After": "1"}, json={})
+        return None
+
+    server.overrides.append(slow_429)
+    with pytest.raises(op_secrets.SecretError) as caught:
+        _clocked(server, clock).list_users()
+    assert "rate limit" in caught.value.message
+    assert len(server.calls("GET")) == 1  # no second attempt, though attempts were left
+
+
+def test_no_request_starts_after_the_budget_is_spent(server: _Server) -> None:
+    clock = [0.0]
+    seen: list[int] = []
+
+    def spend_then_reject(request: httpx.Request) -> httpx.Response | None:
+        if request.url.path.endswith("/users") and not seen:
+            seen.append(1)
+            clock[0] += op_users.TOTAL_BUDGET_SECONDS
+            return httpx.Response(401, json={"code": "unauthenticated", "message": "m"})
+        return None
+
+    server.overrides.append(spend_then_reject)
+    with pytest.raises(op_secrets.SecretError) as caught:
+        _clocked(server, clock).list_users()
+    assert "ran out of its time allowance" in caught.value.message
+    assert "may or may not" not in caught.value.message
+    assert sum(r.url.path == "/v1/oauth/token" for r in server.requests) == 1  # no new token
+
+
+def test_the_budget_error_on_a_change_says_nothing_was_changed(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = [0.0]
+
+    def spend_then_reject(request: httpx.Request) -> httpx.Response | None:
+        if request.url.path.endswith(":suspend"):
+            clock[0] += op_users.TOTAL_BUDGET_SECONDS
+            return httpx.Response(401, json={"code": "unauthenticated", "message": "m"})
+        return None
+
+    server.overrides.append(spend_then_reject)
+    with pytest.raises(op_secrets.SecretError) as caught:
+        _clocked(server, clock).change_state("U1", op_users.ACTION_SUSPEND)
+    assert "may or may not" not in caught.value.message
+    assert "nothing was changed" in (caught.value.hint or "")
+    assert server.users[0]["state"] == "ACTIVE"
+
+
+def test_restore_that_fails_is_reported(server: _Server, monkeypatch: pytest.MonkeyPatch) -> None:
+    old = {op_users.KEYCHAIN_CLIENT_ID: "old-id", op_users.KEYCHAIN_CLIENT_SECRET: "old-secret"}
+    vault = _Vault(old, fail_on=op_users.KEYCHAIN_CLIENT_SECRET)
+    vault.install(monkeypatch)
+    real_write = op_users.app_secrets.write_app_secret
+
+    def write(config: Any, kind: Any, value: str) -> None:
+        if value == "old-id":  # the restore of the first slot fails too
+            raise op_users.SecretWriteError("no")
+        real_write(config, kind, value)
+
+    monkeypatch.setattr(op_users.app_secrets, "write_app_secret", write)
+    _typed(monkeypatch)
+    result = _run("set-credentials")
+    assert result.exit_code == EXIT_OTHER and "could not be fully put back" in result.output
+    _no_secret(result.output)
+
+
+def test_first_write_failing_with_nothing_changed_does_not_claim_a_failed_restore(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = _Vault(fail_on=op_users.KEYCHAIN_CLIENT_ID)
+    vault.install(monkeypatch)
+
+    def no_backend(_c: Any, _k: str) -> None:
+        raise op_users.SecretWriteError("no backend")
+
+    monkeypatch.setattr(op_users.app_secrets, "delete_app_secret", no_backend)
+    _typed(monkeypatch)
+    result = _run("set-credentials")
+    assert result.exit_code == EXIT_OTHER
+    assert "could not be fully put back" not in result.output

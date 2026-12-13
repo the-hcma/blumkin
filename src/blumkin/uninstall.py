@@ -247,6 +247,7 @@ def remove_keyring(
             failures.append(f"{name}: OS keychain backend unavailable")
             continue
         failed = False
+        unconfirmed = False  # a read after a delete that could not tell
         for kind in _SECRET_KINDS:
             try:
                 delete_keyring_entry(cfg, kind)
@@ -259,9 +260,21 @@ def remove_keyring(
             except Exception as exc:
                 failed = True
                 failures.append(f"{name}:{app_kind}: {exc}")
+                continue
+            # The keychain answers "not found" for a delete it refused too: an entry that is
+            # still there is a failure. A read that cannot tell is left to the "attempted
+            # cleanup" wording, as for a probe that failed before the delete.
+            try:
+                still_there = app_secrets_mod.app_secret_still_vaulted(cfg, app_kind)
+            except Exception:
+                still_there = False
+                unconfirmed = True
+            if still_there:
+                failed = True
+                failures.append(f"{name}:{app_kind}: still in the OS keychain after the delete")
         if failed:
             continue
-        if state.present:
+        if state.present and not unconfirmed:
             removed_profiles.append(name)
         else:
             attempted_profiles.append(name)

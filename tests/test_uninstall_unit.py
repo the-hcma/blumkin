@@ -412,6 +412,51 @@ def test_remove_keyring_removes_vaulted_app_secrets(
     assert app_secret_key not in fake.store
 
 
+def test_remove_keyring_fails_when_an_app_secret_stays_after_the_delete(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The keychain says "not found" for a delete it refused too, so a normal return from
+    `delete_app_secret` is not proof: the entry must be confirmed gone (issue #958 review)."""
+    cfg = _config(tmp_path, monkeypatch)
+    fake = _FakeKeyring()
+    key = (
+        secret_store._KEYRING_SERVICE,
+        app_secrets._account(cfg, "onepassword_users_client_secret"),
+    )
+    fake.store[key] = "vaulted-secret"
+    monkeypatch.setattr(secret_store, "_keyring_module", lambda: fake)
+    monkeypatch.setattr(uninstall.app_secrets_mod, "delete_app_secret", lambda cfg, kind: None)
+
+    outcome = uninstall.remove_keyring(((cfg.profile, cfg),))
+
+    assert outcome.outcome == "failed"
+    assert "onepassword_users_client_secret" in outcome.detail
+    assert "vaulted-secret" not in outcome.detail
+
+
+def test_remove_keyring_does_not_claim_removal_when_the_readback_cannot_tell(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = _config(tmp_path, monkeypatch)
+    fake = _FakeKeyring()
+    fake.store[
+        (secret_store._KEYRING_SERVICE, app_secrets._account(cfg, "onepassword_users_client_id"))
+    ] = "vaulted"
+    monkeypatch.setattr(secret_store, "_keyring_module", lambda: fake)
+
+    def cannot_tell(cfg: Any, kind: Any) -> bool:
+        raise TimeoutError("x")
+
+    monkeypatch.setattr(uninstall.app_secrets_mod, "app_secret_still_vaulted", cannot_tell)
+
+    outcome = uninstall.remove_keyring(((cfg.profile, cfg),))
+
+    assert "removed keyring entries" not in outcome.detail
+    assert "could not be confirmed" in outcome.detail
+
+
 def test_build_keyring_target_detects_vaulted_app_secrets(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
