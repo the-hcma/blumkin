@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import subprocess
@@ -455,6 +456,40 @@ def test_remove_keyring_does_not_claim_removal_when_the_readback_cannot_tell(
 
     assert "removed keyring entries" not in outcome.detail
     assert "could not be confirmed" in outcome.detail
+
+
+def test_file_mode_profile_still_probes_and_removes_app_secrets(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`token_storage = "file"` leaves the token kinds out, but an app secret vaulted before the
+    switch is still in the keychain: uninstall must find and remove it (issue #958 review)."""
+    cfg = _config(tmp_path, monkeypatch)
+    keyring_account = app_secrets._account(cfg, "onepassword_users_client_secret")
+    fake = _FakeKeyring()
+    fake.store[(secret_store._KEYRING_SERVICE, keyring_account)] = "vaulted"
+    monkeypatch.setattr(secret_store, "_keyring_module", lambda: fake)
+    file_cfg = dataclasses.replace(cfg, token_storage="file")
+
+    state = uninstall._profile_keyring_state(file_cfg)
+    assert state.present and not state.backend_unavailable
+
+    outcome = uninstall.remove_keyring(((file_cfg.profile, file_cfg),))
+
+    assert outcome.outcome == "removed"
+    assert (secret_store._KEYRING_SERVICE, keyring_account) not in fake.store
+
+
+def test_file_mode_profile_with_nothing_vaulted_is_not_present(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = dataclasses.replace(_config(tmp_path, monkeypatch), token_storage="file")
+    monkeypatch.setattr(secret_store, "_keyring_module", lambda: _FakeKeyring())
+    state = uninstall._profile_keyring_state(cfg)
+    assert not state.present and not state.unknown
+    monkeypatch.setattr(secret_store, "_keyring_module", lambda: None)
+    assert not uninstall._profile_keyring_state(cfg).unknown  # no keychain, nothing in it
 
 
 def test_build_keyring_target_detects_vaulted_app_secrets(

@@ -951,3 +951,47 @@ def test_first_write_failing_with_nothing_changed_does_not_claim_a_failed_restor
     result = _run("set-credentials")
     assert result.exit_code == EXIT_OTHER
     assert "could not be fully put back" not in result.output
+
+
+def test_restore_is_read_back_after_a_normal_return(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A delete that returns normally but left the new id behind is not a restoration."""
+    vault = _Vault(fail_on=op_users.KEYCHAIN_CLIENT_SECRET)
+    vault.install(monkeypatch)
+    vault.stays.add(op_users.KEYCHAIN_CLIENT_ID)  # the keychain refuses to remove the new id
+    _typed(monkeypatch)
+    result = _run("set-credentials")
+    assert result.exit_code == EXIT_OTHER and "could not be fully put back" in result.output
+    _no_secret(result.output)
+
+
+def test_restore_that_removes_the_new_value_gives_no_warning(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = _Vault(fail_on=op_users.KEYCHAIN_CLIENT_SECRET)
+    vault.install(monkeypatch)
+    _typed(monkeypatch)
+    result = _run("set-credentials")
+    assert result.exit_code == EXIT_OTHER
+    assert "could not be fully put back" not in result.output and vault.items == {}
+
+
+def test_restore_with_an_unreadable_slot_is_incomplete(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = _Vault({op_users.KEYCHAIN_CLIENT_ID: "old-id", op_users.KEYCHAIN_CLIENT_SECRET: "o"})
+    vault.install(monkeypatch)
+    vault.fail_on = op_users.KEYCHAIN_CLIENT_SECRET
+    reads = {"n": 0}
+
+    def read(_c: Any, kind: str) -> str | None:
+        reads["n"] += 1
+        if reads["n"] > 2:  # the two reads before the writes work; the read-back does not
+            raise TimeoutError("x")
+        return vault.items.get(kind)
+
+    monkeypatch.setattr(op_users.app_secrets, "_read_app_secret_or_raise", read)
+    _typed(monkeypatch)
+    result = _run("set-credentials")
+    assert "could not be fully put back" in result.output

@@ -657,7 +657,12 @@ def _retry_after(response: httpx.Response) -> float:
 
 
 def _restore(config: BlumkinConfig, kinds: tuple[Any, ...], previous: list[str | None]) -> bool:
-    """Put each written kind back as it was; True when any could not be."""
+    """Put each written kind back as it was; True when any cannot be shown to be.
+
+    A normal return from the keychain is not proof either (a delete it refused can look like
+    success), so every slot is read back: a value that differs, or a slot that cannot be read,
+    counts as not restored. A slot that was empty and is empty again is fine.
+    """
     stuck = False
     for kind, old in zip(kinds, previous, strict=True):
         try:
@@ -666,12 +671,12 @@ def _restore(config: BlumkinConfig, kinds: tuple[Any, ...], previous: list[str |
             else:
                 app_secrets.write_app_secret(config, kind, old)
         except Exception:
-            # The undo failed, but the slot may already be as it was (no keychain, nothing
-            # written): only a slot that cannot be shown to be right counts as stuck.
-            try:
-                stuck = stuck or _vaulted_value(config, kind) != old
-            except Exception:
+            pass  # the read-back below decides: the slot may already be as it was
+        try:
+            if _vaulted_value(config, kind) != old:
                 stuck = True
+        except Exception:
+            stuck = True
     return stuck
 
 
