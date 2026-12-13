@@ -176,17 +176,6 @@ def apply_item(
     existing = _find(status, kind, item)
     if existing is not None and existing.state is ItemState.VERIFIED:
         return ApplyResult(item=existing, noop=True, status=status)
-    if (
-        existing is not None
-        and also_sha256
-        and existing.state is not ItemState.FAILED
-        and set(also_sha256) != set(existing.also_sha256)
-    ):
-        # Refused before the browser is touched: the list was fixed when the item was staged.
-        raise LedgerError(
-            f"Expected the also_sha256 of {item!r} to stay as recorded, got another list; "
-            "supporting files are given when the receipt is first staged"
-        )
     if existing is not None and existing.state is ItemState.EXCLUDED:
         # The person left it out: refused before the browser is touched, with the reason.
         raise LedgerError(
@@ -200,6 +189,17 @@ def apply_item(
         raise LedgerError(
             f"Expected {item!r} to be staged or failed to apply a flow, got one that is already "
             "filled; check it against the page with `ledger verify`"
+        )
+    if (
+        existing is not None
+        and also_sha256
+        and set(also_sha256) != set(existing.also_sha256)
+        and (existing.also_sha256 or existing.state is not ItemState.STAGED)
+    ):
+        # Refused before the browser is touched: the files are given while the item is staged.
+        raise LedgerError(
+            f"Expected the also_sha256 of {item!r} to stay as recorded, got another list; "
+            "supporting files are given while the receipt is staged"
         )
     site = (
         model
@@ -501,6 +501,17 @@ def verify_item(
     if existing is None:
         raise LedgerError(
             f"Expected {kind.value} {item!r} to be staged or filled before verify, got none"
+        )
+    if (
+        present_on_page
+        and existing.also_sha256
+        and set(also_sha256 or ()) != set(existing.also_sha256)
+    ):
+        # Before the item moves at all: a refused verify leaves it as it was.
+        raise LedgerError(
+            f"Expected {item!r} to be verified with each of its {len(existing.also_sha256)} "
+            "supporting files confirmed on the page (pass each with also_sha256), got "
+            f"{len(set(also_sha256 or ()))}"
         )
     digest = sha256 if kind is ItemKind.RECEIPT else existing.sha256
     also = also_sha256

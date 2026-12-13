@@ -1295,17 +1295,29 @@ def test_a_supporting_hash_equal_to_the_stored_primary_is_refused_and_the_journa
     assert held.state is ItemState.STAGED and held.also_sha256 == ()
 
 
-def test_supporting_files_cannot_be_added_to_an_item_staged_without_any(tmp_path: Path) -> None:
+def test_supporting_files_can_be_added_while_staged_and_not_after(tmp_path: Path) -> None:
     begin_instance(tmp_path, "expense-report", "trip")
     _stage_with(tmp_path, "r1", ())
+    late = record_item(
+        tmp_path,
+        "expense-report",
+        "trip",
+        ItemKind.RECEIPT,
+        "r1",
+        ItemState.FILLED,
+        also_sha256=(_PAID,),
+    )
+    assert late.also_sha256 == (_PAID,)
+    _stage_with(tmp_path, "r2", ())
+    record_item(tmp_path, "expense-report", "trip", ItemKind.RECEIPT, "r2", ItemState.FILLED)
     with pytest.raises(LedgerError, match="also_sha256"):
         record_item(
             tmp_path,
             "expense-report",
             "trip",
             ItemKind.RECEIPT,
-            "r1",
-            ItemState.FILLED,
+            "r2",
+            ItemState.VERIFIED,
             also_sha256=(_PAID,),
         )
 
@@ -1349,27 +1361,43 @@ def test_record_verified_needs_each_supporting_file_too(tmp_path: Path) -> None:
     assert done.state is ItemState.VERIFIED
 
 
-def test_verify_refuses_supporting_hashes_the_item_never_had_and_for_a_day(
-    tmp_path: Path,
-) -> None:
+def test_verify_refuses_supporting_hashes_for_a_day(tmp_path: Path) -> None:
     from blumkin.browser.ledger_ops import verify_item
 
     begin_instance(tmp_path, "expense-report", "trip")
-    _stage_with(tmp_path, "r1", ())
-    with pytest.raises(LedgerError, match="also_sha256"):
-        verify_item(
-            tmp_path,
-            "expense-report",
-            "trip",
-            ItemKind.RECEIPT,
-            "r1",
-            present_on_page=True,
-            also_sha256=(_PAID,),
-        )
     file_day = (tmp_path, "expense-report", "trip", ItemKind.DAY, "2026-01-05")
     record_item(*file_day, ItemState.STAGED)
     with pytest.raises(LedgerError, match="also_sha256"):
         verify_item(*file_day, present_on_page=True, also_sha256=(_PAID,))
+    (held,) = instance_status(tmp_path, "expense-report", "trip").items
+    assert held.state is ItemState.STAGED
+
+
+def test_a_refused_verify_leaves_a_staged_receipt_staged(tmp_path: Path) -> None:
+    from blumkin.browser.ledger_ops import verify_item
+
+    begin_instance(tmp_path, "expense-report", "trip")
+    _stage_with(tmp_path, "r1", (_PAID,))
+    with pytest.raises(LedgerError, match="also_sha256"):
+        verify_item(
+            tmp_path, "expense-report", "trip", ItemKind.RECEIPT, "r1", present_on_page=True
+        )
+    (held,) = instance_status(tmp_path, "expense-report", "trip").items
+    assert held.state is ItemState.STAGED
+
+
+def test_an_older_blumkin_cannot_read_a_journal_that_holds_supporting_files(
+    tmp_path: Path,
+) -> None:
+    begin_instance(tmp_path, "expense-report", "trip")
+    _stage_with(tmp_path, "r1", (_PAID,))
+    events = [
+        json.loads(x)["event"]
+        for x in _journal(tmp_path, "expense-report", "trip").read_text().splitlines()
+    ]
+    # A new event name, so a blumkin from before this change refuses the journal outright
+    # instead of reading it without the files and then breaking it.
+    assert events == ["begin", "item", "attach"]
 
 
 @pytest.mark.parametrize("bad", ["notalist", [_SHA], [_PAID, _PAID], ["xyz"]])

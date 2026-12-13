@@ -142,20 +142,15 @@ def test_apply_carries_supporting_files_and_refuses_another_list_before_any_step
     def run(step: Any, values: Any) -> None:
         steps.append(step.action)
 
-    first = apply_item(
+    stage_item(
         tmp_path,
         "expense-report",
         "trip-1",
         ItemKind.RECEIPT,
         "r1",
-        flow_name="add-line",
         sha256="ab12cd34" * 8,
         also_sha256=(paid,),
-        model=_model(),
-        run_step=run,
     )
-    assert first.item.state is ItemState.FILLED and first.item.also_sha256 == (paid,)
-    steps.clear()
     with pytest.raises(LedgerError, match="also_sha256"):
         apply_item(
             tmp_path,
@@ -169,6 +164,46 @@ def test_apply_carries_supporting_files_and_refuses_another_list_before_any_step
             run_step=run,
         )
     assert steps == []  # nothing was driven
+    done = apply_item(
+        tmp_path,
+        "expense-report",
+        "trip-1",
+        ItemKind.RECEIPT,
+        "r1",
+        flow_name="add-line",
+        also_sha256=(paid,),
+        model=_model(),
+        run_step=run,
+    )
+    assert done.item.state is ItemState.FILLED and done.item.also_sha256 == (paid,)
+
+
+def test_an_excluded_item_is_refused_with_its_reason_whatever_the_supporting_list(
+    tmp_path: Path,
+) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    stage_item(
+        tmp_path,
+        "expense-report",
+        "trip-1",
+        ItemKind.RECEIPT,
+        "r1",
+        sha256="ab12cd34" * 8,
+        also_sha256=("cd56ef78" * 8,),
+    )
+    exclude_item(tmp_path, "expense-report", "trip-1", ItemKind.RECEIPT, "r1", reason="duplicate")
+    with pytest.raises(LedgerError, match="excluded"):
+        apply_item(
+            tmp_path,
+            "expense-report",
+            "trip-1",
+            ItemKind.RECEIPT,
+            "r1",
+            flow_name="add-line",
+            also_sha256=("12ab34cd" * 8,),
+            model=_model(),
+            run_step=lambda step, values: None,
+        )
 
 
 def test_a_failed_flow_keeps_the_supporting_files(tmp_path: Path) -> None:
