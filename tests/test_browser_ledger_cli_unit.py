@@ -636,3 +636,28 @@ def test_one_receipt_tracks_its_supporting_files_through_stage_status_and_verify
     done = _run(*verify, "--sha256", "a" * 64, "--also-sha256", other)
     assert done.exit_code == EXIT_SUCCESS, done.output
     assert _json(done)["item"]["state"] == "verified"
+
+
+def test_apply_and_record_carry_the_supporting_files_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    _begin()
+    other = "b" * 64
+    recorded = _run(
+        *("browser", "ledger", "record", "timesheet", "2026-p21", "receipt", "r1", "staged"),
+        *("--sha256", "a" * 64, "--also-sha256", other),
+    )
+    assert recorded.exit_code == EXIT_SUCCESS, recorded.output
+    assert _json(recorded)["also_sha256"] == [other]
+
+    seen: dict[str, Any] = {}
+
+    def fake_apply(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        seen.update(kwargs)
+        return {"item": {"state": "filled"}, "noop": False, "status": {"summary": "x"}, "ok": True}
+
+    monkeypatch.setattr("blumkin.cli.ledger_apply", fake_apply)
+    applied = _run(
+        *("browser", "ledger", "apply", "timesheet", "2026-p21", "receipt", "r2", "--flow", "f"),
+        *("--sha256", "a" * 64, "--also-sha256", other, "--also-sha256", "c" * 64, "--json"),
+    )
+    assert applied.exit_code == EXIT_SUCCESS, applied.output
+    assert seen["also_sha256"] == (other, "c" * 64)

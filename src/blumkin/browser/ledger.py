@@ -856,11 +856,21 @@ def _item_entry(
             )
         if sha256 is not None and sha256 != previous.sha256:
             raise LedgerError(f"Expected the sha256 of {item!r} to stay the same, got another")
-        if also_sha256 and also_sha256 != previous.also_sha256:
+        if also_sha256 and set(also_sha256) != set(previous.also_sha256):
             raise LedgerError(
                 f"Expected the also_sha256 of {item!r} to stay as recorded, got "
                 f"{'new files' if not previous.also_sha256 else 'another list'}; supporting files "
                 "are given when the receipt is first staged"
+            )
+        if (
+            state is ItemState.VERIFIED
+            and previous.also_sha256
+            and set(previous.also_sha256) != set(also_sha256)
+        ):
+            raise LedgerError(
+                f"Expected {item!r} to be verified with each of its {len(previous.also_sha256)} "
+                "supporting files confirmed on the page (pass each with also_sha256), got "
+                f"{len(set(also_sha256))}"
             )
         if sha256 is None and previous.sha256 in also_sha256:
             raise LedgerError(
@@ -877,7 +887,7 @@ def _item_entry(
         "sha256": sha256 if sha256 is not None else (previous.sha256 if previous else None),
         "state": state.value,
     }
-    kept = also_sha256 or (previous.also_sha256 if previous else ())
+    kept = (previous.also_sha256 if previous else ()) or also_sha256
     if kept:
         entry["also_sha256"] = list(kept)
     flag = (

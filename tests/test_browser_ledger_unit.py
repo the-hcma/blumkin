@@ -1170,7 +1170,15 @@ def test_a_receipt_holds_its_supporting_files_and_keeps_them_through_later_chang
     (held,) = instance_status(tmp_path, "expense-report", "trip").items
     assert held.sha256 == _SHA and held.also_sha256 == (_PAID,)
     # One item, however many files: the count stays in items.
-    record_item(tmp_path, "expense-report", "trip", ItemKind.RECEIPT, "r1", ItemState.VERIFIED)
+    record_item(
+        tmp_path,
+        "expense-report",
+        "trip",
+        ItemKind.RECEIPT,
+        "r1",
+        ItemState.VERIFIED,
+        also_sha256=(_PAID,),
+    )
     assert (
         instance_status(tmp_path, "expense-report", "trip")
         .summary()
@@ -1321,3 +1329,66 @@ def test_verify_takes_the_supporting_files_in_any_order(tmp_path: Path) -> None:
     assert done.item.also_sha256 == (_PAID, third)
     again = instance_status(tmp_path, "expense-report", "trip")  # read back from the journal
     assert again.items[0].also_sha256 == (_PAID, third)
+
+
+def test_record_verified_needs_each_supporting_file_too(tmp_path: Path) -> None:
+    begin_instance(tmp_path, "expense-report", "trip")
+    _stage_with(tmp_path, "r1", (_PAID,))
+    record_item(tmp_path, "expense-report", "trip", ItemKind.RECEIPT, "r1", ItemState.FILLED)
+    with pytest.raises(LedgerError, match="also_sha256"):
+        record_item(tmp_path, "expense-report", "trip", ItemKind.RECEIPT, "r1", ItemState.VERIFIED)
+    done = record_item(
+        tmp_path,
+        "expense-report",
+        "trip",
+        ItemKind.RECEIPT,
+        "r1",
+        ItemState.VERIFIED,
+        also_sha256=(_PAID,),
+    )
+    assert done.state is ItemState.VERIFIED
+
+
+def test_verify_refuses_supporting_hashes_the_item_never_had_and_for_a_day(
+    tmp_path: Path,
+) -> None:
+    from blumkin.browser.ledger_ops import verify_item
+
+    begin_instance(tmp_path, "expense-report", "trip")
+    _stage_with(tmp_path, "r1", ())
+    with pytest.raises(LedgerError, match="also_sha256"):
+        verify_item(
+            tmp_path,
+            "expense-report",
+            "trip",
+            ItemKind.RECEIPT,
+            "r1",
+            present_on_page=True,
+            also_sha256=(_PAID,),
+        )
+    file_day = (tmp_path, "expense-report", "trip", ItemKind.DAY, "2026-01-05")
+    record_item(*file_day, ItemState.STAGED)
+    with pytest.raises(LedgerError, match="also_sha256"):
+        verify_item(*file_day, present_on_page=True, also_sha256=(_PAID,))
+
+
+@pytest.mark.parametrize("bad", ["notalist", [_SHA], [_PAID, _PAID], ["xyz"]])
+def test_a_journal_entry_with_a_bad_also_sha256_is_a_damaged_journal(
+    tmp_path: Path, bad: Any
+) -> None:
+    begin_instance(tmp_path, "expense-report", "trip")
+    path = _journal(tmp_path, "expense-report", "trip")
+    entry = {
+        "event": "item",
+        "item": "r1",
+        "kind": "receipt",
+        "model_version": None,
+        "sha256": _SHA,
+        "state": "staged",
+        "also_sha256": bad,
+    }
+    with path.open("a") as handle:
+        handle.write(json.dumps(entry) + "\n")
+        handle.write(json.dumps({"event": "note"}) + "\n")  # not the last line: it must parse
+    with pytest.raises(LedgerJournalError):
+        instance_status(tmp_path, "expense-report", "trip")
