@@ -30,6 +30,8 @@ import re
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import quote, urlsplit
 
@@ -64,6 +66,7 @@ KEYCHAIN_CLIENT_ID = "onepassword_users_client_id"
 KEYCHAIN_CLIENT_SECRET = "onepassword_users_client_secret"
 MAX_ATTEMPTS = 3
 MAX_PAGES = 200
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 MAX_RETRY_AFTER_SECONDS = 30.0
 PAGE_SIZE = 1000
 REQUEST_TIMEOUT_SECONDS = 30.0
@@ -228,6 +231,14 @@ class UsersClient:
                 "1Password's rate limit was reached (100 requests a minute, 6,000 an hour).",
                 hint="Wait a minute and retry.",
             )
+        if status >= 500 and scope in (ACTION_REACTIVATE, ACTION_SUSPEND):
+            # A server error can come after the change was applied (and it is never retried).
+            return SecretError(
+                KIND_FAILED,
+                f"1Password returned HTTP {status}." + detail + " The change may or may not "
+                "have been applied.",
+                hint="Run `blumkin onepassword users get <email-or-id>` before retrying.",
+            )
         return SecretError(KIND_FAILED, f"1Password returned HTTP {status}." + detail)
 
     def _fetch_token(self, deadline: float) -> str:
@@ -252,6 +263,39 @@ class UsersClient:
         seconds = float(lifetime) if isinstance(lifetime, (int, float)) else 900.0
         self._expires_at = self._monotonic() + max(0.0, min(seconds, 900.0) - 30.0)
         return token
+
+    def _exchange(
+        self,
+        method: str,
+        url: str,
+        headers: Mapping[str, str],
+        *,
+        content: str | None,
+        params: Mapping[str, str] | None,
+        deadline: float,
+    ) -> httpx.Response:
+        """One request whose whole response must arrive within the time limit.
+
+        HTTPX's timeouts bound each wait, not the total, so a peer that sends a chunk every few
+        seconds could run on for ever. The body is read in pieces against a clock, and a slow or
+        oversized reply is cut off as a timeout.
+        """
+        limit = min(deadline, self._monotonic() + REQUEST_TIMEOUT_SECONDS)
+        with self._http.stream(
+            method, url, content=content, headers=headers, params=params
+        ) as streamed:
+            body = bytearray()
+            for chunk in streamed.iter_bytes():
+                # More data after the limit is a reply that is still dribbling in; a reply that
+                # is already whole when the limit passes is kept (the next request is refused).
+                if body and self._monotonic() >= limit:
+                    raise httpx.ReadTimeout("response too slow")
+                body.extend(chunk)
+                if len(body) > MAX_RESPONSE_BYTES:
+                    raise httpx.ReadTimeout("response too large")
+            return httpx.Response(
+                streamed.status_code, headers=streamed.headers, content=bytes(body)
+            )
 
     def _fits(self, wait: float, deadline: float) -> bool:
         """Whether waiting ``wait`` seconds still leaves time before the deadline."""
@@ -283,8 +327,8 @@ class UsersClient:
                 )
             can_retry = attempt < MAX_ATTEMPTS
             try:
-                response = self._http.request(
-                    method, url, content=content, headers=all_headers, params=params
+                response = self._exchange(
+                    method, url, all_headers, content=content, params=params, deadline=deadline
                 )
             except httpx.TimeoutException:
                 if retry_transient and can_retry and self._fits(2.0**attempt, deadline):
@@ -308,7 +352,11 @@ class UsersClient:
                     KIND_FAILED,
                     "Could not reach 1Password."
                     + ("" if retry_transient else " The change may or may not have been applied."),
-                    hint="Check the network and the base URL, then retry.",
+                    hint=(
+                        "Check the network and the base URL, then retry."
+                        if retry_transient
+                        else "Run `blumkin onepassword users get <email-or-id>` before retrying."
+                    ),
                 ) from None
             status = response.status_code
             if status == 429:
@@ -409,14 +457,18 @@ def delete_credentials(config: BlumkinConfig) -> None:
             app_secrets.delete_app_secret(config, kind)
             remaining = app_secrets.app_secret_still_vaulted(config, kind)
         except SecretWriteError:
-            raise SecretError(KIND_FAILED, _fixed_write_error(config)) from None
+            raise SecretError(
+                KIND_FAILED,
+                "The OS keychain could not remove the credentials.",
+                hint=_DELETE_HINT,
+            ) from None
         except Exception:
             remaining = True  # could not tell: not the same as gone
         if remaining:
             raise SecretError(
                 KIND_FAILED,
                 "The OS keychain did not confirm that the credentials were removed.",
-                hint="Remove them in Keychain Access (search for blumkin), then retry.",
+                hint=_DELETE_HINT,
             )
 
 
@@ -593,6 +645,10 @@ def user_json(user: User) -> dict[str, str]:
 
 _ACCOUNT_ID = re.compile(r"[A-Za-z0-9]{26}")
 _CODE = re.compile(r"[a-z_]{1,40}")
+_DELETE_HINT = (
+    "Unlock the keychain and retry, or remove the entries yourself in Keychain Access "
+    "(search for blumkin)."
+)
 _FROM_STATE = {ACTION_REACTIVATE: STATE_SUSPENDED, ACTION_SUSPEND: STATE_ACTIVE}
 _SCOPE_NAMES = {
     ACTION_REACTIVATE: "reactivate user",
@@ -650,10 +706,19 @@ def _not_an_identifier() -> SecretError:
 
 
 def _retry_after(response: httpx.Response) -> float:
+    """The delay a ``Retry-After`` asks for: seconds, or an HTTP-date (a past one is no wait)."""
+    raw = response.headers.get("Retry-After", "").strip()
     try:
-        return max(1.0, float(response.headers.get("Retry-After", "")))
+        return max(1.0, float(raw))
     except ValueError:
+        pass
+    try:
+        when = parsedate_to_datetime(raw)
+    except TypeError, ValueError, IndexError:
         return 5.0
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    return max(0.0, (when - datetime.now(UTC)).total_seconds())
 
 
 def _restore(config: BlumkinConfig, kinds: tuple[Any, ...], previous: list[str | None]) -> bool:

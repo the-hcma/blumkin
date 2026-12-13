@@ -548,14 +548,14 @@ def _profile_keyring_state(cfg: BlumkinConfig) -> _KeyringState:
 
     ``token_storage = "file"`` leaves the token kinds out (they live in files then), but an app
     secret vaulted earlier stays in the keychain whatever the setting is now, so those are always
-    probed. Without a keychain backend a file-mode profile simply has nothing there.
+    probed, and a missing backend is "unavailable" in every mode.
     """
     file_mode = cfg.token_storage == "file"
     keyring_module = secret_store_mod._keyring_module()
     if keyring_module is None:
-        return _KeyringState(
-            backend_unavailable=not file_mode, present=False, unknown=not file_mode
-        )
+        # No backend (or none could be chosen) does not prove the keychain is empty: a secret
+        # vaulted before a switch to file mode may still be there, so cleanup stays unverified.
+        return _KeyringState(backend_unavailable=True, present=False, unknown=True)
     present = False
     unknown = False
     for kind in () if file_mode else _SECRET_KINDS:

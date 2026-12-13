@@ -489,7 +489,8 @@ def test_file_mode_profile_with_nothing_vaulted_is_not_present(
     state = uninstall._profile_keyring_state(cfg)
     assert not state.present and not state.unknown
     monkeypatch.setattr(secret_store, "_keyring_module", lambda: None)
-    assert not uninstall._profile_keyring_state(cfg).unknown  # no keychain, nothing in it
+    state = uninstall._profile_keyring_state(cfg)  # no backend does not prove it is empty
+    assert state.backend_unavailable and state.unknown
 
 
 def test_build_keyring_target_detects_vaulted_app_secrets(
@@ -537,10 +538,26 @@ def test_remove_keyring_reports_not_present_for_file_backed_profiles(
     cfg = _config(tmp_path, monkeypatch, token_storage="file")
     cfg.google_token_path.parent.mkdir(parents=True, exist_ok=True)
     cfg.google_token_path.write_text("file-value")
+    monkeypatch.setattr(secret_store, "_keyring_module", lambda: _FakeKeyring())
 
     outcome = uninstall.remove_keyring(((cfg.profile, cfg),))
 
     assert outcome.outcome == "not_present"
+
+
+def test_remove_keyring_does_not_report_not_present_for_a_file_profile_without_a_backend(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No keychain backend does not prove an app secret vaulted before the switch to file
+    storage is gone, so cleanup is reported as unverified, not `not_present`."""
+    cfg = _config(tmp_path, monkeypatch, token_storage="file")
+    monkeypatch.setattr(secret_store, "_keyring_module", lambda: None)
+
+    outcome = uninstall.remove_keyring(((cfg.profile, cfg),))
+
+    assert outcome.outcome == "failed"
+    assert "unavailable" in outcome.detail
 
 
 def test_remove_keyring_still_attempts_delete_when_probe_fails(

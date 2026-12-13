@@ -995,3 +995,155 @@ def test_restore_with_an_unreadable_slot_is_incomplete(
     _typed(monkeypatch)
     result = _run("set-credentials")
     assert "could not be fully put back" in result.output
+
+
+@pytest.mark.parametrize("status", [500, 502, 503, 504])
+def test_server_error_on_a_change_says_to_check_before_retrying(
+    server: _Server, monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    server.overrides.append(
+        lambda r: httpx.Response(status, json={}) if r.url.path.endswith(":suspend") else None
+    )
+    _person(monkeypatch, _Person())
+    result = _run("suspend", "alex@example.com")
+    assert result.exit_code == EXIT_OTHER
+    assert "may or may not have been applied" in result.output
+    assert "users get" in result.output
+    assert len(server.calls("POST")) == 1
+
+
+def test_server_error_on_a_read_has_no_change_warning(server: _Server) -> None:
+    server.overrides.append(
+        lambda r: httpx.Response(500, json={}) if r.url.path.endswith("/users") else None
+    )
+    assert "may or may not" not in _run("list").output
+
+
+def test_dropped_connection_on_a_change_says_to_check_before_retrying(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def drop(request: httpx.Request) -> httpx.Response | None:
+        if request.url.path.endswith(":suspend"):
+            raise httpx.RemoteProtocolError("reset")
+        return None
+
+    server.overrides.append(drop)
+    _person(monkeypatch, _Person())
+    result = _run("suspend", "alex@example.com")
+    assert "may or may not have been applied" in result.output
+    assert "users get" in result.output and "base URL" not in result.output
+    assert len(server.calls("POST")) == 1
+
+
+def test_delete_failure_in_file_mode_has_a_deletion_message(
+    server: _Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "config.toml").write_text(
+        f'[profiles.default]\nclient_id = "abc"\ntoken_storage = "file"\n'
+        f'onepassword_users_account_id = "{_ACCOUNT}"\n'
+    )
+
+    def refuse(_c: Any, _k: Any) -> None:
+        raise op_users.SecretWriteError("locked")
+
+    monkeypatch.setattr(op_users.app_secrets, "delete_app_secret", refuse)
+    _person(monkeypatch, _Person())
+    result = _run("set-credentials", "--delete")
+    assert result.exit_code == EXIT_OTHER
+    assert "could not remove" in result.output and "Keychain Access" in result.output
+    assert "token_storage" not in result.output and "OP_USERS_CLIENT" not in result.output
+
+
+def _date_in(seconds: float) -> str:
+    from datetime import UTC, datetime, timedelta
+    from email.utils import format_datetime
+
+    return format_datetime(datetime.now(UTC) + timedelta(seconds=seconds), usegmt=True)
+
+
+def _read_with_retry_after(server: _Server, value: str, status: int) -> list[float]:
+    waits: list[float] = []
+    hits: list[int] = []
+
+    def limited(request: httpx.Request) -> httpx.Response | None:
+        if request.url.path.endswith("/users") and not hits:
+            hits.append(1)
+            return httpx.Response(status, headers={"Retry-After": value}, json={})
+        return None
+
+    server.overrides.append(limited)
+    client = op_users.UsersClient(
+        "https://api.1password.com",
+        _ACCOUNT,
+        op_users.Credentials(_ID, _SECRET),
+        sleep=waits.append,
+        transport=httpx.MockTransport(server.handle),
+    )
+    try:
+        client.list_users()
+    except op_secrets.SecretError:
+        waits.append(-1.0)  # gave up instead of retrying
+    return waits
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_retry_after_http_date_in_the_past_is_no_wait(server: _Server, status: int) -> None:
+    assert _read_with_retry_after(server, _date_in(-3600), status) == [0.0]
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_retry_after_http_date_within_the_bound_is_waited(server: _Server, status: int) -> None:
+    (wait,) = _read_with_retry_after(server, _date_in(20), status)
+    assert 15.0 <= wait <= 20.0
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_retry_after_http_date_beyond_the_bound_is_not_retried(
+    server: _Server, status: int
+) -> None:
+    assert _read_with_retry_after(server, _date_in(600), status) == [-1.0]
+    assert len(server.calls("GET")) == 1
+
+
+def test_retry_after_garbage_falls_back_to_a_short_wait(server: _Server) -> None:
+    assert _read_with_retry_after(server, "soon", 429) == [5.0]
+
+
+def test_a_reply_that_trickles_in_past_the_time_limit_is_cut_off(server: _Server) -> None:
+    clock = [0.0]
+
+    class _Slow(httpx.SyncByteStream):
+        def __iter__(self):  # type: ignore[no-untyped-def]
+            for _ in range(10):
+                clock[0] += 20.0  # a chunk every 20 seconds: each wait is within the timeout
+                yield b" "
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/oauth/token":
+            return httpx.Response(200, json={"access_token": _TOKEN, "expires_in": 900})
+        return httpx.Response(200, stream=_Slow())
+
+    client = op_users.UsersClient(
+        "https://api.1password.com",
+        _ACCOUNT,
+        op_users.Credentials(_ID, _SECRET),
+        monotonic=lambda: clock[0],
+        sleep=lambda _s: None,
+        transport=httpx.MockTransport(handler),
+    )
+    with pytest.raises(op_secrets.SecretError) as caught:
+        client.get_user("U1")
+    assert "did not answer in time" in caught.value.message
+    # Each attempt stops after the second chunk (40 s of the fake clock), not after all ten.
+    assert clock[0] <= 40.0 * op_users.MAX_ATTEMPTS
+
+
+def test_a_reply_that_is_too_large_is_cut_off(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(op_users, "MAX_RESPONSE_BYTES", 10)
+    server.overrides.append(
+        lambda r: httpx.Response(200, content=b"x" * 100) if r.url.path.endswith("/users") else None
+    )
+    result = _run("list")
+    assert result.exit_code == EXIT_OTHER and "did not answer in time" in result.output
