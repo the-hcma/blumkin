@@ -66,6 +66,9 @@ class ItemRecord:
     resume_step: int | None = None
     #: Why an `excluded` item was left out, one of `EXCLUDE_REASONS` (never free text).
     excluded_reason: str | None = None
+    #: The hashes of the other files that support this receipt (the invoice is `sha256`, a
+    #: payment screenshot is one of these), in the order they were given (issue #932).
+    also_sha256: tuple[str, ...] = ()
 
 
 class ItemState(StrEnum):
@@ -246,6 +249,48 @@ class SessionRecord:
     outcome: SessionOutcome
 
 
+def attach_supporting(
+    config_dir: Path,
+    task: str,
+    instance: str,
+    kind: ItemKind,
+    item: str,
+    also_sha256: Sequence[str],
+) -> ItemRecord:
+    """Record the supporting files of a staged receipt that has none yet, and nothing else.
+
+    A flow can pause after its first steps, so the files are on the ledger before it runs. The
+    same files again are a no-op; any other list, or an item that is not staged, is refused.
+    """
+    _check_task(task)
+    _check_instance(instance)
+    also = _check_also(kind, None, also_sha256)
+    directory = _existing_instance_dir(config_dir, task, instance)
+    if directory is None:
+        raise LedgerNotFoundError(f"Expected an instance {instance!r} of task {task!r}, got none")
+    with _writing(directory) as journal:
+        folded = _fold(_read(journal, task, instance), task, instance)
+        if folded is None:
+            raise LedgerNotFoundError(
+                f"Expected an instance {instance!r} of task {task!r}, got none"
+            )
+        _require_open(folded, "record supporting files")
+        held = folded.items.get((kind, item))
+        if held is None or held.state is not ItemState.STAGED:
+            raise LedgerError(
+                f"Expected a staged {kind.value} {item!r} to take supporting files, got "
+                f"{'none' if held is None else held.state.value}"
+            )
+        _check_supporting(folded, held, item, held.state, None, also)
+        if not also or held.also_sha256:
+            return held
+        _append(
+            journal,
+            {"event": "attach", "item": item, "kind": kind.value, "also_sha256": list(also)},
+        )
+        return replace(held, also_sha256=also)
+
+
 def begin_instance(
     config_dir: Path,
     task: str,
@@ -266,6 +311,34 @@ def begin_instance(
         _append(journal, {"event": "begin", "expected": {k.value: n for k, n in totals.items()}})
         _fsync_dir(directory)
         return _status(journal, task, instance)
+
+
+def check_supporting(
+    config_dir: Path,
+    task: str,
+    instance: str,
+    kind: ItemKind,
+    item: str,
+    *,
+    sha256: str | None,
+    also_sha256: Sequence[str],
+) -> None:
+    """Refuse supporting files the ledger would refuse, without writing anything.
+
+    `apply` calls it before the browser is touched, so a bad list never gets as far as a step.
+    """
+    _check_task(task)
+    _check_instance(instance)
+    also = _check_also(kind, sha256, also_sha256)
+    directory = _existing_instance_dir(config_dir, task, instance)
+    if directory is None or not also:
+        return
+    with _reading(directory):
+        folded = _fold(_read(directory / _JOURNAL_FILENAME, task, instance), task, instance)
+    if folded is not None:
+        _check_supporting(
+            folded, folded.items.get((kind, item)), item, ItemState.FILLED, sha256, also
+        )
 
 
 def discard_instance(config_dir: Path, task: str, instance: str) -> LedgerStatus:
@@ -484,8 +557,14 @@ def record_item(
     low_confidence: bool | None = None,
     model_version: int | None = None,
     sha256: str | None = None,
+    also_sha256: Sequence[str] | None = None,
 ) -> ItemRecord:
     """Move one item to `state`; a receipt carries the SHA-256 of its file from the start.
+
+    `also_sha256` lists the hashes of further files that support the same receipt. They are
+    given while the receipt is staged (or when it is first staged), are recorded as their own
+    `attach` entry, then stay as they are; a call that omits them keeps them, and verifying the
+    receipt needs each one passed again.
 
     `low_confidence` marks a receipt filed from a best reading; a later call that omits it
     keeps the last recorded value.
@@ -506,6 +585,7 @@ def record_item(
             "Expected a sha256 of 64 lowercase hex digits for a receipt only, "
             f"got {sha256!r} for a {kind.value}"
         )
+    also = _check_also(kind, sha256, also_sha256)
     if low_confidence is not None and (
         kind is not ItemKind.RECEIPT or not isinstance(low_confidence, bool)
     ):
@@ -524,17 +604,24 @@ def record_item(
             )
         _require_open(folded, "record an item")
         previous = folded.items.get((kind, item))
-        if previous is None and sha256 is not None:
-            for held in folded.items.values():
-                if held.state is ItemState.EXCLUDED and held.sha256 == sha256:
-                    raise LedgerError(
-                        f"Expected a receipt file that was not excluded, got the file of "
-                        f"{held.item!r} (excluded: {held.excluded_reason}); run `ledger include` "
-                        "for it first if the person changed their mind"
-                    )
+        attaching = bool(also) and (previous is None or not previous.also_sha256)
+        _check_supporting(folded, previous, item, state, sha256, also)
         entry = _item_entry(kind, item, state, previous, model_version, sha256, low_confidence)
+        attach = {"event": "attach", "item": item, "kind": kind.value, "also_sha256": list(also)}
+        # A new item is written first and the files after it; for one that is already staged the
+        # files go first, since they attach only while it is staged. A crash between the
+        # two leaves a staged receipt that takes its files at its next move (`record filled`,
+        # `apply` or `verify`).
+        attach_first = previous is not None and previous.state is ItemState.STAGED
+        if attaching and attach_first:
+            _append(journal, attach)
         _append(journal, entry)
-        return _record(entry, _now())
+        if attaching and not attach_first:
+            _append(journal, attach)
+        return replace(
+            _record(entry, _now()),
+            also_sha256=also if attaching else (previous.also_sha256 if previous else ()),
+        )
 
 
 def record_report(
@@ -697,6 +784,27 @@ def _check_resume(flow: Any, step: Any) -> None:
         raise LedgerError(f"Expected a step to resume from between 1 and {_MAX_STEP}, got {step!r}")
 
 
+def _check_also(
+    kind: ItemKind, sha256: str | None, also_sha256: Sequence[str] | None
+) -> tuple[str, ...]:
+    """The supporting hashes as a tuple: a receipt only, each valid, none repeated."""
+    if also_sha256 is None:
+        return ()
+    also = tuple(also_sha256)
+    if also and (
+        kind is not ItemKind.RECEIPT
+        or isinstance(also_sha256, str)
+        or not all(isinstance(h, str) and _SHA256.fullmatch(h) for h in also)
+        or len({*also, *([] if sha256 is None else [sha256])})
+        != len(also) + (0 if sha256 is None else 1)
+    ):
+        raise LedgerError(
+            "Expected also_sha256 to be distinct 64-digit lowercase hex hashes, other than the "
+            f"receipt's own, for a receipt only, got {list(also)!r} for a {kind.value}"
+        )
+    return also
+
+
 def _check_expected(expected: Mapping[ItemKind, int]) -> dict[ItemKind, int]:
     checked: dict[ItemKind, int] = {}
     for kind, total in expected.items():
@@ -713,6 +821,47 @@ def _check_instance(instance: str) -> None:
         raise LedgerError(
             "Expected an instance name of 1-64 lowercase letters, digits, '-' or '_' starting "
             f"and ending with a letter or digit, got {instance!r}"
+        )
+
+
+def _check_supporting(
+    folded: _Folded,
+    previous: ItemRecord | None,
+    item: str,
+    state: ItemState,
+    sha256: str | None,
+    also: tuple[str, ...],
+) -> None:
+    """The rules for a receipt's supporting files against what the journal already holds."""
+    held = previous.also_sha256 if previous else ()
+    new_files = {*also, *([sha256] if previous is None and sha256 is not None else [])}
+    if new_files and (previous is None or not held):
+        for other in folded.items.values():
+            if other.state is ItemState.EXCLUDED and new_files & {other.sha256, *other.also_sha256}:
+                raise LedgerError(
+                    f"Expected a receipt file that was not excluded, got the file of "
+                    f"{other.item!r} (excluded: {other.excluded_reason}); run `ledger include` "
+                    "for it first if the person changed their mind"
+                )
+    primary = sha256 if sha256 is not None else (previous.sha256 if previous else None)
+    if primary in also:
+        raise LedgerError(
+            f"Expected also_sha256 of {item!r} to differ from the receipt's own sha256, got the "
+            "same hash"
+        )
+    if also and set(also) != set(held):
+        if held or (
+            previous is not None and previous.state not in (ItemState.STAGED, ItemState.FAILED)
+        ):
+            raise LedgerError(
+                f"Expected the also_sha256 of {item!r} to stay as recorded, got "
+                f"{'another list' if held else 'new files'}; supporting files are given while "
+                "the receipt is staged (or staged again after a failure)"
+            )
+    if state is ItemState.VERIFIED and held and set(held) != set(also):
+        raise LedgerError(
+            f"Expected {item!r} to be verified with each of its {len(held)} supporting files "
+            f"confirmed on the page (pass each with also_sha256), got {len(set(also))}"
         )
 
 
@@ -994,7 +1143,27 @@ def _apply(folded: _Folded | None, entry: dict[str, Any]) -> _Folded:
             record.sha256,
             record.low_confidence,
         )
-        folded.items[(record.kind, record.item)] = record
+        # The supporting files were attached by their own event and stay with the item.
+        folded.items[(record.kind, record.item)] = replace(
+            record, also_sha256=previous.also_sha256 if previous else ()
+        )
+    elif event == "attach":
+        folded.session = None
+        key = (ItemKind(entry["kind"]), entry["item"])
+        held = folded.items.get(key)
+        files = entry["also_sha256"]
+        if (
+            held is None
+            or held.kind is not ItemKind.RECEIPT
+            or held.state is not ItemState.STAGED
+            or held.also_sha256
+            or not isinstance(files, list)
+            or not files
+            or not all(isinstance(f, str) and _SHA256.fullmatch(f) for f in files)
+            or len({*files, held.sha256}) != len(files) + 1
+        ):
+            raise ValueError("bad attach")
+        folded.items[key] = replace(held, also_sha256=tuple(files))
     elif event == "report":
         folded.session = None
         report_id = entry["report_id"]

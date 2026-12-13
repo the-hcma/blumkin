@@ -33,6 +33,8 @@ from blumkin.browser.ledger import (
     LedgerError,
     LedgerStatus,
     Phase,
+    attach_supporting,
+    check_supporting,
     instance_status,
     record_decisions,
     record_item,
@@ -151,6 +153,7 @@ def apply_item(
     flow_name: str,
     values: Mapping[str, str] | None = None,
     sha256: str | None = None,
+    also_sha256: Sequence[str] | None = None,
     low_confidence: bool | None = None,
     model: SiteModel | None = None,
     models_store: Path | None = None,
@@ -188,6 +191,11 @@ def apply_item(
         raise LedgerError(
             f"Expected {item!r} to be staged or failed to apply a flow, got one that is already "
             "filled; check it against the page with `ledger verify`"
+        )
+    if also_sha256:
+        # Refused before the browser is touched, whatever state the item is in.
+        check_supporting(
+            config_dir, task, instance, kind, item, sha256=sha256, also_sha256=also_sha256
         )
     site = (
         model
@@ -250,9 +258,14 @@ def apply_item(
             kind,
             item,
             sha256=sha256,
+            also_sha256=also_sha256,
             low_confidence=low_confidence,
             model_version=site.version,
         )
+    if also_sha256 and existing is not None and existing.state is ItemState.STAGED:
+        # Kept on the ledger before the flow runs, which can pause part way; only now that
+        # the run is known to be accepted.
+        attach_supporting(config_dir, task, instance, kind, item, also_sha256)
     runner = run_step or _default_run_step(task, site)
     bindings = dict(values or {})
     # The item being applied, whatever the caller passed: a value cannot rename it.
@@ -324,6 +337,7 @@ def apply_item(
             low_confidence=low_confidence,
             model_version=site.version,
             sha256=sha256 if kind is ItemKind.RECEIPT else None,
+            also_sha256=also_sha256,
         )
         raise
     record = record_item(
@@ -336,6 +350,7 @@ def apply_item(
         low_confidence=low_confidence,
         model_version=site.version,
         sha256=sha256 if kind is ItemKind.RECEIPT else None,
+        also_sha256=also_sha256,
     )
     return ApplyResult(
         item=record,
@@ -438,6 +453,7 @@ def stage_item(
     item: str,
     *,
     sha256: str | None = None,
+    also_sha256: Sequence[str] | None = None,
     low_confidence: bool | None = None,
     model_version: int | None = None,
 ) -> ApplyResult:
@@ -456,6 +472,7 @@ def stage_item(
         low_confidence=low_confidence,
         model_version=model_version,
         sha256=sha256 if kind is ItemKind.RECEIPT else None,
+        also_sha256=also_sha256,
     )
     return ApplyResult(
         item=record,
@@ -473,6 +490,7 @@ def verify_item(
     *,
     present_on_page: bool,
     sha256: str | None = None,
+    also_sha256: Sequence[str] | None = None,
     model_version: int | None = None,
 ) -> ApplyResult:
     """Mark ``item`` verified when the page shows it; otherwise failed. Verified is a no-op."""
@@ -484,7 +502,19 @@ def verify_item(
         raise LedgerError(
             f"Expected {kind.value} {item!r} to be staged or filled before verify, got none"
         )
+    if (
+        present_on_page
+        and existing.also_sha256
+        and set(also_sha256 or ()) != set(existing.also_sha256)
+    ):
+        # Before the item moves at all: a refused verify leaves it as it was.
+        raise LedgerError(
+            f"Expected {item!r} to be verified with each of its {len(existing.also_sha256)} "
+            "supporting files confirmed on the page (pass each with also_sha256), got "
+            f"{len(set(also_sha256 or ()))}"
+        )
     digest = sha256 if kind is ItemKind.RECEIPT else existing.sha256
+    also = also_sha256
     # Staged items may be verified in one call: filled first, then verified or failed.
     if existing.state is ItemState.STAGED and present_on_page:
         record_item(
@@ -496,6 +526,7 @@ def verify_item(
             ItemState.FILLED,
             model_version=model_version,
             sha256=digest,
+            also_sha256=also,
         )
     state = ItemState.VERIFIED if present_on_page else ItemState.FAILED
     record = record_item(
@@ -507,6 +538,7 @@ def verify_item(
         state,
         model_version=model_version,
         sha256=digest,
+        also_sha256=also,
     )
     return ApplyResult(
         item=record,

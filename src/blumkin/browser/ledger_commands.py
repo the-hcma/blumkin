@@ -56,6 +56,7 @@ def ledger_apply(
     flow: str,
     value: Sequence[str] = (),
     sha256: str | None = None,
+    also_sha256: Sequence[str] = (),
     from_step: int | None = None,
     restart: bool = False,
 ) -> dict[str, Any]:
@@ -73,6 +74,7 @@ def ledger_apply(
         flow_name=flow,
         values=_value_map(value),
         sha256=sha256,
+        also_sha256=also_sha256,
         models_store=resolve_store(config),
         start_at=from_step,
         restart=restart,
@@ -224,6 +226,7 @@ def ledger_record(
     *,
     model_version: int | None,
     sha256: str | None,
+    also_sha256: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Move one item to a new state and say where the instance stands."""
     record = record_item(
@@ -235,6 +238,7 @@ def ledger_record(
         ItemState(state),
         model_version=model_version,
         sha256=sha256,
+        also_sha256=also_sha256,
     )
     status = instance_status(config.config_dir, task, instance)
     return {
@@ -244,6 +248,7 @@ def ledger_record(
         "model_version": record.model_version,
         "ok": True,
         "sha256": record.sha256,
+        "also_sha256": list(record.also_sha256),
         "state": record.state.value,
         "summary": status.summary(),
         "task": task,
@@ -298,6 +303,7 @@ def ledger_stage(
     item: str,
     *,
     sha256: str | None = None,
+    also_sha256: Sequence[str] = (),
     model_version: int | None = None,
 ) -> dict[str, Any]:
     """Stage one item unless it is already verified (then a no-op)."""
@@ -308,6 +314,7 @@ def ledger_stage(
         ItemKind(kind),
         item,
         sha256=sha256,
+        also_sha256=also_sha256,
         model_version=model_version,
     )
     return result.as_dict() | {"ok": True}
@@ -337,6 +344,7 @@ def ledger_verify(
     *,
     present: bool,
     sha256: str | None = None,
+    also_sha256: Sequence[str] = (),
     model_version: int | None = None,
 ) -> dict[str, Any]:
     """Mark an item verified when the page shows it, otherwise failed."""
@@ -348,6 +356,7 @@ def ledger_verify(
         item,
         present_on_page=present,
         sha256=sha256,
+        also_sha256=also_sha256,
         model_version=model_version,
     )
     return result.as_dict() | {"ok": True}
@@ -392,6 +401,7 @@ def _payload(status: LedgerStatus) -> dict[str, Any]:
                 "sha256": item.sha256,
                 "state": item.state.value,
             }
+            | ({"also_sha256": list(item.also_sha256)} if item.also_sha256 else {})
             | ({"excluded_reason": item.excluded_reason} if item.excluded_reason else {})
             | (
                 {"resume": {"flow": item.resume_flow, "step": item.resume_step}}
