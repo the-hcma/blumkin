@@ -1701,8 +1701,8 @@ class PlaywrightDriver:
             full = None
             if collapse_options:
                 # The plain read waits for the body; this one has to as well.
-                self._page.wait_for_selector("body", state="attached", timeout=self._timeout_ms)
                 with self._bounded(self._call_deadline_s(), "read the page text"):
+                    self._page.wait_for_selector("body", state="attached", timeout=self._timeout_ms)
                     got = self._page.evaluate(_PAGE_TEXT_JS, True)
                 text, full = str(got["text"]), str(got["full"])
             else:
