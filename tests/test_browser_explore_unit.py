@@ -1263,3 +1263,12 @@ def test_a_draft_continuing_a_model_keeps_each_flows_parameters_and_bindings() -
     )
 
     assert rebuilt.flows == (flow,)
+
+
+def test_observing_a_browser_with_no_open_page_says_so() -> None:
+    driver = _Driver()
+    driver.url = ""
+    explorer = Explorer(driver, _Confirmer([]), allowed_hosts=("erp.example.com",))
+    with pytest.raises(ExploreRefusedError, match="no open page.*goto") as caught:
+        explorer.observe_with_url()
+    assert "no host" not in str(caught.value)
