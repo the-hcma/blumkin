@@ -571,9 +571,11 @@ def settings(config: BlumkinConfig) -> tuple[str, str]:
             "`onepassword_users_account_id` is not set (or is not a 26-character account id) "
             "in the profile.",
             hint=(
-                "Open the 1Password web app signed in: the first path segment after `#/` in the "
-                "address (`https://<team>.1password.com/app#/<26 characters>/AllItems`) is the "
-                'id. Set `onepassword_users_account_id = "<that id>"` in config.toml.'
+                "Open the 1Password web app signed in (an agent: ask the user to, and to paste "
+                "it) and take the first path segment after `#/` in the address "
+                "(`https://<team>.1password.com/app#/<26 characters>/AllItems`): it is the id, "
+                'and not a secret. Then set `onepassword_users_account_id = "<that id>"` in '
+                "the profile's table in config.toml. Never guess one."
             ),
         )
     base_url = (config.onepassword_users_base_url or BASE_URL_DEFAULT).rstrip("/")

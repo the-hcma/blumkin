@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -198,7 +199,11 @@ def test_account_id_is_required(
     (tmp_path / "config.toml").write_text('[profiles.default]\nclient_id = "abc"\n')
     result = _run("list")
     assert result.exit_code == EXIT_USAGE and "onepassword_users_account_id" in result.output
-    assert "first path segment after `#/`" in result.output  # says where to find it
+    assert "first path" in result.output and "#/" in result.output  # says where to find it
+    assert "an agent: ask the user" in result.output and "Never guess" in result.output
+    # The fixture put the credentials in the environment, so this check is real.
+    assert os.environ[op_users.ENV_CLIENT_ID] == _ID
+    assert _ID not in result.output and _SECRET not in result.output
 
 
 def test_ambiguous_email_refuses_before_any_prompt(
