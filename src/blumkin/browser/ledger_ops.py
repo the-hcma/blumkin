@@ -197,9 +197,6 @@ def apply_item(
         check_supporting(
             config_dir, task, instance, kind, item, sha256=sha256, also_sha256=also_sha256
         )
-        if existing is not None and existing.state is ItemState.STAGED:
-            # Kept on the ledger before the flow runs, which can pause part way.
-            attach_supporting(config_dir, task, instance, kind, item, also_sha256)
     site = (
         model
         if model is not None
@@ -265,6 +262,10 @@ def apply_item(
             low_confidence=low_confidence,
             model_version=site.version,
         )
+    if also_sha256 and existing is not None and existing.state is ItemState.STAGED:
+        # Kept on the ledger before the flow runs, which can pause part way; only now that
+        # the run is known to be accepted.
+        attach_supporting(config_dir, task, instance, kind, item, also_sha256)
     runner = run_step or _default_run_step(task, site)
     bindings = dict(values or {})
     # The item being applied, whatever the caller passed: a value cannot rename it.

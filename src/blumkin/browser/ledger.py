@@ -612,10 +612,11 @@ def record_item(
         # files go first, since they attach only while it is staged. A crash between the
         # two leaves a staged receipt that takes its files at its next move (`record filled`,
         # `apply` or `verify`).
-        if attaching and previous is not None:
+        attach_first = previous is not None and previous.state is ItemState.STAGED
+        if attaching and attach_first:
             _append(journal, attach)
         _append(journal, entry)
-        if attaching and previous is None:
+        if attaching and not attach_first:
             _append(journal, attach)
         return replace(
             _record(entry, _now()),
@@ -849,11 +850,13 @@ def _check_supporting(
             "same hash"
         )
     if also and set(also) != set(held):
-        if held or (previous is not None and previous.state is not ItemState.STAGED):
+        if held or (
+            previous is not None and previous.state not in (ItemState.STAGED, ItemState.FAILED)
+        ):
             raise LedgerError(
                 f"Expected the also_sha256 of {item!r} to stay as recorded, got "
                 f"{'another list' if held else 'new files'}; supporting files are given while "
-                "the receipt is staged"
+                "the receipt is staged (or staged again after a failure)"
             )
     if state is ItemState.VERIFIED and held and set(held) != set(also):
         raise LedgerError(

@@ -1713,3 +1713,58 @@ def test_apply_keeps_the_supporting_files_when_the_flow_pauses(tmp_path: Path) -
     assert result.paused is not None
     (held,) = instance_status(tmp_path, "expense-report", "trip-1").items
     assert held.state is ItemState.STAGED and held.also_sha256 == (paid,)
+
+
+def test_a_refused_apply_leaves_the_supporting_files_off_the_ledger(tmp_path: Path) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    stage_item(tmp_path, "expense-report", "trip-1", ItemKind.RECEIPT, "r1", sha256="ab12cd34" * 8)
+    with pytest.raises(LedgerError):
+        apply_item(
+            tmp_path,
+            "expense-report",
+            "trip-1",
+            ItemKind.RECEIPT,
+            "r1",
+            flow_name="no-such-flow",
+            also_sha256=("cd56ef78" * 8,),
+            model=_model(),
+            run_step=lambda step, values: None,
+        )
+    (held,) = instance_status(tmp_path, "expense-report", "trip-1").items
+    assert held.also_sha256 == ()
+
+
+def test_a_failed_receipt_takes_its_supporting_files_when_it_is_applied_again(
+    tmp_path: Path,
+) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    paid = "cd56ef78" * 8
+    sha = "ab12cd34" * 8
+
+    def broken(step: Any, values: Any) -> None:
+        raise RuntimeError("page changed")
+
+    with pytest.raises(RuntimeError):
+        apply_item(
+            tmp_path,
+            "expense-report",
+            "trip-1",
+            ItemKind.RECEIPT,
+            "r1",
+            flow_name="add-line",
+            sha256=sha,
+            model=_model(),
+            run_step=broken,
+        )
+    done = apply_item(
+        tmp_path,
+        "expense-report",
+        "trip-1",
+        ItemKind.RECEIPT,
+        "r1",
+        flow_name="add-line",
+        also_sha256=(paid,),
+        model=_model(),
+        run_step=lambda step, values: None,
+    )
+    assert done.item.state is ItemState.FILLED and done.item.also_sha256 == (paid,)
