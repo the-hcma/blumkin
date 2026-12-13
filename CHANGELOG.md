@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.21.1](https://github.com/the-hcma/blumkin/compare/blumkin-v1.21.0...blumkin-v1.21.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **onepassword:** decode gzip replies once so users list works against 1Password ([#974](https://github.com/the-hcma/blumkin/issues/974)) ([84af2b3](https://github.com/the-hcma/blumkin/commit/84af2b3b62b8026a625bfbf6eab503c6bbd5a63b))
+
 ## [1.21.0](https://github.com/the-hcma/blumkin/compare/blumkin-v1.20.0...blumkin-v1.21.0) (2026-12-13)
 
 
