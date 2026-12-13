@@ -249,6 +249,48 @@ class SessionRecord:
     outcome: SessionOutcome
 
 
+def attach_supporting(
+    config_dir: Path,
+    task: str,
+    instance: str,
+    kind: ItemKind,
+    item: str,
+    also_sha256: Sequence[str],
+) -> ItemRecord:
+    """Record the supporting files of a staged receipt that has none yet, and nothing else.
+
+    A flow can pause after its first steps, so the files are on the ledger before it runs. The
+    same files again are a no-op; any other list, or an item that is not staged, is refused.
+    """
+    _check_task(task)
+    _check_instance(instance)
+    also = _check_also(kind, None, also_sha256)
+    directory = _existing_instance_dir(config_dir, task, instance)
+    if directory is None:
+        raise LedgerNotFoundError(f"Expected an instance {instance!r} of task {task!r}, got none")
+    with _writing(directory) as journal:
+        folded = _fold(_read(journal, task, instance), task, instance)
+        if folded is None:
+            raise LedgerNotFoundError(
+                f"Expected an instance {instance!r} of task {task!r}, got none"
+            )
+        _require_open(folded, "record supporting files")
+        held = folded.items.get((kind, item))
+        if held is None or held.state is not ItemState.STAGED:
+            raise LedgerError(
+                f"Expected a staged {kind.value} {item!r} to take supporting files, got "
+                f"{'none' if held is None else held.state.value}"
+            )
+        _check_supporting(folded, held, item, held.state, None, also)
+        if not also or held.also_sha256:
+            return held
+        _append(
+            journal,
+            {"event": "attach", "item": item, "kind": kind.value, "also_sha256": list(also)},
+        )
+        return replace(held, also_sha256=also)
+
+
 def begin_instance(
     config_dir: Path,
     task: str,
@@ -269,6 +311,34 @@ def begin_instance(
         _append(journal, {"event": "begin", "expected": {k.value: n for k, n in totals.items()}})
         _fsync_dir(directory)
         return _status(journal, task, instance)
+
+
+def check_supporting(
+    config_dir: Path,
+    task: str,
+    instance: str,
+    kind: ItemKind,
+    item: str,
+    *,
+    sha256: str | None,
+    also_sha256: Sequence[str],
+) -> None:
+    """Refuse supporting files the ledger would refuse, without writing anything.
+
+    `apply` calls it before the browser is touched, so a bad list never gets as far as a step.
+    """
+    _check_task(task)
+    _check_instance(instance)
+    also = _check_also(kind, sha256, also_sha256)
+    directory = _existing_instance_dir(config_dir, task, instance)
+    if directory is None or not also:
+        return
+    with _reading(directory):
+        folded = _fold(_read(directory / _JOURNAL_FILENAME, task, instance), task, instance)
+    if folded is not None:
+        _check_supporting(
+            folded, folded.items.get((kind, item)), item, ItemState.FILLED, sha256, also
+        )
 
 
 def discard_instance(config_dir: Path, task: str, instance: str) -> LedgerStatus:
@@ -535,16 +605,7 @@ def record_item(
         _require_open(folded, "record an item")
         previous = folded.items.get((kind, item))
         attaching = bool(also) and (previous is None or not previous.also_sha256)
-        _check_supporting(previous, item, state, sha256, also)
-        if previous is None and sha256 is not None or attaching:
-            wanted = {*also, *([sha256] if previous is None and sha256 is not None else [])}
-            for held in folded.items.values():
-                if held.state is ItemState.EXCLUDED and wanted & {held.sha256, *held.also_sha256}:
-                    raise LedgerError(
-                        f"Expected a receipt file that was not excluded, got the file of "
-                        f"{held.item!r} (excluded: {held.excluded_reason}); run `ledger include` "
-                        "for it first if the person changed their mind"
-                    )
+        _check_supporting(folded, previous, item, state, sha256, also)
         entry = _item_entry(kind, item, state, previous, model_version, sha256, low_confidence)
         attach = {"event": "attach", "item": item, "kind": kind.value, "also_sha256": list(also)}
         # A new item is written first and the files after it; for one that is already staged the
@@ -763,6 +824,7 @@ def _check_instance(instance: str) -> None:
 
 
 def _check_supporting(
+    folded: _Folded,
     previous: ItemRecord | None,
     item: str,
     state: ItemState,
@@ -771,6 +833,15 @@ def _check_supporting(
 ) -> None:
     """The rules for a receipt's supporting files against what the journal already holds."""
     held = previous.also_sha256 if previous else ()
+    new_files = {*also, *([sha256] if previous is None and sha256 is not None else [])}
+    if new_files and (previous is None or not held):
+        for other in folded.items.values():
+            if other.state is ItemState.EXCLUDED and new_files & {other.sha256, *other.also_sha256}:
+                raise LedgerError(
+                    f"Expected a receipt file that was not excluded, got the file of "
+                    f"{other.item!r} (excluded: {other.excluded_reason}); run `ledger include` "
+                    "for it first if the person changed their mind"
+                )
     primary = sha256 if sha256 is not None else (previous.sha256 if previous else None)
     if primary in also:
         raise LedgerError(

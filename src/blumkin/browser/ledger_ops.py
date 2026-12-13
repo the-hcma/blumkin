@@ -33,6 +33,8 @@ from blumkin.browser.ledger import (
     LedgerError,
     LedgerStatus,
     Phase,
+    attach_supporting,
+    check_supporting,
     instance_status,
     record_decisions,
     record_item,
@@ -190,17 +192,14 @@ def apply_item(
             f"Expected {item!r} to be staged or failed to apply a flow, got one that is already "
             "filled; check it against the page with `ledger verify`"
         )
-    if (
-        existing is not None
-        and also_sha256
-        and set(also_sha256) != set(existing.also_sha256)
-        and (existing.also_sha256 or existing.state is not ItemState.STAGED)
-    ):
-        # Refused before the browser is touched: the files are given while the item is staged.
-        raise LedgerError(
-            f"Expected the also_sha256 of {item!r} to stay as recorded, got another list; "
-            "supporting files are given while the receipt is staged"
+    if also_sha256:
+        # Refused before the browser is touched, whatever state the item is in.
+        check_supporting(
+            config_dir, task, instance, kind, item, sha256=sha256, also_sha256=also_sha256
         )
+        if existing is not None and existing.state is ItemState.STAGED:
+            # Kept on the ledger before the flow runs, which can pause part way.
+            attach_supporting(config_dir, task, instance, kind, item, also_sha256)
     site = (
         model
         if model is not None

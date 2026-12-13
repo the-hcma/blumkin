@@ -1657,3 +1657,59 @@ def test_an_instance_submitted_between_the_check_and_the_write_only_prints_the_d
 
     assert "Anything left?" in handoff.open_decisions
     assert instance_status(tmp_path, "expense-report", "trip-1").decisions == ()
+
+
+@pytest.mark.parametrize("which", ["bad", "primary", "excluded"])
+def test_apply_refuses_bad_supporting_hashes_on_a_staged_item_before_any_step(
+    tmp_path: Path, which: str
+) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    primary, taken = "ab12cd34" * 8, "cd56ef78" * 8
+    stage_item(tmp_path, "expense-report", "trip-1", ItemKind.RECEIPT, "r1", sha256=primary)
+    stage_item(tmp_path, "expense-report", "trip-1", ItemKind.RECEIPT, "r2", sha256=taken)
+    exclude_item(tmp_path, "expense-report", "trip-1", ItemKind.RECEIPT, "r2", reason="duplicate")
+    given = {"bad": "xyz", "primary": primary, "excluded": taken}[which]
+    steps: list[str] = []
+
+    with pytest.raises(LedgerError):
+        apply_item(
+            tmp_path,
+            "expense-report",
+            "trip-1",
+            ItemKind.RECEIPT,
+            "r1",
+            flow_name="add-line",
+            also_sha256=(given,),
+            model=_model(),
+            run_step=lambda step, values: steps.append(step.action),
+        )
+
+    assert steps == []
+    (held,) = [
+        i for i in instance_status(tmp_path, "expense-report", "trip-1").items if i.item == "r1"
+    ]
+    assert held.state is ItemState.STAGED and held.also_sha256 == ()
+
+
+def test_apply_keeps_the_supporting_files_when_the_flow_pauses(tmp_path: Path) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    paid = "cd56ef78" * 8
+    stage_item(tmp_path, "expense-report", "trip-1", ItemKind.RECEIPT, "r1", sha256="ab12cd34" * 8)
+
+    def pausing(step: Any, values: Any) -> None:
+        raise HandoffRequired("Sign in by hand.")
+
+    result = apply_item(
+        tmp_path,
+        "expense-report",
+        "trip-1",
+        ItemKind.RECEIPT,
+        "r1",
+        flow_name="add-line",
+        also_sha256=(paid,),
+        model=_model(),
+        run_step=pausing,
+    )
+    assert result.paused is not None
+    (held,) = instance_status(tmp_path, "expense-report", "trip-1").items
+    assert held.state is ItemState.STAGED and held.also_sha256 == (paid,)
