@@ -889,9 +889,9 @@ def _goto_notes(payload: dict[str, Any]) -> list[str]:
         return []
     if payload.get("landmark_settled"):
         return [
-            f"  warning: the page finished loading after {payload['waited_for_page_s']}s but shows "
-            "none of the landmarks of the model's pages for this address; read the page before "
-            "acting on it"
+            f"  warning: the page stopped changing after {payload['waited_for_page_s']}s without "
+            "showing any landmarks of the model's pages for this address (it may still be "
+            "loading, or the model may be out of date); read the page before acting on it"
         ]
     return [
         f"  warning: none of the model's pages for this address showed its landmarks within "

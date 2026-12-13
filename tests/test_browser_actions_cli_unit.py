@@ -5960,7 +5960,7 @@ def test_goto_says_so_when_the_bound_passes_while_the_page_keeps_changing(
 def test_goto_stops_waiting_once_a_readable_page_stops_changing_without_the_landmarks(
     raw: _Raw, _config_dir: Path
 ) -> None:
-    from blumkin.browser.actions import GOTO_LANDMARK_WAIT_S
+    from blumkin.browser.actions import GOTO_LANDMARK_SETTLED_READS, GOTO_LANDMARK_WAIT_S
 
     _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
     _card_model(_config_dir)
@@ -5970,8 +5970,21 @@ def test_goto_stops_waiting_once_a_readable_page_stops_changing_without_the_land
     assert payload["landmark_page"] is None
     assert payload["landmark_timeout"] is True
     assert payload["landmark_settled"] is True
-    assert payload["waited_for_page_s"] < GOTO_LANDMARK_WAIT_S
-    assert clock.sleeps < GOTO_LANDMARK_WAIT_S
+    assert GOTO_LANDMARK_SETTLED_READS < GOTO_LANDMARK_WAIT_S
+    assert payload["waited_for_page_s"] == GOTO_LANDMARK_SETTLED_READS - 1
+    assert clock.sleeps == GOTO_LANDMARK_SETTLED_READS - 1
+
+
+def test_goto_keeps_waiting_through_a_placeholder_that_holds_for_a_few_seconds(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    _card_model(_config_dir)
+
+    payload, _clock = _goto_card(raw, ['- heading "Loading"\n'] * 5 + [_CARD_LANDMARKS])
+
+    assert payload["landmark_page"] == "time-card"
+    assert "landmark_timeout" not in payload
 
 
 def test_goto_without_a_model_waits_for_nothing_and_reads_no_page(
@@ -5994,7 +6007,7 @@ def test_the_goto_text_warns_only_when_the_landmark_wait_ran_out() -> None:
     (settled,) = _goto_notes(
         {"landmark_timeout": True, "landmark_settled": True, "waited_for_page_s": 3.0}
     )
-    assert "finished loading" in settled and "3.0s" in settled and "read the page" in settled
+    assert "stopped changing" in settled and "3.0s" in settled and "read the page" in settled
 
 
 def test_goto_reports_the_address_the_page_is_at_after_the_wait_and_never_the_old_pages_landmarks(
