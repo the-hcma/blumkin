@@ -1422,7 +1422,7 @@ def test_a_bad_attach_entry_is_a_damaged_journal(tmp_path: Path, files: Any) -> 
         instance_status(tmp_path, "expense-report", "trip")
 
 
-def test_an_attach_for_a_day_a_filled_item_or_a_second_list_is_a_damaged_journal(
+def test_an_attach_for_a_day_is_a_damaged_journal(
     tmp_path: Path,
 ) -> None:
     begin_instance(tmp_path, "expense-report", "trip")
