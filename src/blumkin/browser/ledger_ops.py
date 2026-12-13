@@ -502,7 +502,7 @@ def verify_item(
             f"{len(set(also_sha256 or ()))}"
         )
     digest = sha256 if kind is ItemKind.RECEIPT else existing.sha256
-    also = also_sha256 if kind is ItemKind.RECEIPT else None
+    also = existing.also_sha256 if kind is ItemKind.RECEIPT else None
     # Staged items may be verified in one call: filled first, then verified or failed.
     if existing.state is ItemState.STAGED and present_on_page:
         record_item(

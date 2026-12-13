@@ -1266,3 +1266,58 @@ def test_verifying_an_item_with_supporting_files_needs_each_one_confirmed(tmp_pa
         tmp_path, "expense-report", "trip", ItemKind.RECEIPT, "r2", present_on_page=False
     )
     assert failed.item.state is ItemState.FAILED
+
+
+def test_a_supporting_hash_equal_to_the_stored_primary_is_refused_and_the_journal_still_reads(
+    tmp_path: Path,
+) -> None:
+    begin_instance(tmp_path, "expense-report", "trip")
+    _stage_with(tmp_path, "r1", ())
+    with pytest.raises(LedgerError, match="also_sha256"):
+        record_item(
+            tmp_path,
+            "expense-report",
+            "trip",
+            ItemKind.RECEIPT,
+            "r1",
+            ItemState.FILLED,
+            also_sha256=(_SHA,),
+        )
+    (held,) = instance_status(tmp_path, "expense-report", "trip").items
+    assert held.state is ItemState.STAGED and held.also_sha256 == ()
+
+
+def test_supporting_files_cannot_be_added_to_an_item_staged_without_any(tmp_path: Path) -> None:
+    begin_instance(tmp_path, "expense-report", "trip")
+    _stage_with(tmp_path, "r1", ())
+    with pytest.raises(LedgerError, match="also_sha256"):
+        record_item(
+            tmp_path,
+            "expense-report",
+            "trip",
+            ItemKind.RECEIPT,
+            "r1",
+            ItemState.FILLED,
+            also_sha256=(_PAID,),
+        )
+
+
+def test_verify_takes_the_supporting_files_in_any_order(tmp_path: Path) -> None:
+    from blumkin.browser.ledger_ops import verify_item
+
+    third = "12ab34cd" * 8
+    begin_instance(tmp_path, "expense-report", "trip")
+    _stage_with(tmp_path, "r1", (_PAID, third))
+    done = verify_item(
+        tmp_path,
+        "expense-report",
+        "trip",
+        ItemKind.RECEIPT,
+        "r1",
+        present_on_page=True,
+        also_sha256=(third, _PAID),
+    )
+    assert done.item.state is ItemState.VERIFIED
+    assert done.item.also_sha256 == (_PAID, third)
+    again = instance_status(tmp_path, "expense-report", "trip")  # read back from the journal
+    assert again.items[0].also_sha256 == (_PAID, third)

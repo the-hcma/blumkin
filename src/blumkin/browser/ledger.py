@@ -856,8 +856,17 @@ def _item_entry(
             )
         if sha256 is not None and sha256 != previous.sha256:
             raise LedgerError(f"Expected the sha256 of {item!r} to stay the same, got another")
-        if also_sha256 and previous.also_sha256 and also_sha256 != previous.also_sha256:
-            raise LedgerError(f"Expected the also_sha256 of {item!r} to stay the same, got another")
+        if also_sha256 and also_sha256 != previous.also_sha256:
+            raise LedgerError(
+                f"Expected the also_sha256 of {item!r} to stay as recorded, got "
+                f"{'new files' if not previous.also_sha256 else 'another list'}; supporting files "
+                "are given when the receipt is first staged"
+            )
+        if sha256 is None and previous.sha256 in also_sha256:
+            raise LedgerError(
+                f"Expected also_sha256 of {item!r} to differ from the receipt's own sha256, "
+                "got the same hash"
+            )
     entry: dict[str, Any] = {
         "event": "item",
         "item": item,
