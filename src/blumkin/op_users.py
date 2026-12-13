@@ -293,9 +293,16 @@ class UsersClient:
                 body.extend(chunk)
                 if len(body) > MAX_RESPONSE_BYTES:
                     raise httpx.ReadTimeout("response too large")
-            return httpx.Response(
-                streamed.status_code, headers=streamed.headers, content=bytes(body)
-            )
+            # `iter_bytes` has already decoded the body, so the headers that describe the wire
+            # form (compression, its length, chunking) must not be carried over: httpx would
+            # decode the decoded bytes a second time and fail on every compressed reply.
+            # Copy, then delete: the raw header bytes and any repeated headers survive as they
+            # came (turning them into text and back would fail on a non-ASCII value).
+            headers_now = streamed.headers.copy()
+            for name in _WIRE_HEADERS:
+                if name in headers_now:
+                    del headers_now[name]
+            return httpx.Response(streamed.status_code, headers=headers_now, content=bytes(body))
 
     def _fits(self, wait: float, deadline: float) -> bool:
         """Whether waiting ``wait`` seconds still leaves time before the deadline."""
@@ -663,6 +670,7 @@ _SCOPE_NAMES = {
 _PAST = {ACTION_REACTIVATE: "reactivated", ACTION_SUSPEND: "suspended"}
 _TO_STATE = {ACTION_REACTIVATE: STATE_ACTIVE, ACTION_SUSPEND: STATE_SUSPENDED}
 _USER_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_WIRE_HEADERS = frozenset({"content-encoding", "content-length", "transfer-encoding"})
 
 
 def _check_user_id(user_id: str) -> None:
