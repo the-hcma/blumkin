@@ -1698,16 +1698,20 @@ class PlaywrightDriver:
     def read_text(self, *, collapse_options: bool = False) -> PageText:
         self._require_open()
         try:
+            full = None
             if collapse_options:
                 with self._bounded(self._call_deadline_s(), "read the page text"):
-                    text = str(self._page.evaluate(_PAGE_TEXT_JS, True))
+                    got = self._page.evaluate(_PAGE_TEXT_JS, True)
+                text, full = str(got["text"]), str(got["full"])
             else:
                 text = str(self._page.inner_text("body", timeout=self._timeout_ms))
         except _playwright_error() as exc:
             raise self._action_error("read the page text", exc) from exc
+        # The scan reads the page's whole text, option names included, not the summary of it.
+        scanned = text if full is None else full
         return PageText(
             text=text,
-            injection_warning=scan_for_injection(text, location="page.text").to_payload(),
+            injection_warning=scan_for_injection(scanned, location="page.text").to_payload(),
         )
 
     def clear_cache(self) -> None:
@@ -4202,22 +4206,24 @@ _REQUESTS_JS = (
 )
 
 
-#: The page's text, with each visible native `<select>` shown as one line (`[N options, selected:
-#: X]`) when `collapse` is true. It changes the page for the length of one synchronous call: a
-#: marker next to each dropdown and the dropdown hidden, both put back before it returns, even on
-#: an error. A dropdown the page itself hides (`display`, `visibility`) is left out, as in a plain
-#: read.
+#: The page's text as `{text, full}`: with `collapse`, each visible native `<select>` is one line
+#: (`[N options, selected: X, Y]`) in `text`, and `full` is the page's whole text, for the
+#: injection scan (the option names are page text too). It changes the page for the length of one
+#: synchronous call: a marker next to each dropdown and the dropdown hidden, both put back (the
+#: `style` attribute as it was, or none) before it returns, even on an error. A dropdown the page
+#: itself hides (`display`, `visibility`) is left out, as in a plain read.
 _PAGE_TEXT_JS = (
-    "(collapse) => { const marks = []; "
+    "(collapse) => { const marks = []; const full = document.body.innerText; "
     "try { if (collapse) { for (const s of document.querySelectorAll('select')) { "
     "if (!s.checkVisibility({checkVisibilityCSS: true})) continue; "
-    "const o = s.selectedOptions && s.selectedOptions[0]; "
+    "const chosen = Array.from(s.selectedOptions || []).map((o) => o.label).join(', '); "
     "const m = document.createElement('span'); "
-    "m.textContent = '[' + s.options.length + ' options, selected: ' + (o ? o.label : '') + ']'; "
-    "marks.push([s, s.style.display, m]); s.parentNode.insertBefore(m, s.nextSibling); "
-    "s.style.display = 'none'; } } "
-    "return document.body.innerText; } "
-    "finally { for (const [s, d, m] of marks) { s.style.display = d; m.remove(); } } }"
+    "m.textContent = '[' + s.options.length + ' options, selected: ' + chosen + ']'; "
+    "marks.push([s, s.getAttribute('style'), m]); s.parentNode.insertBefore(m, s.nextSibling); "
+    "s.setAttribute('style', (s.getAttribute('style') || '') + ';display: none !important'); } } "
+    "return {text: collapse ? document.body.innerText : full, full: full}; } "
+    "finally { for (const [s, d, m] of marks) { "
+    "if (d === null) s.removeAttribute('style'); else s.setAttribute('style', d); m.remove(); } } }"
 )
 
 

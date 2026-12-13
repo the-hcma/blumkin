@@ -16,6 +16,10 @@ _PAGE = """
   <option>Airfare</option><option selected>Lodging</option><option>Meals</option>
 </select>
 <p>Amount 4.20</p>
+<select id="plain" style="display: block !important"><option>Only</option></select>
+<select id="many" multiple>
+  <option selected>Red</option><option selected>Blue</option><option>Green</option>
+</select>
 <select id="empty"><option value="" selected></option><option>One</option></select>
 <select id="invisible" style="visibility: hidden">
   <option>Ghost A</option><option>Ghost B</option>
@@ -39,10 +43,15 @@ def _read(collapse: bool) -> tuple[str, str]:
         try:
             page = browser.new_page()
             page.set_content(_PAGE)
-            text = str(page.evaluate(_PAGE_TEXT_JS, collapse))
-            after = page.evaluate("document.querySelector('#kind').style.display || 'unset'")
+            got = page.evaluate(_PAGE_TEXT_JS, collapse)
+            text = str(got["text"])
+            assert "Airfare" in got["full"] and "Meals" in got["full"]  # the scan sees it all
+            after = page.evaluate("document.querySelector('#kind').getAttribute('style')")
+            important = page.evaluate("document.querySelector('#plain').getAttribute('style')")
             spans = page.evaluate("document.querySelectorAll('span').length")
-            assert after == "unset" and spans == 0  # the page is left as it was found
+            # the page is left exactly as it was found: no style attribute added, one kept as is
+            assert after is None and spans == 0
+            assert important == "display: block !important"
             return text, page.inner_text("body")
         finally:
             browser.close()
@@ -56,7 +65,8 @@ def test_a_collapsed_read_names_the_selected_option_and_the_count_not_the_list()
     assert "[2 options, selected: ]" in text
     assert "Secret A" not in text  # a hidden dropdown stays out, as it does in a plain read
     assert "Ghost A" not in text and "selected: Ghost" not in text  # also visibility: hidden
-    assert text.count("options, selected") == 2
+    assert "[3 options, selected: Red, Blue]" in text  # a multi-select names every choice
+    assert text.count("options, selected") == 4
     assert "Airfare" in plain  # the plain read really does list them
 
 
