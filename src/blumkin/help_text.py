@@ -2697,7 +2697,8 @@ Examples:
 Restores a suspended user's access. Run it yourself in a terminal: it shows the account, the
 user's email and id and the change, then asks you to type the email. A user who is not suspended
 is reported and nothing is changed. There is no --yes and no --json. Needs the
-`users.reactivate` scope; the audit log shows the OAuth app as the actor.
+`users.view` and `users.reactivate` scopes (the user is read first); the audit log shows the
+OAuth app as the actor.
 """
 
 ONEPASSWORD_USERS_SET_EPILOG = """
@@ -2722,8 +2723,8 @@ Examples:
 Cuts off a user's access (they can be reactivated). Run it yourself in a terminal: it shows the
 account, the user's email and id and the change, then asks you to type the email. A user who is
 already suspended is reported and nothing is changed; so is an email shared by two users (use the
-id). There is no --yes and no --json. Needs the `users.suspend` scope; the last owner cannot be
-suspended.
+id). There is no --yes and no --json. Needs the `users.view` and `users.suspend` scopes (the
+user is read first); the last owner cannot be suspended.
 """
 
 TEAM_MEMBERS_EPILOG = """

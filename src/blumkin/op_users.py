@@ -149,6 +149,7 @@ class UsersClient:
 
     def list_users(self) -> list[User]:
         """Every user, following the page tokens (bounded)."""
+        seen: set[str] = set()
         users: list[User] = []
         token = ""
         for _ in range(MAX_PAGES):
@@ -157,7 +158,12 @@ class UsersClient:
             results = body.get("results", [])
             if not isinstance(results, list):
                 raise _unreadable()
-            users.extend(_user_from(item) for item in results)
+            for item in results:
+                user = _user_from(item)
+                # Users can shift between pages while paging: one id is one user.
+                if not user.id or user.id not in seen:
+                    seen.add(user.id)
+                    users.append(user)
             next_token = body.get("next_page_token", "")
             if not isinstance(next_token, str):
                 raise _unreadable()
@@ -376,12 +382,23 @@ def confirm_change(tty: Tty, account_id: str, user: User, action: str) -> None:
 
 
 def delete_credentials(config: BlumkinConfig) -> None:
-    """Remove both vaulted credentials (a missing one is not an error)."""
+    """Remove both vaulted credentials, then confirm neither is still there.
+
+    A missing entry is not an error, but the keychain's "not found" answer also covers a delete
+    it refused, so success is only reported once a read finds nothing.
+    """
     for kind in (KEYCHAIN_CLIENT_ID, KEYCHAIN_CLIENT_SECRET):
         try:
             app_secrets.delete_app_secret(config, kind)
+            remaining, problem = app_secrets.read_app_secret_or_reason(config, kind)
         except SecretWriteError:
             raise SecretError(KIND_FAILED, _fixed_write_error(config)) from None
+        if remaining or problem:
+            raise SecretError(
+                KIND_FAILED,
+                "The OS keychain did not confirm that the credentials were removed.",
+                hint="Remove them in Keychain Access (search for blumkin), then retry.",
+            )
 
 
 def find_user(client: UsersClient, identifier: str) -> User:

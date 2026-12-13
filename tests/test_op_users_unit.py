@@ -653,7 +653,47 @@ def test_set_credentials_delete(server: _Server, monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(
         op_users.app_secrets, "delete_app_secret", lambda _c, kind: gone.append(kind)
     )
+    monkeypatch.setattr(
+        op_users.app_secrets, "read_app_secret_or_reason", lambda _c, _k: (None, None)
+    )
     _person(monkeypatch, _Person())
     result = _run("set-credentials", "--delete")
     assert result.exit_code == 0
     assert gone == [op_users.KEYCHAIN_CLIENT_ID, op_users.KEYCHAIN_CLIENT_SECRET]
+
+
+def test_user_shifted_across_pages_is_one_user(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def twice(request: httpx.Request) -> httpx.Response | None:
+        if request.method == "GET" and request.url.path.endswith("/users"):
+            page = request.url.params.get("page_token")
+            rows = [_ALEX] if page is None else [_ALEX, _SAM]
+            body: dict[str, Any] = {"results": rows}
+            if page is None:
+                body["next_page_token"] = "2"
+            return httpx.Response(200, json=body)
+        return None
+
+    server.overrides.append(twice)
+    assert [u["id"] for u in json.loads(_run("list", "--json").output)["users"]] == ["U1", "U2"]
+    _person(monkeypatch, _Person())
+    assert _run("suspend", "alex@example.com").exit_code == 0
+
+
+def test_set_credentials_delete_must_be_confirmed(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(op_users.app_secrets, "delete_app_secret", lambda _c, _k: None)
+    monkeypatch.setattr(
+        op_users.app_secrets, "read_app_secret_or_reason", lambda _c, _k: (_SECRET, None)
+    )
+    _person(monkeypatch, _Person())
+    result = _run("set-credentials", "--delete")
+    assert result.exit_code == EXIT_OTHER and "did not confirm" in result.output
+    assert "Removed" not in result.output
+    _no_secret(result.output)
+    monkeypatch.setattr(
+        op_users.app_secrets, "read_app_secret_or_reason", lambda _c, _k: (None, "TimeoutError")
+    )
+    assert _run("set-credentials", "--delete").exit_code == EXIT_OTHER
