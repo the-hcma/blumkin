@@ -1470,7 +1470,9 @@ def read_task(
     A long page is read in windows: `offset` and `limit` pick the characters, and the payload
     says whether more follows and where the next window starts. With `aria`, `within`
     (`ROLE` or `ROLE:NAME`) keeps one subtree, such as the open dialog, and each combobox or
-    listbox that only holds options is summarized (`expand_options` lists them). The page is
+    listbox that only holds options is summarized (`expand_options` lists them). A text read of
+    the top page shows each native dropdown as one line, its selected option and its count,
+    unless `expand_options` lists the options (a frame read always lists them). The page is
     scanned for injection before it is narrowed.
     """
     if limit < 1 or limit > MAX_READ_LIMIT or offset < 0:
@@ -1552,8 +1554,14 @@ def read_task(
                     snapshot = collapse_options(snapshot)
                 page = PageText(text=snapshot, injection_warning=warning)
             else:
+                # A sign-in page is read whole: its text is redacted and scanned again below, and a
+                # summary would hide unselected options from that scan.
                 page = (
-                    driver.read_text()
+                    (
+                        driver.read_text()
+                        if expand_options or on_sign_in
+                        else driver.read_text(collapse_options=True)
+                    )
                     if frame is None
                     else driver.read_frame_text(frame, allowed, host, wait_s=wait_s)
                 )

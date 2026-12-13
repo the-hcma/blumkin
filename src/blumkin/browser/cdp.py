@@ -209,7 +209,7 @@ class BrowserDriver(Protocol):
         wait_s: float = 0.0,
     ) -> PageText: ...
 
-    def read_text(self) -> PageText: ...
+    def read_text(self, *, collapse_options: bool = False) -> PageText: ...
 
     def scroll_frame_text(
         self, is_allowed: Callable[[str], bool], *, max_steps: int, wait_s: float
@@ -1695,15 +1695,26 @@ class PlaywrightDriver:
             raise self._action_error("pick the account on the sign-in page", exc) from exc
         return AccountPick(status=status, tiles=count)
 
-    def read_text(self) -> PageText:
+    def read_text(self, *, collapse_options: bool = False) -> PageText:
         self._require_open()
         try:
-            text = str(self._page.inner_text("body", timeout=self._timeout_ms))
+            full = None
+            if collapse_options:
+                # The plain read waits for the body; this one has to as well.
+                with self._bounded(self._call_deadline_s(), "read the page text"):
+                    self._page.wait_for_selector("body", state="attached", timeout=self._timeout_ms)
+                    got = self._page.evaluate(_PAGE_TEXT_JS, True)
+                text, full = str(got["text"]), str(got["full"])
+            else:
+                text = str(self._page.inner_text("body", timeout=self._timeout_ms))
         except _playwright_error() as exc:
             raise self._action_error("read the page text", exc) from exc
+        # The scan reads the page's whole text, option names included, and the summary too (it
+        # shows an option's `label`, which the page's own text does not).
+        scanned = text if full is None else f"{full}\n{text}"
         return PageText(
             text=text,
-            injection_warning=scan_for_injection(text, location="page.text").to_payload(),
+            injection_warning=scan_for_injection(scanned, location="page.text").to_payload(),
         )
 
     def clear_cache(self) -> None:
@@ -3328,7 +3339,10 @@ class PlaywrightDriver:
             except _playwright_error():
                 role, name, info = "?", "?", {}
             shown = "" if info.get("visible", True) else " (hidden)"
-            parts.append(f"{index + 1}. {_clean(role, 30)} {_clean(name, 40)!r}{shown}")
+            # A field inside a table row is the row's, not the form's: said so, since the form's
+            # own field and a table row's share a label once the page adds an itemization (#933).
+            place = " (in a table row)" if info.get("row") else ""
+            parts.append(f"{index + 1}. {_clean(role, 30)} {_clean(name, 40)!r}{shown}{place}")
         more = f" (and {count - MAX_LISTED_MATCHES} more)" if count > MAX_LISTED_MATCHES else ""
         return "; ".join(parts) + more
 
@@ -3892,7 +3906,7 @@ class RawBrowserDriver(Protocol):
         wait_s: float = 0.0,
     ) -> PageText: ...
 
-    def read_text(self) -> PageText: ...
+    def read_text(self, *, collapse_options: bool = False) -> PageText: ...
 
     def sign_in_pass(
         self,
@@ -4195,6 +4209,27 @@ _REQUESTS_JS = (
 )
 
 
+#: The page's text as `{text, full}`: with `collapse`, each visible native `<select>` is one line
+#: (`[N options, selected: X, Y]`) in `text`, and `full` is the page's whole text, for the
+#: injection scan (the option names are page text too). It changes the page for the length of one
+#: synchronous call: a marker next to each dropdown and the dropdown hidden, both put back (the
+#: `style` attribute as it was, or none) before it returns, even on an error. A dropdown the page
+#: itself hides (`display`, `visibility`) is left out, as in a plain read.
+_PAGE_TEXT_JS = (
+    "(collapse) => { const marks = []; const full = document.body.innerText; "
+    "try { if (collapse) { for (const s of document.querySelectorAll('select')) { "
+    "if (!s.checkVisibility({checkVisibilityCSS: true})) continue; "
+    "const chosen = Array.from(s.selectedOptions || []).map((o) => o.label).join(', '); "
+    "const m = document.createElement('span'); "
+    "m.textContent = '[' + s.options.length + ' options, selected: ' + chosen + ']'; "
+    "marks.push([s, s.getAttribute('style'), m]); s.parentNode.insertBefore(m, s.nextSibling); "
+    "s.setAttribute('style', (s.getAttribute('style') || '') + ';display: none !important'); } } "
+    "return {text: collapse ? document.body.innerText : full, full: full}; } "
+    "finally { for (const [s, d, m] of marks) { "
+    "if (d === null) s.removeAttribute('style'); else s.setAttribute('style', d); m.remove(); } } }"
+)
+
+
 #: A field's `{value, shown}`, or null when it is a password or a secret code field (checked on
 #: the same element, in the same turn, so a re-render cannot swap one in between the check and the
 #: read). `shown` is the chosen option's text for a native `<select>`, whose `value` is the
@@ -4238,7 +4273,12 @@ _MATCH_INFO_JS = (
     "const box = e.getBoundingClientRect(); "
     "const visible = box.width > 0 && box.height > 0 "
     "&& getComputedStyle(e).visibility !== 'hidden'; "
-    "return {role: role, name: name.trim(), visible: visible}; }"
+    "const tbl = e.closest('table'); "
+    "const layout = !!tbl && ['presentation', 'none'].includes("
+    "String(tbl.getAttribute('role') || '').toLowerCase()); "
+    "const row = !!e.closest('[role=row], [role=gridcell], [role=cell]') "
+    "|| (!!tbl && !layout && !!e.closest('td, th')); "
+    "return {role: role, name: name.trim(), visible: visible, row: row}; }"
 )
 
 #: Whether a file input is hidden, zero-size, invisible or out of sight (a drop zone's input

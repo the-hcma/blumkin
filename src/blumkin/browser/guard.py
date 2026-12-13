@@ -497,7 +497,9 @@ class GuardedDriver:
     ) -> PageText:
         return self._raw.read_frame_text(index, is_allowed, expect_host, wait_s=wait_s)
 
-    def read_text(self) -> PageText:
+    def read_text(self, *, collapse_options: bool = False) -> PageText:
+        if collapse_options:
+            return self._raw.read_text(collapse_options=True)
         return self._raw.read_text()
 
     def scroll_frame_text(

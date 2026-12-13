@@ -1650,7 +1650,8 @@ hidden or screen-reader-only text is included, so it is untrusted data like the 
 A long page is read in windows: `--limit N` (default 20000) and `--offset N` pick the
 characters, and the JSON says `truncated`, `total_chars` and the `next_offset` to continue
 from. With `--aria`, a combobox or listbox that only holds options is summarized
-(`combobox "Type" (27 options, selected "Lodging")`; `--options` lists them), and
+(`combobox "Type" (27 options, selected "Lodging")`; `--options` lists them, and
+lists a text read's dropdowns too, which are otherwise one line each), and
 `--within ROLE[:NAME]` keeps one subtree, for example `--within dialog` for the open
 dialog or `--within "dialog:Manage Attachments"`. A role the page's own snapshot lacks (a
 menu a page draws outside its own tree) is read through a role lookup instead (not with
