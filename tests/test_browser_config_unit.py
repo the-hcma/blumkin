@@ -640,7 +640,7 @@ def test_a_switch_outside_the_allow_list_is_a_config_error(
     entry: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _config(tmp_path, monkeypatch, _task(f'browser_args = ["{entry}"]'))
-    with pytest.raises(ProviderConfigError, match="not allowed|lower case|may enable only"):
+    with pytest.raises(ProviderConfigError, match="not allowed|may enable only"):
         load_config()
 
 
@@ -688,3 +688,12 @@ def test_a_mixed_case_switch_is_told_to_use_lower_case(
     _config(tmp_path, monkeypatch, _task(f'browser_args = ["{entry}"]'))
     with pytest.raises(ProviderConfigError, match="lower case"):
         load_config()
+
+
+def test_a_forbidden_switch_in_the_wrong_case_is_refused_as_forbidden_not_as_a_case_slip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _config(tmp_path, monkeypatch, _task('browser_args = ["--USER-DATA-DIR=/tmp/x"]'))
+    with pytest.raises(ProviderConfigError, match="not allowed") as caught:
+        load_config()
+    assert "lower case" not in str(caught.value)

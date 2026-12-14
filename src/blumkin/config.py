@@ -1322,16 +1322,16 @@ def _browser_args(value: Any, key: str) -> tuple[str, ...]:
                 f"{key} entry {item!r} must be a switch like --name or --name=value in "
                 "config.toml (a start URL, a bare '--' or a space in the name is not allowed)"
             )
-        if name != item.split("=", 1)[0]:
-            raise ProviderConfigError(
-                f"{key} entry {item.split('=', 1)[0]!r} must be written in lower case, as "
-                f"{name!r}, in config.toml"
-            )
         if name not in _ALLOWED_BROWSER_SWITCHES:
             raise ProviderConfigError(
                 f"{key} entry {name!r} is not allowed: the switches a task may set are "
                 f"{', '.join(sorted(_ALLOWED_BROWSER_SWITCHES))} (every other one could change "
                 "the profile, the DevTools endpoint, the traffic or a browser protection)"
+            )
+        if name != item.split("=", 1)[0]:
+            raise ProviderConfigError(
+                f"{key} entry {item.split('=', 1)[0]!r} must be written in lower case, as "
+                f"{name!r}, in config.toml"
             )
         if name == "--enable-features":
             # `Name`, `Name:param/value`, `Name<Study` and a comma list of those
