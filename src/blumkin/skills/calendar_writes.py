@@ -524,6 +524,21 @@ def format_update_human(payload: dict[str, Any]) -> list[str]:
     return lines
 
 
+def google_transparency(show_as: str | None) -> str | None:
+    """Google's ``transparency`` for ``--show-as``; a value it has no equivalent for is refused."""
+    status = normalize_show_as(show_as)
+    if status is None:
+        return None
+    if status == "free":
+        return "transparent"
+    if status == "busy":
+        return "opaque"
+    raise ValueError(
+        f"--show-as {status} is not available on Google Calendar, which has only free and busy; "
+        "use --show-as free or --show-as busy"
+    )
+
+
 def normalize_show_as(value: str | None) -> str | None:
     """The canonical ``--show-as`` value, or ``None`` when it was not passed (issue #989)."""
     if value is None:

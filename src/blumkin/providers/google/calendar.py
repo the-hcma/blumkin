@@ -36,7 +36,7 @@ from blumkin.skills.calendar_writes import (
     _all_day_bounds,
     _all_day_span_days,
     _needs_accept,
-    normalize_show_as,
+    google_transparency,
     parse_duration,
     recurrence_payload,
     recurrence_rrule,
@@ -300,7 +300,7 @@ async def calendar_create(
     """
     if not subject.strip():
         raise ValueError("--subject is required")
-    transparency = _google_transparency(show_as)
+    transparency = google_transparency(show_as)
     cfg = config or load_config()
     tz = ZoneInfo(tz_name or cfg.default_tz)
     tz_key = tz.key if isinstance(tz, ZoneInfo) else str(tz)
@@ -583,7 +583,7 @@ async def calendar_update(
         raise ValueError("--event-id is required")
     if end_raw is not None and duration is not None:
         raise ValueError("pass only one of --end or --duration")
-    transparency = _google_transparency(show_as)
+    transparency = google_transparency(show_as)
     cfg = config or load_config()
     tz = ZoneInfo(tz_name or cfg.default_tz)
     tz_key = tz.key if isinstance(tz, ZoneInfo) else str(tz)
@@ -1028,21 +1028,6 @@ def _rfc3339(value: datetime) -> str:
     if value.tzinfo is None:
         raise ValueError("datetime must be timezone-aware")
     return value.astimezone(ZoneInfo("UTC")).isoformat().replace("+00:00", "Z")
-
-
-def _google_transparency(show_as: str | None) -> str | None:
-    """Google's ``transparency`` for ``--show-as``; a value it has no equivalent for is refused."""
-    status = normalize_show_as(show_as)
-    if status is None:
-        return None
-    if status == "free":
-        return "transparent"
-    if status == "busy":
-        return "opaque"
-    raise ValueError(
-        f"--show-as {status} is not available on Google Calendar, which has only free and busy; "
-        "use --show-as free or --show-as busy"
-    )
 
 
 def _show_as(ev: dict[str, Any]) -> str:

@@ -262,3 +262,49 @@ def test_the_cli_rejects_a_value_outside_the_list() -> None:
         main, ["calendar", "create", "--subject", "x", "--start", "2026-12-24", "--show-as", "away"]
     )
     assert result.exit_code != 0 and "away" in result.output
+
+
+@pytest.mark.parametrize(
+    ("skill_id", "arguments"),
+    [
+        (
+            "calendar.create",
+            {"subject": "x", "start": "2026-12-26T09:00", "show_as": "oof"},
+        ),
+        (
+            "calendar.update",
+            {"event_id": "e", "start": "2026-12-26T09:00", "show_as": "tentative", "yes": True},
+        ),
+    ],
+)
+def test_google_refuses_an_unmappable_value_before_the_booking_guard(
+    tmp_path: Path, skill_id: str, arguments: dict[str, object]
+) -> None:
+    from blumkin.skills.dispatch import run_skill
+
+    provider = MagicMock()
+    with (
+        patch("blumkin.skills.dispatch.check_booking", new=AsyncMock()) as guard,
+        pytest.raises(ValueError, match="only free and busy"),
+    ):
+        asyncio.run(run_skill(skill_id, arguments, config=_google_cfg(tmp_path), provider=provider))
+    guard.assert_not_called()
+    assert not provider.method_calls
+
+
+def test_an_unknown_value_is_refused_by_dispatch_before_the_guard(tmp_path: Path) -> None:
+    from blumkin.skills.dispatch import run_skill
+
+    with (
+        patch("blumkin.skills.dispatch.check_booking", new=AsyncMock()) as guard,
+        pytest.raises(ValueError, match="--show-as must be one of"),
+    ):
+        asyncio.run(
+            run_skill(
+                "calendar.create",
+                {"subject": "x", "start": "2026-12-26T09:00", "show_as": "away"},
+                config=_google_cfg(tmp_path),
+                provider=MagicMock(),
+            )
+        )
+    guard.assert_not_called()
