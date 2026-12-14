@@ -132,3 +132,12 @@ def test_an_anchor_without_a_destination_does_not_split_a_url() -> None:
         validate_no_bare_urls_in_html(
             "<p>https://<a>example.com</a></p>", config=_cfg(), field_name="body"
         )
+
+
+def test_list_items_and_table_cells_do_not_join_into_a_url() -> None:
+    validate_no_bare_urls_in_html(
+        "<ul><li>https://</li><li>example.com</li></ul>"
+        "<table><tr><td>https://</td><td>example.com</td></tr></table>",
+        config=_cfg(),
+        field_name="body",
+    )

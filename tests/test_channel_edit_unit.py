@@ -556,3 +556,58 @@ def test_an_edit_is_refused_when_the_post_tags_changed_after_the_draft(
     with pytest.raises(ValueError, match="tags on message 'm1' changed"):
         asyncio.run(channel_edit(draft_id=payload["draft"]["id"], config=cfg))
     _message(client).patch.assert_not_called()
+
+
+def test_a_team_tag_is_dropped_even_when_a_user_has_the_same_name(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    post = _post("m1", "hi Platform")
+    post.mentions = [
+        SimpleNamespace(
+            id=0,
+            mention_text="Platform",
+            mentioned=SimpleNamespace(
+                user=None, conversation=SimpleNamespace(display_name="Platform")
+            ),
+        )
+    ]
+    _client(monkeypatch, post)
+    _people(
+        monkeypatch,
+        {
+            "ambiguous": False,
+            "matches": [],
+            "person": {
+                "id": "uid-p",
+                "display_name": "Platform",
+                "email": "p@brk.tech",
+                "user_principal_name": "p@brk.tech",
+            },
+        },
+    )
+    payload = _edit_draft(cfg, text="hi @[Platform]")
+    assert any("drops the tag for Platform" in w for w in payload["warnings"])
+
+
+def test_a_draft_without_a_tag_snapshot_is_refused_when_the_post_has_tags(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.compose_state import record_composed
+
+    client = _client(monkeypatch, _tagged("m1", "hi Sam", ("uid-sam", "Sam")))
+    record_composed(
+        cfg,
+        "channel-edit-old",
+        content={
+            "body_type": "text",
+            "channel": {"id": "c1", "name": "General"},
+            "kind": "channel-edit",
+            "message_id": "m1",
+            "reply_to": None,
+            "team": {"id": "t1", "name": "Platform"},
+            "text": "new text",
+        },
+    )
+    with pytest.raises(ValueError, match="tags on message 'm1' changed"):
+        asyncio.run(channel_edit(draft_id="channel-edit-old", config=cfg))
+    _message(client).patch.assert_not_called()

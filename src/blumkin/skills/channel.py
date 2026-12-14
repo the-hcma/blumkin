@@ -666,16 +666,11 @@ async def channel_edit_draft(
     before = _message_to_dict(current)["mentions"]
     already = _tagged_users(before)
     now = {str(m["user_id"]) for m in mentions}
-    kept_names = {str(m["display_name"]) for m in mentions}
+    # An edit never carries a @channel / @team tag, so every one the post has is dropped; a
+    # person's tag is kept only when that account is tagged again (a name can repeat).
     dropped = list(
         dict.fromkeys(
-            str(m["name"])
-            for m in before
-            if (
-                str(m["user_id"]) not in now
-                if m.get("user_id")
-                else str(m["name"]) not in kept_names
-            )
+            str(m["name"]) for m in before if not m.get("user_id") or str(m["user_id"]) not in now
         )
     )
     if dropped:
@@ -744,11 +739,9 @@ async def channel_edit(
 
     async def apply() -> None:
         current = await _own_message(client, team, channel, mid, parent)
-        stored = draft.get("tagged_users")
-        if (
-            stored is not None
-            and sorted(_tagged_users(_message_to_dict(current)["mentions"])) != stored
-        ):
+        tagged_now = sorted(_tagged_users(_message_to_dict(current)["mentions"]))
+        # A draft from before the snapshot existed is taken to have seen no tags.
+        if tagged_now != (draft.get("tagged_users") or []):
             raise ValueError(
                 f"the tags on message {mid!r} changed after this draft was composed, so who it "
                 "would notify is no longer what was shown; run `channel edit-draft` again. "

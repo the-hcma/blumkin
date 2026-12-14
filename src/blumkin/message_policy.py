@@ -321,7 +321,11 @@ _FONT_SHORTHAND_RE = re.compile(
 
 _BARE_URL_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 _NO_URL_SCAN_TAGS = frozenset({"a", "code", "pre", "script", "style", "template", "title"})
-_URL_BREAK_TAGS = _NO_URL_SCAN_TAGS | _BLOCK_TAGS | frozenset({"br", "hr", "img"})
+_URL_BREAK_TAGS = (
+    _NO_URL_SCAN_TAGS
+    | _BLOCK_TAGS
+    | frozenset({"br", "dd", "dt", "hr", "img", "li", "td", "th", "tr"})
+)
 
 
 class _BareUrlScan(HTMLParser):
