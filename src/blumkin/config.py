@@ -233,9 +233,9 @@ class BrowserTaskPolicy:
     #: while a command is attached. Breaks pages that need them; for simple forms only.
     block_background_writes: bool = False
     #: Extra browser switches for every launch of the task (`--host-resolver-rules=...`, a DNS
-    #: over HTTPS setting). Only `--name` or `--name=value` switches, never one on the deny list
-    #: (`_DENIED_BROWSER_SWITCHES`); the profile and DevTools switches stay last and cannot be
-    #: overridden. A change needs `browser close` and a new launch (#987).
+    #: over HTTPS setting). Only the allow-listed switches (`_ALLOWED_BROWSER_SWITCHES`); the
+    #: profile and DevTools switches stay last and cannot be overridden. A change needs
+    #: `browser close` and a new launch (#987).
     browser_args: tuple[str, ...] = ()
     #: True when the task table names any control setting, even an empty or false one
     #: (`allowed_controls = []`, `allow_all_controls = false`): the task chose its controls, so
@@ -1284,47 +1284,24 @@ _CONTROL_KEYS = (
 )
 
 
-#: Switches a task may not set: they would move the DevTools endpoint or the profile, route the
-#: task's traffic through a proxy, or switch off a browser protection (#987).
-_DENIED_BROWSER_SWITCHES = frozenset(
+#: The only switches a task may set (#987). An allow-list, not a deny-list: Chromium has hundreds
+#: of switches, many of which move the profile or DevTools endpoint, route or expose traffic,
+#: load code or switch a protection off, so anything not named here is refused. A switch is added
+#: only when a task needs it and it is checked to be harmless.
+_ALLOWED_BROWSER_SWITCHES = frozenset(
     {
-        "--allow-running-insecure-content",
-        "--disable-extensions-except",
-        "--disable-site-isolation-trials",
-        "--disable-web-security",
-        "--headless",
-        "--ignore-certificate-errors",
-        "--ignore-certificate-errors-spki-list",
-        "--incognito",
-        "--load-extension",
-        "--no-sandbox",
-        "--profile-directory",
-        "--proxy-auto-detect",
-        "--proxy-pac-url",
-        "--proxy-server",
-        "--user-data-dir",
+        "--enable-features",  # for example DnsOverHttps
+        "--force-device-scale-factor",
+        "--host-resolver-rules",  # route a site's names to chosen addresses
+        "--lang",
+        "--window-position",
+        "--window-size",
     }
-)
-#: Any switch whose name holds one of these words turns a protection off (every sandbox
-#: variant, a certificate or origin check, a site-isolation or file-access relaxation).
-_DENIED_BROWSER_SWITCH_WORDS = (
-    "allow-file-access",
-    "allow-running-insecure",
-    "certificate-errors",
-    "insecure",
-    "sandbox",
-    "site-isolation",
-    "web-security",
-)
-_DENIED_BROWSER_SWITCH_PREFIXES = (
-    "--disable-features",  # also `--disable-features=...`: it could switch a protection off
-    "--remote-debugging-",
-    "--remote-allow-origins",
 )
 
 
 def _browser_args(value: Any, key: str) -> tuple[str, ...]:
-    """A task's `browser_args`: plain `--switch` or `--switch=value` entries, none denied."""
+    """A task's `browser_args`: `--switch` or `--switch=value` entries from the allow-list."""
     if value is None:
         return ()
     if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
@@ -1340,14 +1317,11 @@ def _browser_args(value: Any, key: str) -> tuple[str, ...]:
                 f"{key} entry {item!r} must be a switch like --name or --name=value in "
                 "config.toml (a start URL, a bare '--' or a space in the name is not allowed)"
             )
-        if (
-            name in _DENIED_BROWSER_SWITCHES
-            or name.startswith(_DENIED_BROWSER_SWITCH_PREFIXES)
-            or any(word in name for word in _DENIED_BROWSER_SWITCH_WORDS)
-        ):
+        if name not in _ALLOWED_BROWSER_SWITCHES or name != item.split("=", 1)[0]:
             raise ProviderConfigError(
-                f"{key} entry {name!r} is not allowed: it would change the profile, the DevTools "
-                "endpoint, the proxy or a browser protection"
+                f"{key} entry {name!r} is not allowed: the switches a task may set are "
+                f"{', '.join(sorted(_ALLOWED_BROWSER_SWITCHES))} (every other one could change "
+                "the profile, the DevTools endpoint, the traffic or a browser protection)"
             )
     return tuple(value)
 

@@ -610,33 +610,51 @@ def test_browser_args_are_read_in_order(tmp_path: Path, monkeypatch: pytest.Monk
     "entry",
     [
         "--remote-debugging-port=9222",
-        "--remote-debugging-address=0.0.0.0",
         "--remote-allow-origins=*",
         "--user-data-dir=/tmp/x",
+        "--profile-directory=Other",
         "--proxy-server=evil:8080",
         "--disable-web-security",
         "--no-sandbox",
+        "--disable-setuid-sandbox",
         "--ignore-certificate-errors",
         "--load-extension=/tmp/ext",
-        "--headless",
-        "--disable-setuid-sandbox",
-        "--disable-gpu-sandbox",
-        "--unsafely-treat-insecure-origin-as-secure=http://x",
-        "--allow-file-access-from-files",
-        "--disable-site-isolation-for-policy",
-        "--profile-directory=Other",
         "--disable-extensions-except=/tmp/ext",
         "--disable-features=SafeBrowsing",
-        "--disable-features",
+        "--headless",
+        "--incognito",
+        "--ssl-key-log-file=/tmp/keys",
+        "--renderer-cmd-prefix=/tmp/x",
+        "--gpu-launcher=/tmp/x",
+        "--safebrowsing-disable-download-protection",
+        "--force-fieldtrials=a/b",
         "--USER-DATA-DIR=/tmp/x",
+        "--lang-other=x",
     ],
 )
-def test_a_denied_browser_switch_is_a_config_error(
+def test_a_switch_outside_the_allow_list_is_a_config_error(
     entry: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _config(tmp_path, monkeypatch, _task(f'browser_args = ["{entry}"]'))
     with pytest.raises(ProviderConfigError, match="not allowed"):
         load_config()
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "--host-resolver-rules=MAP example.com 1.1.1.1",
+        "--enable-features=DnsOverHttps",
+        "--lang=en-US",
+        "--window-size=1280,900",
+        "--force-device-scale-factor=1",
+    ],
+)
+def test_an_allowed_switch_is_accepted(
+    entry: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _config(tmp_path, monkeypatch, _task(f'browser_args = ["{entry}"]'))
+    assert load_config().browser.tasks["shares"].browser_args == (entry,)
 
 
 @pytest.mark.parametrize(
