@@ -300,13 +300,13 @@ def _launch_payload(
         "attached": attached,
         "shared_profile": profile.shared,
         "browser": session.browser,
-        # What config.toml asks for. A browser that was already running keeps the switches it was
-        # started with, which are not recorded, so for one the list is only what is configured.
-        "browser_args": list(switches),
+        # The switches the browser was started with; a browser that is already running keeps
+        # them, so when the config now says something else the note says to restart (#987).
+        "browser_args": list(session.args),
         "browser_args_note": (
-            "the browser was already running: it keeps the switches it was started with, so if "
-            f"browser_args changed since, run `blumkin browser close {task}` and launch again"
-            if already_running and switches
+            "the browser was already running with other browser_args than config.toml has now: "
+            f"run `blumkin browser close {task}` and launch again to use the configured ones"
+            if already_running and tuple(session.args) != tuple(switches)
             else None
         ),
         "colour": task_colour(task),

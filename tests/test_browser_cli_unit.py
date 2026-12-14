@@ -750,11 +750,18 @@ def test_status_verbose_says_when_a_foreign_page_is_shown_without_path_or_title(
 
 # --- `browser_args` on launch (issue #987)
 
+_SWITCH = "--host-resolver-rules=MAP example.com 1.1.1.1"
 _SWITCH_TASK = (
     '[profiles.default]\nclient_id = "abc-123"\n\n'
     '[browser.tasks.expense-report]\nallowed_hosts = ["example.com"]\n'
-    'browser_args = ["--host-resolver-rules=MAP example.com 1.1.1.1"]\n'
+    f'browser_args = ["{_SWITCH}"]\n'
 )
+
+
+def _with_switches(*args: str) -> BrowserSession:
+    return BrowserSession(
+        browser="chrome", pid=os.getpid(), port=40123, started_at="2026-01-01T00:00:00Z", args=args
+    )
 
 
 def test_launch_passes_the_task_switches_and_reports_them(
@@ -766,30 +773,54 @@ def test_launch_passes_the_task_switches_and_reports_them(
 
     def fake(profile: Any, browser: Any, **kwargs: Any) -> LaunchResult:
         seen.update(kwargs)
-        return LaunchResult(already_running=False, session=_SESSION)
+        return LaunchResult(already_running=False, session=_with_switches(*kwargs["extra_args"]))
 
     monkeypatch.setattr("blumkin.browser.commands.resolve_browser", lambda preferred: _CHROME)
     monkeypatch.setattr("blumkin.browser.commands.launch", fake)
     payload = _json(_run("browser", "launch", "expense-report"))
-    assert seen["extra_args"] == ("--host-resolver-rules=MAP example.com 1.1.1.1",)
-    assert payload["browser_args"] == ["--host-resolver-rules=MAP example.com 1.1.1.1"]
+    assert seen["extra_args"] == (_SWITCH,)
+    assert payload["browser_args"] == [_SWITCH]
     assert payload["browser_args_note"] is None
     shown = CliRunner().invoke(main, ["browser", "launch", "expense-report"])
-    assert "browser switches: --host-resolver-rules=MAP example.com 1.1.1.1" in shown.output
+    assert f"browser switches: {_SWITCH}" in shown.output
 
 
-def test_a_running_browser_says_changed_switches_need_a_restart(
+def test_a_running_browser_with_the_configured_switches_has_no_note(
     _config_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     (_config_dir / "config.toml").write_text(_SWITCH_TASK)
     create_profile(_config_dir, "expense-report")
-    monkeypatch.setattr("blumkin.browser.commands.resolve_browser", lambda preferred: _CHROME)
     monkeypatch.setattr(
-        "blumkin.browser.commands.launch",
-        lambda profile, browser, **_kw: LaunchResult(already_running=True, session=_SESSION),
+        "blumkin.browser.commands.read_session", lambda path, **_kw: _with_switches(_SWITCH)
     )
     payload = _json(_run("browser", "launch", "expense-report"))
     assert payload["already_running"] is True
+    assert payload["browser_args"] == [_SWITCH] and payload["browser_args_note"] is None
+
+
+@pytest.mark.parametrize(
+    ("configured", "running"),
+    [(_SWITCH_TASK, ()), (_SWITCH_TASK, ("--other=1",)), (None, (_SWITCH,))],
+)
+def test_a_running_browser_started_with_other_switches_says_to_restart(
+    configured: str | None,
+    running: tuple[str, ...],
+    _config_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if configured is not None:
+        (_config_dir / "config.toml").write_text(configured)
+    create_profile(_config_dir, "expense-report")
+    monkeypatch.setattr(
+        "blumkin.browser.commands.read_session", lambda path, **_kw: _with_switches(*running)
+    )
+
+    def never(*_a: Any, **_k: Any) -> LaunchResult:
+        raise AssertionError("a running browser must not be launched again")
+
+    monkeypatch.setattr("blumkin.browser.commands.launch", never)
+    payload = _json(_run("browser", "launch", "expense-report"))
+    assert payload["browser_args"] == list(running)
     assert "browser close expense-report" in payload["browser_args_note"]
 
 
@@ -810,19 +841,12 @@ def test_a_task_without_switches_launches_as_before(
     assert payload["browser_args"] == [] and payload["browser_args_note"] is None
 
 
-def test_a_session_already_on_disk_reports_the_task_switches_without_launching(
-    _config_dir: Path, monkeypatch: pytest.MonkeyPatch
+def test_the_switches_a_browser_started_with_are_kept_in_its_session_file(
+    tmp_path: Path,
 ) -> None:
-    """The early return of `_launch_locked`: no launch is attempted, the note still appears."""
-    (_config_dir / "config.toml").write_text(_SWITCH_TASK)
-    create_profile(_config_dir, "expense-report")
-    monkeypatch.setattr("blumkin.browser.commands.read_session", lambda path, **_kw: _SESSION)
+    from blumkin.browser.profiles import read_session, write_session
 
-    def never(*_a: Any, **_k: Any) -> LaunchResult:
-        raise AssertionError("a running browser must not be launched again")
-
-    monkeypatch.setattr("blumkin.browser.commands.launch", never)
-    payload = _json(_run("browser", "launch", "expense-report"))
-    assert payload["already_running"] is True
-    assert payload["browser_args"] == ["--host-resolver-rules=MAP example.com 1.1.1.1"]
-    assert "if browser_args changed" in payload["browser_args_note"]
+    write_session(tmp_path, _with_switches(_SWITCH, "--x=1"))
+    assert read_session(tmp_path, pid_alive=lambda pid: True).args == (_SWITCH, "--x=1")  # type: ignore[union-attr]
+    write_session(tmp_path, _SESSION)
+    assert read_session(tmp_path, pid_alive=lambda pid: True).args == ()  # type: ignore[union-attr]

@@ -1305,6 +1305,17 @@ _DENIED_BROWSER_SWITCHES = frozenset(
         "--user-data-dir",
     }
 )
+#: Any switch whose name holds one of these words turns a protection off (every sandbox
+#: variant, a certificate or origin check, a site-isolation or file-access relaxation).
+_DENIED_BROWSER_SWITCH_WORDS = (
+    "allow-file-access",
+    "allow-running-insecure",
+    "certificate-errors",
+    "insecure",
+    "sandbox",
+    "site-isolation",
+    "web-security",
+)
 _DENIED_BROWSER_SWITCH_PREFIXES = (
     "--disable-features",  # also `--disable-features=...`: it could switch a protection off
     "--remote-debugging-",
@@ -1329,7 +1340,11 @@ def _browser_args(value: Any, key: str) -> tuple[str, ...]:
                 f"{key} entry {item!r} must be a switch like --name or --name=value in "
                 "config.toml (a start URL, a bare '--' or a space in the name is not allowed)"
             )
-        if name in _DENIED_BROWSER_SWITCHES or name.startswith(_DENIED_BROWSER_SWITCH_PREFIXES):
+        if (
+            name in _DENIED_BROWSER_SWITCHES
+            or name.startswith(_DENIED_BROWSER_SWITCH_PREFIXES)
+            or any(word in name for word in _DENIED_BROWSER_SWITCH_WORDS)
+        ):
             raise ProviderConfigError(
                 f"{key} entry {name!r} is not allowed: it would change the profile, the DevTools "
                 "endpoint, the proxy or a browser protection"

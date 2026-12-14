@@ -239,6 +239,28 @@ def test_launch_starts_the_browser_detached_and_records_the_endpoint(tmp_path: P
     assert popen.proc.terminated is False
 
 
+def test_launch_records_the_extra_switches_the_browser_started_with(tmp_path: Path) -> None:
+    profile = create_profile(tmp_path, "expense-report")
+    popen = _Popen()
+    clock = _Clock()
+    switch = "--host-resolver-rules=MAP example.com 1.1.1.1"
+
+    result = launch(
+        profile,
+        _BROWSER,
+        extra_args=(switch,),
+        popen=popen,
+        now=clock.monotonic,
+        sleep=clock.sleep,
+    )
+
+    args, _kwargs = popen.calls[0]
+    assert switch in args and args.index(switch) < args.index(f"--user-data-dir={profile.path}")
+    assert result.session.args == (switch,)
+    recorded = read_session(profile.path, pid_alive=lambda pid: True)
+    assert recorded is not None and recorded.args == (switch,)
+
+
 def test_launch_is_idempotent_when_the_browser_is_already_running(tmp_path: Path) -> None:
     profile = create_profile(tmp_path, "expense-report")
     existing = BrowserSession(
