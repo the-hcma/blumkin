@@ -55,6 +55,27 @@ def validate_invite_has_teams_link(
     )
 
 
+def validate_link_lists_have_formatting(
+    text: str, *, config: BlumkinConfig, body_type: str
+) -> None:
+    """Refuse a plain-text chat body that holds two or more bare links (issue #986).
+
+    Teams shows a ``text`` body with its lines run together, and long links (a share link is
+    about 70 characters) make that hard to read. Two or more ``http(s)`` links belong in
+    ``--body-type markdown`` (or ``html``) as ``[label](url)``. One link is never refused.
+    """
+    if body_type != "text" or not config.message_policy.require_formatting_for_link_lists:
+        return
+    if len(_CHAT_BARE_URL_RE.findall(text)) < 2:
+        return
+    raise ValueError(
+        "chat text has two or more bare links, which Teams shows run together in a plain-text "
+        "message; pass --body-type markdown (or html) and write each as [label](url), or set "
+        "require_formatting_for_link_lists = false for the profile "
+        "(see docs/outbound-message-policy.md)"
+    )
+
+
 def validate_mail_html_format(content: str, *, config: BlumkinConfig, field_name: str) -> None:
     """Reject HTML mail that mixes fonts or fakes paragraph spacing with ``<br><br>``.
 
@@ -498,12 +519,12 @@ _CHAT_ALLOWED_TAGS = frozenset(
     }
 )  # fmt: skip
 _CHAT_VOID_TAGS = frozenset({"br"})
+_CHAT_BARE_URL_RE = re.compile(r"https?://[^\s<>]+", re.IGNORECASE)
 _CHAT_DROP_WITH_CONTENT = frozenset({"script", "style", "title", "iframe", "object"})
 _CHAT_SAFE_HREF_RE = re.compile(r"^(https?://|mailto:)", re.IGNORECASE)
 _CHAT_LIST_MARKER_RE = re.compile(r"^\s*(?:[-*\u2022]|\d+[.)])\s+\S")
 _CHAT_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+\S")
 _CHAT_INDENTED_RE = re.compile(r"^(?: {4}|\t)\s*\S")
-_CHAT_BARE_URL_RE = re.compile(r"https?://[^\s<>]+", re.IGNORECASE)
 # A real tag name from the set Teams shows (and a few common ones), so `a < b` and an
 # email-style `<name@example.com>` are never matched: the name must be followed by whitespace,
 # `/` or `>`, and `<a` needs an `href`.
@@ -706,27 +727,6 @@ def validate_structured_chat_has_formatting(
             "set require_formatting_for_structured_chat = false for the profile "
             "(see docs/outbound-message-policy.md)"
         )
-
-
-def validate_link_lists_have_formatting(
-    text: str, *, config: BlumkinConfig, body_type: str
-) -> None:
-    """Refuse a plain-text chat body that holds two or more bare links (issue #986).
-
-    Teams shows a ``text`` body with its lines run together, and long links (a share link is
-    about 70 characters) make that hard to read. Two or more ``http(s)`` links belong in
-    ``--body-type markdown`` (or ``html``) as ``[label](url)``. One link is never refused.
-    """
-    if body_type != "text" or not config.message_policy.require_formatting_for_link_lists:
-        return
-    if len(_CHAT_BARE_URL_RE.findall(text)) < 2:
-        return
-    raise ValueError(
-        "chat text has two or more bare links, which Teams shows run together in a plain-text "
-        "message; pass --body-type markdown (or html) and write each as [label](url), or set "
-        "require_formatting_for_link_lists = false for the profile "
-        "(see docs/outbound-message-policy.md)"
-    )
 
 
 def validate_no_html_in_text(text: str, *, config: BlumkinConfig, body_type: str) -> None:
