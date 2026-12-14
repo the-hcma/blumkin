@@ -125,3 +125,10 @@ def test_the_default_markdown_mail_body_is_checked_after_rendering() -> None:
 def test_an_anchor_without_a_destination_does_not_hide_its_url(markup: str) -> None:
     with pytest.raises(ValueError, match="bare URL"):
         validate_no_bare_urls_in_html(markup, config=_cfg(), field_name="body")
+
+
+def test_an_anchor_without_a_destination_does_not_split_a_url() -> None:
+    with pytest.raises(ValueError, match="bare URL"):
+        validate_no_bare_urls_in_html(
+            "<p>https://<a>example.com</a></p>", config=_cfg(), field_name="body"
+        )
