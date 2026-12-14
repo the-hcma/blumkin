@@ -406,6 +406,24 @@ def test_an_incomplete_scheme_is_not_a_link(tmp_path: Path) -> None:
     validate_link_lists_have_formatting(text, config=_cfg(tmp_path), body_type="text")
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Dev:https://a.example\nProd:https://b.example",
+        "-https://a.example\n-https://b.example",
+        "1.https://a.example\n2.https://b.example",
+        "*https://a.example *https://b.example",
+        "https://a.example,https://b.example",
+        "https://a.example;https://b.example",
+    ],
+)
+def test_links_after_a_colon_a_list_marker_or_a_plain_separator_still_count(
+    text: str, tmp_path: Path
+) -> None:
+    with pytest.raises(ValueError, match="two or more bare links"):
+        validate_link_lists_have_formatting(text, config=_cfg(tmp_path), body_type="text")
+
+
 def test_ipv6_and_unicode_hosts_count_as_links(tmp_path: Path) -> None:
     for text in (
         "https://[2001:db8::1]/a https://[2001:db8::2]/b",

@@ -56,20 +56,20 @@ def validate_invite_has_teams_link(
 
 
 def _count_bare_links(text: str) -> int:
-    """How many separate links ``text`` holds, counting ``(https://a),(https://b)`` as two.
+    """How many separate links ``text`` holds.
 
-    A scheme starts a link of its own after whitespace, at the start, after an opening bracket or
-    quote, or after a comma or semicolon that follows a closing bracket or quote. One inside a
-    link's own path or query (``?next=https://b.example``) belongs to that link.
+    Every scheme starts a link of its own, wherever it sits (after ``Dev:``, a list marker, a
+    bracket or a comma), except one inside the query or fragment of an earlier link in the same
+    run without spaces, which belongs to that link (``https://a.example/go?next=https://b.example``).
     """
     count = 0
+    anchor = -1  # where the last counted link of the current space-free run began
     for found in _CHAT_LINK_START_RE.finditer(text):
-        before = text[: found.start()]
-        last = before[-1:]
-        if not last or last.isspace() or last in "([{<\"'":
-            count += 1
-        elif last in ",;" and before[-2:-1] in ")]}>\"'":
-            count += 1
+        run_start = max(text.rfind(ch, 0, found.start()) for ch in " \t\r\n") + 1
+        if anchor >= run_start and re.search(r"[?#]", text[anchor : found.start()]):
+            continue
+        count += 1
+        anchor = found.start()
     return count
 
 
