@@ -77,10 +77,12 @@ def test_microsoft_provider_auth_login_delegates() -> None:
     with (
         patch("blumkin.providers.microsoft.create_credential") as cred,
         patch("blumkin.providers.microsoft.save_token_cache") as save,
+        patch("blumkin.providers.microsoft.verify_login") as verify,
     ):
         provider.auth_login()
     cred.assert_called_once_with(cfg, allow_interactive=True)
     save.assert_called_once_with(cfg)
+    verify.assert_called_once_with(cfg)  # the grant is checked after a login (#991)
 
 
 def test_microsoft_provider_delegates_calendar_today() -> None:

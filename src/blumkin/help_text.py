@@ -134,7 +134,9 @@ Example:
 
 Opens the system browser for delegated (public-client) sign-in, then writes the
 token cache and auth record under the active config dir. Run it once per machine,
-or again after `auth logout` or a scope change. In non-interactive shells set
+or again after a scope change: turning on a scope flag in config.toml needs only another
+`auth login` (no `auth logout`), which asks for every scope the profile now lists and then
+checks that the stored grant covers all of them. In non-interactive shells set
 BLUMKIN_NONINTERACTIVE=1 and use `auth refresh` instead.
 
 Google: if the stored grant is missing a scope this build needs, this

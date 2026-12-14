@@ -45,6 +45,7 @@ from blumkin.auth import (
     AuthRequiredError,
     AuthTransientError,
     MissingScopeError,
+    ScopeConsentRequiredError,
     SecretWriteError,
     SecretWriteTimeoutError,
     channel_scope_report,
@@ -2288,7 +2289,14 @@ def auth_login(ctx: click.Context, as_json_flag: bool) -> None:
         _emit_error(error="transient_error", message=str(exc), as_json=as_json)
         raise SystemExit(EXIT_OTHER) from exc
     except AuthRequiredError as exc:
-        _emit_error(error="auth_required", message=str(exc), as_json=as_json)
+        _emit_error(
+            error="auth_required",
+            message=str(exc),
+            as_json=as_json,
+            hint=ScopeConsentRequiredError.HINT
+            if isinstance(exc, ScopeConsentRequiredError)
+            else None,
+        )
         raise SystemExit(EXIT_AUTH) from exc
     except Exception as exc:
         # Truly unclassified failure (should be rare now that the auth layer
@@ -2399,12 +2407,16 @@ def auth_refresh(ctx: click.Context, as_json_flag: bool) -> None:
         raise SystemExit(EXIT_OTHER) from exc
     except Exception as exc:
         # Covers AuthRequiredError and any unclassified failure alike: the fix is
-        # always `auth login` on a TTY (issue #133).
+        # always `auth login` on a TTY (issue #133); a missing consent has its own hint.
         _emit_error(
             error="auth_required",
             message=str(exc),
             as_json=as_json,
-            hint="Run `blumkin auth login` on a TTY, then retry.",
+            hint=(
+                ScopeConsentRequiredError.HINT
+                if isinstance(exc, ScopeConsentRequiredError)
+                else "Run `blumkin auth login` on a TTY, then retry."
+            ),
         )
         raise SystemExit(EXIT_AUTH) from exc
     populated = _populate_profile_email_once()

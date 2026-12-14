@@ -19,6 +19,7 @@ from blumkin.auth import (
     AuthRequiredError,
     AuthTransientError,
     MissingScopeError,
+    ScopeConsentRequiredError,
     SecretWriteError,
     SecretWriteTimeoutError,
 )
@@ -393,6 +394,8 @@ def classify_exception(exc: BaseException) -> ErrorInfo:  # noqa: PLR0911 - a fl
         return ErrorInfo("missing_scope", EXIT_MISSING_SCOPE, str(exc), _MISSING_SCOPE_HINT)
     if isinstance(exc, AuthTransientError):
         return ErrorInfo("transient_error", EXIT_OTHER, str(exc))
+    if isinstance(exc, ScopeConsentRequiredError):
+        return ErrorInfo("auth_required", EXIT_AUTH, str(exc), ScopeConsentRequiredError.HINT)
     if isinstance(exc, AuthRequiredError):
         return ErrorInfo("auth_required", EXIT_AUTH, str(exc))
     if isinstance(exc, FolderExistsError):

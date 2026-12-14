@@ -7,7 +7,14 @@ from collections.abc import Sequence
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from blumkin.auth import create_credential, logout, refresh_silent, save_token_cache, status_dict
+from blumkin.auth import (
+    create_credential,
+    logout,
+    refresh_silent,
+    save_token_cache,
+    status_dict,
+    verify_login,
+)
 from blumkin.config import BlumkinConfig
 from blumkin.providers import microsoft_docs, microsoft_drive, microsoft_mail_probe
 from blumkin.providers.kind import ProviderKind
@@ -106,6 +113,7 @@ class MicrosoftWorkspaceProvider:
     def auth_login(self) -> None:
         create_credential(self._config, allow_interactive=True)
         save_token_cache(self._config)
+        verify_login(self._config)
 
     def auth_logout(self) -> None:
         logout(self._config)

@@ -38,6 +38,23 @@ class AuthRequiredError(AuthError):
     """
 
 
+class ScopeConsentRequiredError(AuthRequiredError):
+    """A requested permission was never consented to (AADSTS65001/65004), the sign-in is fine.
+
+    `facts` is the description without the instruction, for a caller that gives its own.
+    """
+
+    facts: str = ""
+
+    #: What to do, for an error envelope: the generic "run `auth login`" hint would repeat what
+    #: the message already says and miss the consent page and the tenant admin.
+    HINT = (
+        "Approve every permission on the consent page when `blumkin auth login` opens it; "
+        "if the page does not offer one or it is refused, ask a tenant admin to approve it. "
+        "No `auth logout` is needed."
+    )
+
+
 class AuthTransientError(AuthError):
     """A network or server-side error while talking to the auth provider.
 
@@ -308,7 +325,7 @@ def create_credential(
             # OSError (e.g. O_NOFOLLOW) must surface, and get_token transport
             # OSErrors must still fall through when interactive is allowed.
             if not interactive:
-                raise _classify_get_token_error(exc) from exc
+                raise _classify_get_token_error(exc, cfg) from exc
         else:
             secret_store.save_after_refresh(lambda: save_token_cache(cfg))
             return credential
@@ -366,6 +383,36 @@ def effective_scopes(config: BlumkinConfig | None = None) -> list[str]:
     if cfg.account_type == "personal":
         scopes = [s for s in scopes if s not in PERSONAL_ACCOUNT_UNSUPPORTED_SCOPES]
     return scopes
+
+
+def flags_for_missing_scopes(cfg: BlumkinConfig, missing: Iterable[str]) -> list[str]:
+    """The enabled config flags whose scope groups hold any of ``missing`` (sorted).
+
+    The loaded config cannot tell a flag the person wrote from one another flag switched on
+    (`channel_member_scopes = true` also makes `channel_scopes` true), so every enabled flag that
+    brings a missing scope is named, and the error says some may be implied.
+    """
+    wanted = {m.casefold() for m in missing}
+    return sorted(
+        flag
+        for flag, group in _SCOPE_FLAGS
+        if getattr(cfg, flag, False) and any(scope.casefold() in wanted for scope in group)
+    )
+
+
+def unconsented_scopes(cfg: BlumkinConfig) -> list[str]:
+    """Scopes this profile requests that its token cache does not hold (empty when unknown)."""
+    try:
+        raw = secret_store.read_text(cfg, "token_cache")
+        requested = effective_scopes(cfg)
+        granted = _granted_scopes_from_cache(raw, cfg, requested)
+    except Exception:  # noqa: BLE001 - a diagnostic must never raise over the real error
+        return []
+    if raw is None or not granted:
+        # No cache, one that does not parse, or one with no access token for this client: what
+        # was consented is unknown, so nothing is listed (listing every scope would be wrong).
+        return []
+    return sorted(_missing_scopes(requested, granted))
 
 
 def channel_scope_report(cfg: BlumkinConfig, granted: Iterable[str]) -> dict[str, Any]:
@@ -439,6 +486,38 @@ def refresh_silent(config: BlumkinConfig | None = None) -> dict[str, Any]:
     """Force silent ``get_token`` + persist cache; never open a browser."""
     create_credential(config, allow_interactive=False)
     return status_dict(config)
+
+
+def verify_login(config: BlumkinConfig | None = None) -> None:
+    """After an interactive sign-in, check the cached grant covers every scope (issue #991).
+
+    A token request without a browser for every scope the profile asks for. It is normally
+    answered from the access token the login just stored, so it proves the cached grant covers
+    those scopes (a consent that did not stick fails here), not that the refresh token can mint
+    a new one later. A network error is not a grant problem: the check is skipped then. Any other
+    failure keeps its own message (it already says what to do) behind a note that the sign-in
+    itself finished.
+    """
+    cfg = config or load_config()
+    try:
+        create_credential(cfg, allow_interactive=False)
+    except AuthTransientError:
+        return
+    except ScopeConsentRequiredError as exc:
+        # The login just ran, so "run `auth login`" would only repeat it: the permission needs
+        # approving on the consent page, or by a tenant admin when the tenant requires one.
+        error = ScopeConsentRequiredError(
+            "The sign-in finished, but a permission this profile asks for was still not granted: "
+            "approve every permission on the consent page (do not skip any), and if the page "
+            "does not offer it or it is refused, ask a tenant admin to approve it. "
+            f"What is missing: {exc.facts or str(exc)}"
+        )
+        error.facts = exc.facts
+        raise error from exc
+    except AuthError as exc:
+        raise AuthRequiredError(
+            f"The sign-in finished, but a check afterwards failed: {exc}"
+        ) from exc
 
 
 def logout(config: BlumkinConfig | None = None) -> None:
@@ -575,7 +654,57 @@ def _cache_key(cfg: BlumkinConfig) -> tuple[str, str]:
     return (str(cfg.config_dir), cfg.profile)
 
 
-def _classify_get_token_error(exc: BaseException) -> AuthError:
+#: The `config.toml` flag that adds each optional scope group (issue #991), so an error can name
+#: the flag behind a scope that was never consented.
+_SCOPE_FLAGS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("channel_edit_scopes", tuple(CHANNEL_EDIT_SCOPES)),
+    ("channel_files_scopes", tuple(CHANNEL_FILES_SCOPES)),
+    ("channel_manage_scopes", tuple(CHANNEL_MANAGE_SCOPES)),
+    ("channel_member_scopes", tuple(CHANNEL_MEMBER_SCOPES)),
+    ("channel_scopes", tuple(CHANNEL_SCOPES)),
+    ("channel_write_scopes", tuple(CHANNEL_WRITE_SCOPES)),
+    ("directory_scopes", tuple(DIRECTORY_SCOPES)),
+    ("docs_scopes", tuple(DOCS_SCOPES)),
+    ("files_scopes", tuple(FILES_SCOPES)),
+    ("wo1162425_scopes", tuple(WO1162425_SCOPES)),
+)
+
+
+def _consent_facts(cfg: BlumkinConfig | None, code: str) -> str:
+    """What is wrong for AADSTS65001/65004, with no instruction: which scopes, which flags."""
+    missing = unconsented_scopes(cfg) if cfg is not None else []
+    flags = flags_for_missing_scopes(cfg, missing) if cfg is not None and missing else []
+    text = (
+        "A permission this profile asks for has not been consented to "
+        f"({code}{', declined' if code == 'AADSTS65004' else ''}); the sign-in itself is still "
+        "valid, so the refresh token was not revoked or expired."
+    )
+    if missing:
+        text += f" Absent from the cached token: {', '.join(missing)}."
+    if flags:
+        named = ", ".join(f"{flag} = true" for flag in flags)
+        text += (
+            f" Flags that bring them: {named} (config.toml; a flag such as channel_scopes can "
+            "also be switched on by a more specific channel flag)."
+        )
+    return text
+
+
+def _consent_required_error(cfg: BlumkinConfig | None, code: str) -> ScopeConsentRequiredError:
+    """The error for AADSTS65001 or AADSTS65004: consent is missing, the sign-in itself is fine.
+
+    `code` is the one the token endpoint sent (65004 means consent was declined).
+    """
+    facts = _consent_facts(cfg, code)  # once: it reads the token cache from the keychain
+    error = ScopeConsentRequiredError(
+        f"{facts} Run `blumkin auth login` on a TTY to grant it: no `auth logout` is needed, "
+        "and a tenant admin may have to approve a permission that needs admin consent."
+    )
+    error.facts = facts
+    return error
+
+
+def _classify_get_token_error(exc: BaseException, cfg: BlumkinConfig | None = None) -> AuthError:
     """Map a non-interactive ``get_token`` failure to a typed auth error."""
     if isinstance(exc, OSError):
         # TimeoutError and most requests/httpx transport errors are OSError
@@ -591,6 +720,10 @@ def _classify_get_token_error(exc: BaseException) -> AuthError:
         return AuthTransientError(
             f"Microsoft token endpoint returned a transient error: {exc}. Safe to retry."
         )
+    # Consent first: AADSTS65001 arrives wrapped in `invalid_grant`, which is not a dead grant.
+    for consent_code in ("AADSTS65001", "AADSTS65004"):
+        if consent_code in msg:
+            return _consent_required_error(cfg, consent_code)
     if "invalid_grant" in msg or "AADSTS70008" in msg or "AADSTS700082" in msg:
         return AuthRequiredError(
             "Microsoft refresh token was revoked or expired. Run `blumkin auth login` "
