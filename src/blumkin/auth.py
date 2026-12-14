@@ -38,6 +38,10 @@ class AuthRequiredError(AuthError):
     """
 
 
+class ConsentRequiredError(AuthRequiredError):
+    """A requested permission was never consented to (AADSTS65001/65004), the sign-in is fine."""
+
+
 class AuthTransientError(AuthError):
     """A network or server-side error while talking to the auth provider.
 
@@ -502,6 +506,15 @@ def verify_login(config: BlumkinConfig | None = None) -> None:
         create_credential(cfg, allow_interactive=False)
     except AuthTransientError:
         return
+    except ConsentRequiredError as exc:
+        # The login just ran, so "run `auth login`" would only repeat it: the permission needs
+        # approving on the consent page, or by a tenant admin when the tenant requires one.
+        raise AuthRequiredError(
+            "The sign-in finished, but a permission this profile asks for was still not granted: "
+            "approve every permission on the consent page (do not skip any), and if the page "
+            "does not offer it or it is refused, ask a tenant admin to approve it. "
+            f"Details: {exc}"
+        ) from exc
     except AuthError as exc:
         raise AuthRequiredError(
             f"The sign-in finished, but a check afterwards failed: {exc}"
@@ -642,7 +655,7 @@ def _cache_key(cfg: BlumkinConfig) -> tuple[str, str]:
     return (str(cfg.config_dir), cfg.profile)
 
 
-def _consent_required_error(cfg: BlumkinConfig | None, code: str) -> AuthRequiredError:
+def _consent_required_error(cfg: BlumkinConfig | None, code: str) -> ConsentRequiredError:
     """The error for AADSTS65001 or AADSTS65004: consent is missing, the sign-in itself is fine.
 
     `code` is the one the token endpoint sent (65004 means consent was declined).
@@ -658,7 +671,7 @@ def _consent_required_error(cfg: BlumkinConfig | None, code: str) -> AuthRequire
             f" Flags that bring them: {named} (config.toml; a flag such as channel_scopes can "
             "also be switched on by a more specific channel flag)."
         )
-    return AuthRequiredError(
+    return ConsentRequiredError(
         "A permission this profile now asks for has not been consented to "
         f"({code}{', declined' if code == 'AADSTS65004' else ''}); "
         "the sign-in itself is still valid, so the refresh token was not revoked or expired."
