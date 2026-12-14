@@ -263,3 +263,29 @@ def test_a_consent_error_carries_its_own_hint_not_the_generic_one(
     hint = json_module.loads(result.output.strip().splitlines()[-1])["hint"]
     assert "tenant admin" in hint and "consent page" in hint
     assert "(or `blumkin auth refresh`" not in hint  # the generic hint is not used
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_a_consent_failure_after_login_carries_the_consent_hint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, as_json: bool
+) -> None:
+    from click.testing import CliRunner
+
+    from blumkin.cli import main
+
+    _setup(tmp_path, monkeypatch, "channel_member_scopes = true\n")
+    cause = auth._consent_required_error(load_config(), "AADSTS65001")
+    with (
+        patch("blumkin.providers.microsoft.create_credential"),
+        patch("blumkin.providers.microsoft.save_token_cache"),
+        patch("blumkin.auth.create_credential", side_effect=cause),
+    ):
+        args = (["--json"] if as_json else []) + ["auth", "login"]
+        result = CliRunner().invoke(main, args)
+    assert result.exit_code != 0
+    if as_json:
+        hint = json.loads(result.output.strip().splitlines()[-1])["hint"]
+    else:
+        hint = result.output
+    assert "tenant admin" in hint and "consent page" in hint
+    assert "Run `blumkin auth login` on a TTY, then retry." not in hint

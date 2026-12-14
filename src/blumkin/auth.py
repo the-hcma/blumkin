@@ -506,12 +506,14 @@ def verify_login(config: BlumkinConfig | None = None) -> None:
     except ScopeConsentRequiredError as exc:
         # The login just ran, so "run `auth login`" would only repeat it: the permission needs
         # approving on the consent page, or by a tenant admin when the tenant requires one.
-        raise AuthRequiredError(
+        error = ScopeConsentRequiredError(
             "The sign-in finished, but a permission this profile asks for was still not granted: "
             "approve every permission on the consent page (do not skip any), and if the page "
             "does not offer it or it is refused, ask a tenant admin to approve it. "
             f"What is missing: {exc.facts or str(exc)}"
-        ) from exc
+        )
+        error.facts = exc.facts
+        raise error from exc
     except AuthError as exc:
         raise AuthRequiredError(
             f"The sign-in finished, but a check afterwards failed: {exc}"
