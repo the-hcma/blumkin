@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.22.1](https://github.com/the-hcma/blumkin/compare/blumkin-v1.22.0...blumkin-v1.22.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **onepassword:** accept a folder whose ACL only denies, and name the… ([#982](https://github.com/the-hcma/blumkin/issues/982)) ([c97e0d5](https://github.com/the-hcma/blumkin/commit/c97e0d5e7852e6398bc7f744914a1f931025a06c))
+
 ## [1.22.0](https://github.com/the-hcma/blumkin/compare/blumkin-v1.21.1...blumkin-v1.22.0) (2026-12-13)
 
 
