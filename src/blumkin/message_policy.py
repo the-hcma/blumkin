@@ -65,7 +65,8 @@ def _count_bare_links(text: str) -> int:
     count = 0
     anchor = -1  # where the last counted link of the current space-free run began
     for found in _CHAT_LINK_START_RE.finditer(text):
-        run_start = max(text.rfind(ch, 0, found.start()) for ch in " \t\r\n") + 1
+        gaps = list(re.finditer(r"\s", text[: found.start()]))  # the same \s the matcher uses
+        run_start = gaps[-1].end() if gaps else 0
         if anchor >= run_start and re.search(r"[?#]", text[anchor : found.start()]):
             continue
         count += 1

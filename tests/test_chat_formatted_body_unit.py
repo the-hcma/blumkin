@@ -424,6 +424,12 @@ def test_links_after_a_colon_a_list_marker_or_a_plain_separator_still_count(
         validate_link_lists_have_formatting(text, config=_cfg(tmp_path), body_type="text")
 
 
+def test_a_non_breaking_space_separates_two_links_even_after_a_query(tmp_path: Path) -> None:
+    text = "https://a.example?x=1\u00a0https://b.example"
+    with pytest.raises(ValueError, match="two or more bare links"):
+        validate_link_lists_have_formatting(text, config=_cfg(tmp_path), body_type="text")
+
+
 def test_ipv6_and_unicode_hosts_count_as_links(tmp_path: Path) -> None:
     for text in (
         "https://[2001:db8::1]/a https://[2001:db8::2]/b",
