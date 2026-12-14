@@ -15,6 +15,7 @@ from blumkin.config import BlumkinConfig, MessagePolicyConfig, load_config
 from blumkin.message_policy import (
     fence_indented_code,
     sanitize_chat_html,
+    validate_link_lists_have_formatting,
     validate_structured_chat_has_formatting,
 )
 from blumkin.providers.google.chat import chat_draft as google_chat_draft
@@ -367,3 +368,134 @@ def test_a_tilde_fence_is_left_alone() -> None:
 def test_an_indented_block_holding_a_fence_line_is_left_as_written() -> None:
     text = "Run:\n\n    ```bash\n    ls\n\nafter"
     assert fence_indented_code(text) == "Run:\n\n    ```bash\n    ls\n\nafter"
+
+
+# --- bare link lists (issue #986)
+
+_LINKS = (
+    "Intro line.\n\nDev: https://example.com/a-long-link\n\n"
+    "Prod: https://example.com/another-long-link\n\nClosing line."
+)
+
+
+def test_two_bare_links_in_a_text_body_are_refused(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="require_formatting_for_link_lists"):
+        validate_link_lists_have_formatting(_LINKS, config=_cfg(tmp_path), body_type="text")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "See https://example.com/only-one for details.",
+        "Dev: https://example.com/a\n\nno second link here",
+        "no links at all",
+    ],
+)
+def test_one_link_or_none_is_accepted(text: str, tmp_path: Path) -> None:
+    validate_link_lists_have_formatting(text, config=_cfg(tmp_path), body_type="text")
+
+
+def test_links_without_spaces_between_them_still_count_as_two(tmp_path: Path) -> None:
+    text = "Links: (https://one.example/a),(https://two.example/b)"
+    with pytest.raises(ValueError, match="two or more bare links"):
+        validate_link_lists_have_formatting(text, config=_cfg(tmp_path), body_type="text")
+
+
+def test_an_incomplete_scheme_is_not_a_link(tmp_path: Path) -> None:
+    text = "Use http://, https://. or https://real.example/page for it"
+    validate_link_lists_have_formatting(text, config=_cfg(tmp_path), body_type="text")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Dev:https://a.example\nProd:https://b.example",
+        "-https://a.example\n-https://b.example",
+        "1.https://a.example\n2.https://b.example",
+        "*https://a.example *https://b.example",
+        "https://a.example,https://b.example",
+        "https://a.example;https://b.example",
+    ],
+)
+def test_links_after_a_colon_a_list_marker_or_a_plain_separator_still_count(
+    text: str, tmp_path: Path
+) -> None:
+    with pytest.raises(ValueError, match="two or more bare links"):
+        validate_link_lists_have_formatting(text, config=_cfg(tmp_path), body_type="text")
+
+
+def test_a_non_breaking_space_separates_two_links_even_after_a_query(tmp_path: Path) -> None:
+    text = "https://a.example?x=1\u00a0https://b.example"
+    with pytest.raises(ValueError, match="two or more bare links"):
+        validate_link_lists_have_formatting(text, config=_cfg(tmp_path), body_type="text")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Use http://? or https://real.example",
+        "e.g. https://\u2026 vs https://real.example",
+        "paths like https:///x and https://-y then https://real.example",
+    ],
+)
+def test_a_scheme_without_a_host_is_not_a_link(text: str, tmp_path: Path) -> None:
+    validate_link_lists_have_formatting(text, config=_cfg(tmp_path), body_type="text")
+
+
+def test_bracketed_links_with_a_query_on_the_first_still_count_as_two(tmp_path: Path) -> None:
+    text = "Links: (https://one.example/a?x=1),(https://two.example/b)"
+    with pytest.raises(ValueError, match="two or more bare links"):
+        validate_link_lists_have_formatting(text, config=_cfg(tmp_path), body_type="text")
+
+
+def test_an_archive_style_link_with_a_url_in_its_path_is_one_link(tmp_path: Path) -> None:
+    text = "Saved copy: https://web.archive.org/web/20250101000000/https://example.org/article"
+    validate_link_lists_have_formatting(text, config=_cfg(tmp_path), body_type="text")
+
+
+def test_ipv6_and_unicode_hosts_count_as_links(tmp_path: Path) -> None:
+    for text in (
+        "https://[2001:db8::1]/a https://[2001:db8::2]/b",
+        "https://b\u00fccher.example/a and https://\u4f8b\u3048.example/b",
+    ):
+        with pytest.raises(ValueError, match="two or more bare links"):
+            validate_link_lists_have_formatting(text, config=_cfg(tmp_path), body_type="text")
+
+
+def test_a_link_inside_another_links_query_is_not_a_second_link(tmp_path: Path) -> None:
+    text = "Open https://example.com/redirect?urls=https://one.example,https://two.example now"
+    validate_link_lists_have_formatting(text, config=_cfg(tmp_path), body_type="text")
+
+
+def test_formatted_body_types_and_the_opt_out_skip_the_link_check(tmp_path: Path) -> None:
+    for kind in ("markdown", "html"):
+        validate_link_lists_have_formatting(_LINKS, config=_cfg(tmp_path), body_type=kind)
+    cfg = _cfg(tmp_path, require_formatting_for_link_lists=False)
+    validate_link_lists_have_formatting(_LINKS, config=cfg, body_type="text")
+
+
+def test_the_link_rule_parses_and_defaults_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert MessagePolicyConfig().require_formatting_for_link_lists is True
+    monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "config.toml").write_text(
+        '[profiles.default]\nclient_id = "abc"\n'
+        "[profiles.default.message_policy]\nrequire_formatting_for_link_lists = false\n"
+    )
+    assert load_config().message_policy.require_formatting_for_link_lists is False
+
+
+def test_chat_draft_refuses_two_bare_links_and_accepts_them_as_markdown(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _one_chat(monkeypatch)
+    with pytest.raises(ValueError, match="two or more bare links"):
+        asyncio.run(chat_draft(with_name="Sam", text=_LINKS, config=_cfg(tmp_path)))
+    assert not (tmp_path / "compose_state.json").exists()
+    as_markdown = _LINKS.replace("https://example.com/a-long-link", "[Dev](https://example.com/a)")
+    _client(monkeypatch)
+    payload = asyncio.run(
+        chat_draft(with_name="Sam", text=as_markdown, body_type="markdown", config=_cfg(tmp_path))
+    )
+    assert payload["draft"]["body_type"] == "markdown"

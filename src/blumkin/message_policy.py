@@ -55,6 +55,50 @@ def validate_invite_has_teams_link(
     )
 
 
+def _count_bare_links(text: str) -> int:
+    """How many separate links ``text`` holds.
+
+    A link runs from its scheme to whitespace or a bracket or quote. A scheme inside that run
+    starts a link of its own (``https://a.example,https://b.example`` is two) unless it is part of
+    the earlier link: glued on after ``/``, ``=`` or ``&`` (``.../web/2025/https://example.org``,
+    ``?next=https://b.example``), or anywhere after a ``?`` or ``#`` (a comma-separated list in a
+    query). So one link is never refused.
+    """
+    count = 0
+    anchor = 0  # where the last counted link began
+    run_end = 0  # where that link's run ends
+    for found in _CHAT_LINK_START_RE.finditer(text):
+        if found.start() < run_end and (
+            text[found.start() - 1] in "/=&" or re.search(r"[?#]", text[anchor : found.start()])
+        ):
+            continue
+        count += 1
+        anchor = found.start()
+        run_end = _CHAT_LINK_BODY_RE.match(text, found.end()).end()  # type: ignore[union-attr]
+    return count
+
+
+def validate_link_lists_have_formatting(
+    text: str, *, config: BlumkinConfig, body_type: str
+) -> None:
+    """Refuse a plain-text chat body that holds two or more bare links (issue #986).
+
+    Teams shows a ``text`` body with its lines run together, and long links (a share link is
+    about 70 characters) make that hard to read. Two or more ``http(s)`` links belong in
+    ``--body-type markdown`` (or ``html``) as ``[label](url)``. One link is never refused.
+    """
+    if body_type != "text" or not config.message_policy.require_formatting_for_link_lists:
+        return
+    if _count_bare_links(text) < 2:
+        return
+    raise ValueError(
+        "chat text has two or more bare links, which Teams shows run together in a plain-text "
+        "message; pass --body-type markdown (or html) and write each as [label](url), or set "
+        "require_formatting_for_link_lists = false for the profile "
+        "(see docs/outbound-message-policy.md)"
+    )
+
+
 def validate_mail_html_format(content: str, *, config: BlumkinConfig, field_name: str) -> None:
     """Reject HTML mail that mixes fonts or fakes paragraph spacing with ``<br><br>``.
 
@@ -500,6 +544,11 @@ _CHAT_ALLOWED_TAGS = frozenset(
 _CHAT_VOID_TAGS = frozenset({"br"})
 _CHAT_DROP_WITH_CONTENT = frozenset({"script", "style", "title", "iframe", "object"})
 _CHAT_SAFE_HREF_RE = re.compile(r"^(https?://|mailto:)", re.IGNORECASE)
+# A link starts at `http(s)://` followed by a host: a letter or digit (Unicode ones included, so
+# `https://…` is not a link) or an IPv6 literal in brackets. It runs to whitespace or a bracket
+# or quote (see `_count_bare_links`).
+_CHAT_LINK_START_RE = re.compile(r"https?://(?=[^\W_]|\[[0-9a-f:.]+\])", re.IGNORECASE)
+_CHAT_LINK_BODY_RE = re.compile(r"(?:\[[0-9a-f:.]+\])?[^\s<>\"'()\[\]{}]*", re.IGNORECASE)
 _CHAT_LIST_MARKER_RE = re.compile(r"^\s*(?:[-*\u2022]|\d+[.)])\s+\S")
 _CHAT_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+\S")
 _CHAT_INDENTED_RE = re.compile(r"^(?: {4}|\t)\s*\S")
