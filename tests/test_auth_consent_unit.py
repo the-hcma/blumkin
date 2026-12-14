@@ -1,0 +1,138 @@
+"""A scope that was never consented is not a dead refresh token (issue #991)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from blumkin import auth
+from blumkin.auth import (
+    AuthRequiredError,
+    AuthTransientError,
+    create_credential,
+    flags_for_missing_scopes,
+    verify_login,
+)
+from blumkin.config import load_config
+
+_CONSENT = (
+    "InteractiveBrowserCredential.get_token failed: Interactive authentication is required.\n"
+    'Content: {"error":"invalid_grant","error_description":"AADSTS65001: The user or '
+    'administrator has not consented to use the application"}'
+)
+
+
+def _setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flags: str = "") -> None:
+    monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("BLUMKIN_NONINTERACTIVE", "1")
+    (tmp_path / "profiles" / "default").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "config.toml").write_text(
+        '[profiles.default]\nclient_id = "test-client"\ntenant_id = "contoso.com"\n' + flags
+    )
+    cache = {
+        "AccessToken": {
+            "k": {"client_id": "test-client", "target": "Mail.ReadWrite Calendars.ReadWrite"}
+        },
+        "RefreshToken": {"r": {"secret": "x"}},
+    }
+    (tmp_path / "profiles" / "default" / "msal_token_cache.json").write_text(json.dumps(cache))
+    (tmp_path / "profiles" / "default" / "auth_record.json").write_text("record-bytes")
+
+
+def _credential(error: str) -> MagicMock:
+    cred = MagicMock(name="InteractiveBrowserCredential")
+    cred.get_token.side_effect = Exception(error)
+    return cred
+
+
+def _call(cred: MagicMock) -> None:
+    with (
+        patch("blumkin.auth.AuthenticationRecord.deserialize", return_value=MagicMock()),
+        patch("blumkin.auth.InteractiveBrowserCredential", return_value=cred),
+    ):
+        create_credential()
+
+
+def test_a_consent_error_says_consent_not_revoked_and_names_the_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup(tmp_path, monkeypatch, "channel_member_scopes = true\n")
+    with pytest.raises(AuthRequiredError) as caught:
+        _call(_credential(_CONSENT))
+    message = str(caught.value)
+    assert "AADSTS65001" in message and "not been consented" in message
+    assert "was not revoked or expired" in message
+    assert "channel_member_scopes = true" in message
+    assert "ChannelMember.Read.All" in message and "TeamMember.Read.All" in message
+    assert "no `auth logout` is needed" in message and "tenant admin" in message
+    assert "refresh token was revoked or expired. Run" not in message
+
+
+def test_a_dead_refresh_token_still_says_revoked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup(tmp_path, monkeypatch)
+    with pytest.raises(AuthRequiredError, match="revoked or expired"):
+        _call(_credential("invalid_grant: AADSTS700082 refresh token expired"))
+
+
+def test_a_consent_error_without_a_cache_still_explains_itself(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup(tmp_path, monkeypatch, "channel_member_scopes = true\n")
+    (tmp_path / "profiles" / "default" / "msal_token_cache.json").unlink()
+    with pytest.raises(AuthRequiredError, match="has not been consented"):
+        _call(_credential(_CONSENT))
+
+
+def test_flags_for_missing_scopes_names_only_enabled_flags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup(tmp_path, monkeypatch, "channel_member_scopes = true\ndirectory_scopes = true\n")
+    cfg = load_config()
+    assert flags_for_missing_scopes(cfg, ["TeamMember.Read.All"]) == ["channel_member_scopes"]
+    assert flags_for_missing_scopes(cfg, ["user.readbasic.all"]) == ["directory_scopes"]
+    assert flags_for_missing_scopes(cfg, ["Files.ReadWrite.All"]) == []
+    assert flags_for_missing_scopes(cfg, []) == []
+
+
+def test_unconsented_scopes_lists_what_the_cache_lacks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup(tmp_path, monkeypatch, "channel_member_scopes = true\n")
+    missing = auth.unconsented_scopes(load_config())
+    # The member scopes imply the channel read scopes, so those are missing too.
+    assert {"ChannelMember.Read.All", "TeamMember.Read.All"} <= set(missing)
+    assert "Mail.ReadWrite" not in missing and missing == sorted(missing)
+
+
+def test_verify_login_passes_when_a_silent_refresh_works(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup(tmp_path, monkeypatch)
+    with patch("blumkin.auth.create_credential", return_value=MagicMock()) as made:
+        verify_login(load_config())
+    assert made.call_args.kwargs == {"allow_interactive": False}
+
+
+def test_verify_login_does_not_claim_success_when_the_refresh_still_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup(tmp_path, monkeypatch)
+    failure = AuthRequiredError("Silent token refresh failed.")
+    with (
+        patch("blumkin.auth.create_credential", side_effect=failure),
+        pytest.raises(AuthRequiredError, match="sign-in finished, but a silent token refresh"),
+    ):
+        verify_login(load_config())
+
+
+def test_verify_login_ignores_a_transient_network_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup(tmp_path, monkeypatch)
+    with patch("blumkin.auth.create_credential", side_effect=AuthTransientError("offline")):
+        verify_login(load_config())

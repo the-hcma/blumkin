@@ -308,7 +308,7 @@ def create_credential(
             # OSError (e.g. O_NOFOLLOW) must surface, and get_token transport
             # OSErrors must still fall through when interactive is allowed.
             if not interactive:
-                raise _classify_get_token_error(exc) from exc
+                raise _classify_get_token_error(exc, cfg) from exc
         else:
             secret_store.save_after_refresh(lambda: save_token_cache(cfg))
             return credential
@@ -366,6 +366,45 @@ def effective_scopes(config: BlumkinConfig | None = None) -> list[str]:
     if cfg.account_type == "personal":
         scopes = [s for s in scopes if s not in PERSONAL_ACCOUNT_UNSUPPORTED_SCOPES]
     return scopes
+
+
+#: The `config.toml` flag that adds each optional scope group (issue #991), so an error can name
+#: the flag behind a scope that was never consented.
+_SCOPE_FLAGS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("channel_edit_scopes", tuple(CHANNEL_EDIT_SCOPES)),
+    ("channel_files_scopes", tuple(CHANNEL_FILES_SCOPES)),
+    ("channel_manage_scopes", tuple(CHANNEL_MANAGE_SCOPES)),
+    ("channel_member_scopes", tuple(CHANNEL_MEMBER_SCOPES)),
+    ("channel_scopes", tuple(CHANNEL_SCOPES)),
+    ("channel_write_scopes", tuple(CHANNEL_WRITE_SCOPES)),
+    ("directory_scopes", tuple(DIRECTORY_SCOPES)),
+    ("docs_scopes", tuple(DOCS_SCOPES)),
+    ("files_scopes", tuple(FILES_SCOPES)),
+    ("wo1162425_scopes", tuple(WO1162425_SCOPES)),
+)
+
+
+def flags_for_missing_scopes(cfg: BlumkinConfig, missing: Iterable[str]) -> list[str]:
+    """The enabled config flags whose scope groups hold any of ``missing`` (sorted)."""
+    wanted = {m.casefold() for m in missing}
+    return sorted(
+        flag
+        for flag, group in _SCOPE_FLAGS
+        if getattr(cfg, flag, False) and any(scope.casefold() in wanted for scope in group)
+    )
+
+
+def unconsented_scopes(cfg: BlumkinConfig) -> list[str]:
+    """Scopes this profile requests that its token cache does not hold (empty when unknown)."""
+    try:
+        raw = secret_store.read_text(cfg, "token_cache")
+        requested = effective_scopes(cfg)
+        granted = _granted_scopes_from_cache(raw, cfg, requested)
+    except Exception:  # noqa: BLE001 - a diagnostic must never raise over the real error
+        return []
+    if raw is None:
+        return []
+    return sorted(_missing_scopes(requested, granted))
 
 
 def channel_scope_report(cfg: BlumkinConfig, granted: Iterable[str]) -> dict[str, Any]:
@@ -439,6 +478,27 @@ def refresh_silent(config: BlumkinConfig | None = None) -> dict[str, Any]:
     """Force silent ``get_token`` + persist cache; never open a browser."""
     create_credential(config, allow_interactive=False)
     return status_dict(config)
+
+
+def verify_login(config: BlumkinConfig | None = None) -> None:
+    """After an interactive sign-in, prove the cache works by a silent refresh (issue #991).
+
+    A login that stored a grant but cannot refresh silently (new scopes added since, a consent
+    that did not stick) would otherwise look like a success and fail on the next command. The
+    check never opens a browser; a failure says what to do instead of claiming success.
+    """
+    cfg = config or load_config()
+    try:
+        create_credential(cfg, allow_interactive=False)
+    except AuthTransientError:
+        return  # the network, not the grant: the login itself is fine
+    except AuthError as exc:
+        raise AuthRequiredError(
+            "The sign-in finished, but a silent token refresh with every scope this profile asks "
+            f"for still fails: {exc} Run `blumkin auth login` again and approve every permission "
+            "on the consent page (a tenant admin may have to approve some); if it keeps "
+            "failing, `blumkin auth logout` first, then `auth login`."
+        ) from exc
 
 
 def logout(config: BlumkinConfig | None = None) -> None:
@@ -575,7 +635,24 @@ def _cache_key(cfg: BlumkinConfig) -> tuple[str, str]:
     return (str(cfg.config_dir), cfg.profile)
 
 
-def _classify_get_token_error(exc: BaseException) -> AuthError:
+def _consent_required_error(cfg: BlumkinConfig | None) -> AuthRequiredError:
+    """The error for AADSTS65001: a scope was never consented, the sign-in itself is fine."""
+    missing = unconsented_scopes(cfg) if cfg is not None else []
+    flags = flags_for_missing_scopes(cfg, missing) if cfg is not None and missing else []
+    detail = ""
+    if missing:
+        detail = f" Not yet consented: {', '.join(missing)}."
+    if flags:
+        detail += f" They come from {', '.join(f'{flag} = true' for flag in flags)} in config.toml."
+    return AuthRequiredError(
+        "A permission this profile now asks for has not been consented to yet (AADSTS65001); "
+        "the sign-in itself is still valid, so the refresh token was not revoked or expired."
+        f"{detail} Run `blumkin auth login` on a TTY to grant it: no `auth logout` is needed, "
+        "and a tenant admin may have to approve a permission that needs admin consent."
+    )
+
+
+def _classify_get_token_error(exc: BaseException, cfg: BlumkinConfig | None = None) -> AuthError:
     """Map a non-interactive ``get_token`` failure to a typed auth error."""
     if isinstance(exc, OSError):
         # TimeoutError and most requests/httpx transport errors are OSError
@@ -591,6 +668,9 @@ def _classify_get_token_error(exc: BaseException) -> AuthError:
         return AuthTransientError(
             f"Microsoft token endpoint returned a transient error: {exc}. Safe to retry."
         )
+    # Consent first: AADSTS65001 arrives wrapped in `invalid_grant`, which is not a dead grant.
+    if "AADSTS65001" in msg or "AADSTS65004" in msg:
+        return _consent_required_error(cfg)
     if "invalid_grant" in msg or "AADSTS70008" in msg or "AADSTS700082" in msg:
         return AuthRequiredError(
             "Microsoft refresh token was revoked or expired. Run `blumkin auth login` "
