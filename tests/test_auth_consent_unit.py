@@ -211,10 +211,9 @@ def test_a_cache_with_no_access_token_for_the_client_lists_nothing(
 def test_verify_login_does_not_repeat_run_login_when_consent_did_not_stick(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from blumkin.auth import ConsentRequiredError
-
-    _setup(tmp_path, monkeypatch)
-    cause = ConsentRequiredError("not consented (AADSTS65001). Run `blumkin auth login` on a TTY")
+    _setup(tmp_path, monkeypatch, "channel_member_scopes = true\n")
+    cause = auth._consent_required_error(load_config(), "AADSTS65001")
+    assert "Run `blumkin auth login`" in str(cause)  # the plain error still says it
     with (
         patch("blumkin.auth.create_credential", side_effect=cause),
         pytest.raises(AuthRequiredError) as caught,
@@ -222,4 +221,6 @@ def test_verify_login_does_not_repeat_run_login_when_consent_did_not_stick(
         verify_login(load_config())
     message = str(caught.value)
     assert "still not granted" in message and "tenant admin" in message
-    assert message.index("tenant admin") < message.index("Details:")  # the advice leads
+    assert "What is missing:" in message and "TeamMember.Read.All" in message
+    assert "Run `blumkin auth login`" not in message  # the person just did
+    assert "auth logout" not in message

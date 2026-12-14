@@ -39,7 +39,12 @@ class AuthRequiredError(AuthError):
 
 
 class ConsentRequiredError(AuthRequiredError):
-    """A requested permission was never consented to (AADSTS65001/65004), the sign-in is fine."""
+    """A requested permission was never consented to (AADSTS65001/65004), the sign-in is fine.
+
+    `facts` is the description without the instruction, for a caller that gives its own.
+    """
+
+    facts: str = ""
 
 
 class AuthTransientError(AuthError):
@@ -513,7 +518,7 @@ def verify_login(config: BlumkinConfig | None = None) -> None:
             "The sign-in finished, but a permission this profile asks for was still not granted: "
             "approve every permission on the consent page (do not skip any), and if the page "
             "does not offer it or it is refused, ask a tenant admin to approve it. "
-            f"Details: {exc}"
+            f"What is missing: {exc.facts or str(exc)}"
         ) from exc
     except AuthError as exc:
         raise AuthRequiredError(
@@ -655,29 +660,38 @@ def _cache_key(cfg: BlumkinConfig) -> tuple[str, str]:
     return (str(cfg.config_dir), cfg.profile)
 
 
+def _consent_facts(cfg: BlumkinConfig | None, code: str) -> str:
+    """What is wrong for AADSTS65001/65004, with no instruction: which scopes, which flags."""
+    missing = unconsented_scopes(cfg) if cfg is not None else []
+    flags = flags_for_missing_scopes(cfg, missing) if cfg is not None and missing else []
+    text = (
+        "A permission this profile asks for has not been consented to "
+        f"({code}{', declined' if code == 'AADSTS65004' else ''}); the sign-in itself is still "
+        "valid, so the refresh token was not revoked or expired."
+    )
+    if missing:
+        text += f" Not yet consented: {', '.join(missing)}."
+    if flags:
+        named = ", ".join(f"{flag} = true" for flag in flags)
+        text += (
+            f" Flags that bring them: {named} (config.toml; a flag such as channel_scopes can "
+            "also be switched on by a more specific channel flag)."
+        )
+    return text
+
+
 def _consent_required_error(cfg: BlumkinConfig | None, code: str) -> ConsentRequiredError:
     """The error for AADSTS65001 or AADSTS65004: consent is missing, the sign-in itself is fine.
 
     `code` is the one the token endpoint sent (65004 means consent was declined).
     """
-    missing = unconsented_scopes(cfg) if cfg is not None else []
-    flags = flags_for_missing_scopes(cfg, missing) if cfg is not None and missing else []
-    detail = ""
-    if missing:
-        detail = f" Not yet consented: {', '.join(missing)}."
-    if flags:
-        named = ", ".join(f"{flag} = true" for flag in flags)
-        detail += (
-            f" Flags that bring them: {named} (config.toml; a flag such as channel_scopes can "
-            "also be switched on by a more specific channel flag)."
-        )
-    return ConsentRequiredError(
-        "A permission this profile now asks for has not been consented to "
-        f"({code}{', declined' if code == 'AADSTS65004' else ''}); "
-        "the sign-in itself is still valid, so the refresh token was not revoked or expired."
-        f"{detail} Run `blumkin auth login` on a TTY to grant it: no `auth logout` is needed, "
-        "and a tenant admin may have to approve a permission that needs admin consent."
+    error = ConsentRequiredError(
+        f"{_consent_facts(cfg, code)} Run `blumkin auth login` on a TTY to grant it: no "
+        "`auth logout` is needed, and a tenant admin may have to approve a permission that "
+        "needs admin consent."
     )
+    error.facts = _consent_facts(cfg, code)
+    return error
 
 
 def _classify_get_token_error(exc: BaseException, cfg: BlumkinConfig | None = None) -> AuthError:
