@@ -2059,7 +2059,10 @@ there is a beat to review the event before anyone is notified. `--body` /
 whole days, and never attaches a Teams link (an all-day online meeting is
 rejected); a date-only `--start` without `--all-day` is an error.
 `--remind-email` adds an email reminder on Google and an Outlook popup
-reminder on Microsoft. For a cross-timezone or external attendee, run
+reminder on Microsoft. `--show-as free|tentative|busy|oof|working-elsewhere` sets how the event
+shows on the calendar (Microsoft's default for an all-day event is busy, so an all-day PTO event
+shared with a team list wants `--show-as free` before anyone is invited); Google has only free
+and busy and refuses the rest. For a cross-timezone or external attendee, run
 `calendar freebusy` or `calendar suggest` first and pick a slot inside their
 working hours before inviting them. `--start` stays in the organizer timezone.
 
@@ -2214,7 +2217,9 @@ list. `--teams` attaches an online meeting, `--no-teams` removes it, omit to
 leave it. `--all-day` / `--no-all-day` convert the event type (`--start` becomes
 a date, `--duration` whole days). `--start` alone keeps the current length;
 `--duration` or `--end` (not both) sets a new one. Editing a recurring series
-edits the whole series. Uses Calendars.ReadWrite; requires `--yes`.
+edits the whole series. `--show-as` changes only how the event shows (free, tentative, busy,
+oof, working-elsewhere; Google has only free and busy), and on Google a `--show-as`-only update
+sends no notification. Uses Calendars.ReadWrite; requires `--yes`.
 
 Adding or replacing attendees on an event `calendar create` produced this
 session is gated on the confirm cooldown (issue #365): it refuses to run
