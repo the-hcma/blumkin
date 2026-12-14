@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from click.testing import CliRunner
 
+from blumkin.browser.actions import SignInTimeoutError
 from blumkin.browser.discovery import BrowserKind, BrowserNotFoundError, ResolvedBrowser
 from blumkin.browser.launcher import (
     BrowserCloseError,
@@ -897,9 +898,28 @@ def test_open_failure_still_prints_the_restart_note(
     )
 
     def refused(*_a: Any, **_k: Any) -> Any:
-        raise RuntimeError("sign-in timed out")
+        raise SignInTimeoutError("sign-in timed out")
 
     monkeypatch.setattr("blumkin.cli.goto_task", refused)
     result = CliRunner().invoke(main, ["browser", "launch", "expense-report", "--open"])
     assert result.exit_code != EXIT_SUCCESS
     assert "browser close expense-report" in result.output
+
+
+def test_open_failure_keeps_the_restart_note_in_the_json_error(
+    _config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (_config_dir / "config.toml").write_text(_SWITCH_TASK)
+    create_profile(_config_dir, "expense-report")
+    monkeypatch.setattr(
+        "blumkin.browser.commands.read_session", lambda path, **_kw: _with_switches()
+    )
+
+    def refused(*_a: Any, **_k: Any) -> Any:
+        raise SignInTimeoutError("sign-in timed out")
+
+    monkeypatch.setattr("blumkin.cli.goto_task", refused)
+    result = _run("browser", "launch", "expense-report", "--open")
+    assert result.exit_code != EXIT_SUCCESS
+    error = json.loads(result.output.strip().splitlines()[-1])
+    assert "browser close expense-report" in error["browser_args_note"]
