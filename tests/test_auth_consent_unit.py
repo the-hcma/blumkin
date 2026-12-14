@@ -66,7 +66,7 @@ def test_a_consent_error_says_consent_not_revoked_and_names_the_flag(
     assert "AADSTS65001" in message and "not been consented" in message
     assert "was not revoked or expired" in message
     assert "channel_member_scopes = true" in message
-    assert "channel_scopes = true" not in message  # implied by the flag above, never written
+    assert "can also be switched on by a more specific channel flag" in message
     assert "ChannelMember.Read.All" in message and "TeamMember.Read.All" in message
     assert "no `auth logout` is needed" in message and "tenant admin" in message
     assert "refresh token was revoked or expired. Run" not in message
@@ -139,19 +139,6 @@ def test_verify_login_ignores_a_transient_network_error(
         verify_login(load_config())
 
 
-def test_an_implied_channel_flag_is_named_only_when_nothing_more_specific_is_enabled(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _setup(tmp_path, monkeypatch, "channel_scopes = true\n")
-    cfg = load_config()
-    assert flags_for_missing_scopes(cfg, ["ChannelMessage.Read.All"]) == ["channel_scopes"]
-    _setup(tmp_path, monkeypatch, "channel_member_scopes = true\n")
-    cfg = load_config()
-    assert flags_for_missing_scopes(cfg, ["ChannelMessage.Read.All", "TeamMember.Read.All"]) == [
-        "channel_member_scopes"
-    ]
-
-
 def test_a_scope_in_two_groups_names_every_enabled_flag(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -160,24 +147,6 @@ def test_a_scope_in_two_groups_names_every_enabled_flag(
     assert flags_for_missing_scopes(cfg, ["TeamMember.Read.All"]) == [
         "channel_manage_scopes",
         "channel_member_scopes",
-    ]
-
-
-def test_channel_write_is_named_when_it_is_the_flag_that_brings_the_scope(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _setup(tmp_path, monkeypatch, "channel_write_scopes = true\nchannel_member_scopes = true\n")
-    assert flags_for_missing_scopes(load_config(), ["ChannelMessage.Send"]) == [
-        "channel_write_scopes"
-    ]
-
-
-def test_an_implied_channel_read_scope_is_blamed_on_the_flag_that_was_written(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _setup(tmp_path, monkeypatch, "channel_member_scopes = true\n")
-    assert flags_for_missing_scopes(load_config(), ["ChannelMessage.Read.All"]) == [
-        "channel_member_scopes"
     ]
 
 
@@ -199,3 +168,14 @@ def test_a_cache_that_does_not_parse_is_unknown_not_empty(
     _setup(tmp_path, monkeypatch, "channel_member_scopes = true\n")
     (tmp_path / "profiles" / "default" / "msal_token_cache.json").write_text("{")
     assert auth.unconsented_scopes(load_config()) == []
+
+
+def test_every_enabled_flag_that_brings_a_missing_scope_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Implied flags cannot be told from written ones in the loaded config, so all are named."""
+    _setup(tmp_path, monkeypatch, "channel_member_scopes = true\nchannel_write_scopes = true\n")
+    cfg = load_config()
+    assert flags_for_missing_scopes(cfg, ["ChannelMessage.Send"]) == ["channel_write_scopes"]
+    assert flags_for_missing_scopes(cfg, ["ChannelMessage.Read.All"]) == ["channel_scopes"]
+    assert flags_for_missing_scopes(cfg, ["TeamMember.Read.All"]) == ["channel_member_scopes"]

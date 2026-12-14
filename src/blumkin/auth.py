@@ -384,37 +384,19 @@ _SCOPE_FLAGS: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 
 
-#: Flags a more specific channel flag turns on implicitly: `channel_member_scopes = true` makes
-#: the config say `channel_scopes = true` too. The person never wrote it in that case, so it is
-#: replaced by the specific flags that are enabled (see `flags_for_missing_scopes`).
-_IMPLIED_FLAGS = frozenset({"channel_scopes"})
-_IMPLYING_FLAGS = (
-    "channel_edit_scopes",
-    "channel_files_scopes",
-    "channel_manage_scopes",
-    "channel_member_scopes",
-    "channel_write_scopes",
-)
-
-
 def flags_for_missing_scopes(cfg: BlumkinConfig, missing: Iterable[str]) -> list[str]:
-    """The config flags that bring in the ``missing`` scopes, as the person wrote them (sorted).
+    """The enabled config flags whose scope groups hold any of ``missing`` (sorted).
 
-    A scope held by several groups (`TeamMember.Read.All` is in both the member and the manage
-    group) names every enabled flag with it. `channel_scopes` is switched on by every more
-    specific channel flag, so when one is enabled it is replaced by those flags: the person
-    wrote them, not `channel_scopes`.
+    The loaded config cannot tell a flag the person wrote from one another flag switched on
+    (`channel_member_scopes = true` also makes `channel_scopes` true), so every enabled flag that
+    brings a missing scope is named, and the error says some may be implied.
     """
     wanted = {m.casefold() for m in missing}
-    hit = {
+    return sorted(
         flag
         for flag, group in _SCOPE_FLAGS
         if getattr(cfg, flag, False) and any(scope.casefold() in wanted for scope in group)
-    }
-    parents = {flag for flag in _IMPLYING_FLAGS if getattr(cfg, flag, False)}
-    if hit & _IMPLIED_FLAGS and parents:
-        hit = (hit - _IMPLIED_FLAGS) | parents
-    return sorted(hit)
+    )
 
 
 def unconsented_scopes(cfg: BlumkinConfig) -> list[str]:
@@ -675,7 +657,11 @@ def _consent_required_error(cfg: BlumkinConfig | None, code: str) -> AuthRequire
     if missing:
         detail = f" Not yet consented: {', '.join(missing)}."
     if flags:
-        detail += f" They come from {', '.join(f'{flag} = true' for flag in flags)} in config.toml."
+        named = ", ".join(f"{flag} = true" for flag in flags)
+        detail += (
+            f" Flags that bring them: {named} (config.toml; a flag such as channel_scopes can "
+            "also be switched on by a more specific channel flag)."
+        )
     return AuthRequiredError(
         "A permission this profile now asks for has not been consented to "
         f"({code}{', declined' if code == 'AADSTS65004' else ''}); "
