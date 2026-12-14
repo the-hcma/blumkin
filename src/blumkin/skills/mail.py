@@ -252,6 +252,7 @@ def append_mail_signature(
     body_type: str,
     config: BlumkinConfig,
     no_signature: bool = False,
+    check_urls: bool = True,
 ) -> str:
     """Append the configured signature when enabled and not opted out.
 
@@ -265,11 +266,15 @@ def append_mail_signature(
       this account (see :mod:`blumkin.mail_signature_state`) - otherwise a draft
       blumkin leaves in the mailbox ends up double-signed once Outlook's compose
       pipeline touches it.
+
+    ``check_urls=False`` is for an HTML copy made from a ``text`` body (the Google plain-text
+    alternative): plain text is out of scope for the bare-URL rule.
     """
     validate_outbound_text(content, config=config, field_name="mail body")
     if body_type == "html":
         validate_mail_html_format(content, config=config, field_name="mail body")
-        validate_no_bare_urls_in_html(content, config=config, field_name="mail body")
+        if check_urls:
+            validate_no_bare_urls_in_html(content, config=config, field_name="mail body")
     signature = config.mail_signature
     if no_signature or not signature.enabled:
         return content

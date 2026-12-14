@@ -1669,3 +1669,19 @@ def test_mail_update_draft_keep_quoted_keeps_the_line_breaks_in_the_plain_part(
     plain = _content(sent, "plain").replace("\r\n", "\n")
     assert "a\nb" in plain
     assert "<blockquote>" not in plain
+
+
+def test_mail_draft_text_with_a_url_is_not_refused_by_the_bare_url_rule(tmp_path: Path) -> None:
+    # Plain text is out of scope for forbid_bare_urls_in_formatted; its generated html
+    # alternative must not be checked either.
+    service = _service(create_result={"id": "d"})
+    with _patched(service):
+        asyncio.run(
+            GoogleWorkspaceProvider(_cfg(tmp_path)).mail_draft(
+                to="a@example.com",
+                subject="S",
+                body="see https://x.example/app",
+                body_type="text",
+            )
+        )
+    assert "https://x.example/app" in _content(_sent_message(service, "create"), "html")

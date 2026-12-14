@@ -420,6 +420,7 @@ async def mail_draft(
         append_mail_signature(
             render_plain_text_email(content, cfg),
             body_type="html",
+            check_urls=False,
             config=cfg,
             no_signature=no_signature,
         )
@@ -751,6 +752,7 @@ async def mail_update_draft(
             new_html_alternative = append_mail_signature(
                 render_plain_text_email(new_content, cfg),
                 body_type="html",
+                check_urls=False,
                 config=cfg,
                 no_signature=no_signature,
             )
@@ -998,6 +1000,7 @@ def _comment_text_html_alternative(
     return append_mail_signature(
         render_plain_text_email(content, config),
         body_type="html",
+        check_urls=False,
         config=config,
         no_signature=no_signature,
     )
