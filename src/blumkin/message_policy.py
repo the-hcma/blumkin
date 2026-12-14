@@ -519,7 +519,11 @@ _CHAT_ALLOWED_TAGS = frozenset(
     }
 )  # fmt: skip
 _CHAT_VOID_TAGS = frozenset({"br"})
-_CHAT_BARE_URL_RE = re.compile(r"https?://[^\s<>]+", re.IGNORECASE)
+# A link needs a host (so a lone `http://` is not one) and stops at the punctuation that
+# separates links written without spaces, as in `(https://a.example),(https://b.example)`.
+_CHAT_BARE_URL_RE = re.compile(
+    r"\bhttps?://[a-z0-9][a-z0-9.-]*(?::\d+)?(?:[/?#][^\s<>()\[\],;\"']*)?", re.IGNORECASE
+)
 _CHAT_DROP_WITH_CONTENT = frozenset({"script", "style", "title", "iframe", "object"})
 _CHAT_SAFE_HREF_RE = re.compile(r"^(https?://|mailto:)", re.IGNORECASE)
 _CHAT_LIST_MARKER_RE = re.compile(r"^\s*(?:[-*\u2022]|\d+[.)])\s+\S")

@@ -395,6 +395,17 @@ def test_one_link_or_none_is_accepted(text: str, tmp_path: Path) -> None:
     validate_link_lists_have_formatting(text, config=_cfg(tmp_path), body_type="text")
 
 
+def test_links_without_spaces_between_them_still_count_as_two(tmp_path: Path) -> None:
+    text = "Links: (https://one.example/a),(https://two.example/b)"
+    with pytest.raises(ValueError, match="two or more bare links"):
+        validate_link_lists_have_formatting(text, config=_cfg(tmp_path), body_type="text")
+
+
+def test_an_incomplete_scheme_is_not_a_link(tmp_path: Path) -> None:
+    text = "Use http://, https://. or https://real.example/page for it"
+    validate_link_lists_have_formatting(text, config=_cfg(tmp_path), body_type="text")
+
+
 def test_formatted_body_types_and_the_opt_out_skip_the_link_check(tmp_path: Path) -> None:
     for kind in ("markdown", "html"):
         validate_link_lists_have_formatting(_LINKS, config=_cfg(tmp_path), body_type=kind)
