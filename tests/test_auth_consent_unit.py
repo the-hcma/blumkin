@@ -126,7 +126,7 @@ def test_verify_login_does_not_claim_success_when_the_refresh_still_fails(
     failure = AuthRequiredError("Silent token refresh failed.")
     with (
         patch("blumkin.auth.create_credential", side_effect=failure),
-        pytest.raises(AuthRequiredError, match="sign-in finished, but a silent token refresh"),
+        pytest.raises(AuthRequiredError, match="sign-in finished, but the stored grant"),
     ):
         verify_login(load_config())
 
@@ -161,3 +161,41 @@ def test_a_scope_in_two_groups_names_every_enabled_flag(
         "channel_manage_scopes",
         "channel_member_scopes",
     ]
+
+
+def test_channel_write_is_named_when_it_is_the_flag_that_brings_the_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup(tmp_path, monkeypatch, "channel_write_scopes = true\nchannel_member_scopes = true\n")
+    assert flags_for_missing_scopes(load_config(), ["ChannelMessage.Send"]) == [
+        "channel_write_scopes"
+    ]
+
+
+def test_an_implied_channel_read_scope_is_blamed_on_the_flag_that_was_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup(tmp_path, monkeypatch, "channel_member_scopes = true\n")
+    assert flags_for_missing_scopes(load_config(), ["ChannelMessage.Read.All"]) == [
+        "channel_member_scopes"
+    ]
+
+
+@pytest.mark.parametrize(("code", "declined"), [("AADSTS65001", False), ("AADSTS65004", True)])
+def test_both_consent_codes_map_to_the_consent_error_and_keep_their_code(
+    code: str, declined: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup(tmp_path, monkeypatch, "channel_member_scopes = true\n")
+    with pytest.raises(AuthRequiredError) as caught:
+        _call(_credential(f"invalid_grant: {code}: consent"))
+    message = str(caught.value)
+    assert code in message and ("declined" in message) is declined
+    assert "was not revoked or expired" in message
+
+
+def test_a_cache_that_does_not_parse_is_unknown_not_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup(tmp_path, monkeypatch, "channel_member_scopes = true\n")
+    (tmp_path / "profiles" / "default" / "msal_token_cache.json").write_text("{")
+    assert auth.unconsented_scopes(load_config()) == []

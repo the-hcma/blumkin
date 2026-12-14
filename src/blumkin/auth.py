@@ -384,27 +384,36 @@ _SCOPE_FLAGS: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 
 
-#: Flags that are turned on implicitly by a more specific flag (`channel_member_scopes = true`
-#: makes the config say `channel_scopes = true` too), so they are named only when nothing more
-#: specific explains the missing scope: the person never wrote them in that case.
-_IMPLIED_FLAGS = frozenset({"channel_scopes", "channel_write_scopes"})
+#: Flags a more specific channel flag turns on implicitly: `channel_member_scopes = true` makes
+#: the config say `channel_scopes = true` too. The person never wrote it in that case, so it is
+#: replaced by the specific flags that are enabled (see `flags_for_missing_scopes`).
+_IMPLIED_FLAGS = frozenset({"channel_scopes"})
+_IMPLYING_FLAGS = (
+    "channel_edit_scopes",
+    "channel_files_scopes",
+    "channel_manage_scopes",
+    "channel_member_scopes",
+    "channel_write_scopes",
+)
 
 
 def flags_for_missing_scopes(cfg: BlumkinConfig, missing: Iterable[str]) -> list[str]:
     """The config flags that bring in the ``missing`` scopes, as the person wrote them (sorted).
 
     A scope held by several groups (`TeamMember.Read.All` is in both the member and the manage
-    group) names every enabled flag with it. The channel read and write flags that other channel
-    flags switch on are left out when such a more specific flag is enabled.
+    group) names every enabled flag with it. `channel_scopes` is switched on by every more
+    specific channel flag, so when one is enabled it is replaced by those flags: the person
+    wrote them, not `channel_scopes`.
     """
     wanted = {m.casefold() for m in missing}
-    hit = [
+    hit = {
         flag
         for flag, group in _SCOPE_FLAGS
         if getattr(cfg, flag, False) and any(scope.casefold() in wanted for scope in group)
-    ]
-    if any(flag.startswith("channel_") and flag not in _IMPLIED_FLAGS for flag in hit):
-        hit = [flag for flag in hit if flag not in _IMPLIED_FLAGS]
+    }
+    parents = {flag for flag in _IMPLYING_FLAGS if getattr(cfg, flag, False)}
+    if hit & _IMPLIED_FLAGS and parents:
+        hit = (hit - _IMPLIED_FLAGS) | parents
     return sorted(hit)
 
 
@@ -418,6 +427,10 @@ def unconsented_scopes(cfg: BlumkinConfig) -> list[str]:
         return []
     if raw is None:
         return []
+    try:
+        json.loads(raw)
+    except ValueError:
+        return []  # a cache that does not parse is unknown, not "nothing granted"
     return sorted(_missing_scopes(requested, granted))
 
 
@@ -495,23 +508,25 @@ def refresh_silent(config: BlumkinConfig | None = None) -> dict[str, Any]:
 
 
 def verify_login(config: BlumkinConfig | None = None) -> None:
-    """After an interactive sign-in, prove the cache works by a silent refresh (issue #991).
+    """After an interactive sign-in, check the cached grant covers every scope (issue #991).
 
-    A login that stored a grant but cannot refresh silently (new scopes added since, a consent
-    that did not stick) would otherwise look like a success and fail on the next command. The
-    check never opens a browser; a failure says what to do instead of claiming success.
+    A token request without a browser for every scope the profile asks for. It is normally
+    answered from the access token the login just stored, so it proves the cached grant covers
+    those scopes (a consent that did not stick fails here), not that the refresh token can mint
+    a new one later. A network error is not a grant problem: the check is skipped then, and the
+    login is not failed for it.
     """
     cfg = config or load_config()
     try:
         create_credential(cfg, allow_interactive=False)
     except AuthTransientError:
-        return  # the network, not the grant: the login itself is fine
+        return
     except AuthError as exc:
         raise AuthRequiredError(
-            "The sign-in finished, but a silent token refresh with every scope this profile asks "
-            f"for still fails: {exc} Run `blumkin auth login` again and approve every permission "
-            "on the consent page (a tenant admin may have to approve some); if it keeps "
-            "failing, `blumkin auth logout` first, then `auth login`."
+            "The sign-in finished, but the stored grant does not cover every scope this profile "
+            f"asks for: {exc} Run `blumkin auth login` again and approve every permission on the "
+            "consent page (a tenant admin may have to approve some); if it keeps failing, "
+            "`blumkin auth logout` first, then `auth login`."
         ) from exc
 
 
@@ -649,8 +664,11 @@ def _cache_key(cfg: BlumkinConfig) -> tuple[str, str]:
     return (str(cfg.config_dir), cfg.profile)
 
 
-def _consent_required_error(cfg: BlumkinConfig | None) -> AuthRequiredError:
-    """The error for AADSTS65001: a scope was never consented, the sign-in itself is fine."""
+def _consent_required_error(cfg: BlumkinConfig | None, code: str) -> AuthRequiredError:
+    """The error for AADSTS65001 or AADSTS65004: consent is missing, the sign-in itself is fine.
+
+    `code` is the one the token endpoint sent (65004 means consent was declined).
+    """
     missing = unconsented_scopes(cfg) if cfg is not None else []
     flags = flags_for_missing_scopes(cfg, missing) if cfg is not None and missing else []
     detail = ""
@@ -659,7 +677,8 @@ def _consent_required_error(cfg: BlumkinConfig | None) -> AuthRequiredError:
     if flags:
         detail += f" They come from {', '.join(f'{flag} = true' for flag in flags)} in config.toml."
     return AuthRequiredError(
-        "A permission this profile now asks for has not been consented to yet (AADSTS65001); "
+        "A permission this profile now asks for has not been consented to "
+        f"({code}{', declined' if code == 'AADSTS65004' else ''}); "
         "the sign-in itself is still valid, so the refresh token was not revoked or expired."
         f"{detail} Run `blumkin auth login` on a TTY to grant it: no `auth logout` is needed, "
         "and a tenant admin may have to approve a permission that needs admin consent."
@@ -683,8 +702,9 @@ def _classify_get_token_error(exc: BaseException, cfg: BlumkinConfig | None = No
             f"Microsoft token endpoint returned a transient error: {exc}. Safe to retry."
         )
     # Consent first: AADSTS65001 arrives wrapped in `invalid_grant`, which is not a dead grant.
-    if "AADSTS65001" in msg or "AADSTS65004" in msg:
-        return _consent_required_error(cfg)
+    for consent_code in ("AADSTS65001", "AADSTS65004"):
+        if consent_code in msg:
+            return _consent_required_error(cfg, consent_code)
     if "invalid_grant" in msg or "AADSTS70008" in msg or "AADSTS700082" in msg:
         return AuthRequiredError(
             "Microsoft refresh token was revoked or expired. Run `blumkin auth login` "
