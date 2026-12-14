@@ -134,6 +134,27 @@ def validate_mail_html_format(content: str, *, config: BlumkinConfig, field_name
         )
 
 
+def validate_no_bare_urls_in_html(content: str, *, config: BlumkinConfig, field_name: str) -> None:
+    """Refuse an HTML body (also rendered Markdown) with a bare ``http(s)`` URL as plain text.
+
+    Some clients show such a URL as unclickable text (issue #993). A URL inside ``<a>``, inside
+    code (``<code>``, ``<pre>``), or in an attribute value (``href``, ``src``) is fine: only
+    the visible text outside those is read.
+    """
+    if not config.message_policy.forbid_bare_urls_in_formatted:
+        return
+    scanner = _BareUrlScan()
+    scanner.feed(content)
+    scanner.close()
+    if scanner.found:
+        raise ValueError(
+            f"{field_name} has the bare URL {scanner.found[:60]!r}, which some clients show as "
+            'text you cannot click; wrap it as <a href="URL">label</a> in html or as '
+            "[label](URL) in markdown, or set forbid_bare_urls_in_formatted = false for the "
+            "profile (see docs/outbound-message-policy.md)"
+        )
+
+
 def _require_configured_font(
     scan: _HtmlFormatScan, *, config: BlumkinConfig, field_name: str
 ) -> None:
@@ -296,6 +317,34 @@ _CSS_RESET = frozenset({"initial", "revert"})
 _FONT_SHORTHAND_RE = re.compile(
     r"(?:^|\s)(\d+(?:\.\d+)?(?:px|pt|em|rem|%))(?:\s*/\s*\S+)?\s+(?P<family>\S.*)$", re.IGNORECASE
 )
+
+
+_BARE_URL_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
+_NO_URL_SCAN_TAGS = frozenset({"a", "code", "pre", "script", "style", "template", "title"})
+
+
+class _BareUrlScan(HTMLParser):
+    """Finds the first ``http(s)`` URL in visible text that is not a link or code."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.found = ""
+        self._skip_depth = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in _NO_URL_SCAN_TAGS:
+            self._skip_depth += 1
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in _NO_URL_SCAN_TAGS and self._skip_depth:
+            self._skip_depth -= 1
+
+    def handle_data(self, data: str) -> None:
+        if self.found or self._skip_depth:
+            return
+        match = _BARE_URL_RE.search(data)
+        if match:
+            self.found = match.group(0)
 
 
 class _HtmlFormatScan(HTMLParser):

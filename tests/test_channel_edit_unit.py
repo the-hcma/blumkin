@@ -49,6 +49,7 @@ def cfg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> BlumkinConfig:
     monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
     (tmp_path / "config.toml").write_text(
         '[profiles.default]\nclient_id = "abc"\nchannel_edit_scopes = true\n'
+        "wo1162425_scopes = true\nchannel_member_scopes = true\n"
     )
     return load_config()
 
@@ -164,12 +165,114 @@ def test_a_missing_edit_scope_names_the_toggle(
     assert "channel_edit_scopes = true" in str(err.value.hint)
 
 
-def test_an_edit_draft_refuses_the_mention_syntax(
+_SAM = {
+    "ambiguous": False,
+    "matches": [],
+    "person": {
+        "id": "uid-sam",
+        "display_name": "Sam Rivera",
+        "email": "sam@brk.tech",
+        "user_principal_name": "sam@brk.tech",
+    },
+}
+
+
+def _people(monkeypatch: pytest.MonkeyPatch, result: Any = _SAM) -> AsyncMock:
+    mock = AsyncMock(side_effect=result if isinstance(result, Exception) else None)
+    if not isinstance(result, Exception):
+        mock.return_value = result
+    monkeypatch.setattr("blumkin.mentions.people_resolve", mock)
+    return mock
+
+
+def _tagged(mid: str, text: str, *people: tuple[str, str]) -> SimpleNamespace:
+    post = _post(mid, text)
+    post.mentions = [
+        SimpleNamespace(
+            id=index,
+            mention_text=name,
+            mentioned=SimpleNamespace(
+                user=SimpleNamespace(display_name=name, id=uid), conversation=None
+            ),
+        )
+        for index, (uid, name) in enumerate(people)
+    ]
+    return post
+
+
+def test_an_edit_draft_resolves_a_mention_and_the_edit_sends_its_entity(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _client(monkeypatch)
+    _people(monkeypatch)
+    payload = _edit_draft(cfg, text="Hi @[Sam Rivera], fixed")
+    assert '<at id="0">Sam Rivera</at>' in payload["draft"]["text"]
+    assert [p["display_name"] for p in payload["notifies"]["people"]] == ["Sam Rivera"]
+    asyncio.run(channel_edit(draft_id=payload["draft"]["id"], config=cfg))
+    sent = _message(client).patch.await_args.args[0]
+    (mention,) = sent.mentions
+    assert mention.mentioned.user.id == "uid-sam"
+
+
+def test_keeping_a_tagged_person_in_an_edit_notifies_nobody_new(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _client(monkeypatch, _tagged("m1", "hi Sam Rivera", ("uid-sam", "Sam Rivera")))
+    _people(monkeypatch)
+    payload = _edit_draft(cfg, text="hi @[Sam Rivera], now with a link")
+    assert payload["notifies"]["people"] == []
+    assert payload["warnings"] == []
+    asyncio.run(channel_edit(draft_id=payload["draft"]["id"], config=cfg))
+    (mention,) = _message(client).patch.await_args.args[0].mentions
+    assert mention.mentioned.user.id == "uid-sam"
+
+
+def test_an_edit_that_drops_a_tag_warns_and_clears_the_mentions(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _client(monkeypatch, _tagged("m1", "hi Sam Rivera", ("uid-sam", "Sam Rivera")))
+    payload = _edit_draft(cfg, text="hi all, fixed a typo")
+    assert any("drops the tag for Sam Rivera" in w for w in payload["warnings"])
+    asyncio.run(channel_edit(draft_id=payload["draft"]["id"], config=cfg))
+    assert _message(client).patch.await_args.args[0].mentions == []
+
+
+def test_adding_a_mention_to_an_edit_of_a_tagged_post_notifies_only_the_new_person(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _client(monkeypatch, _tagged("m1", "hi Pat Lee", ("uid-pat", "Pat Lee")))
+    _people(monkeypatch)
+    payload = _edit_draft(cfg, text="hi @[Sam Rivera]")
+    assert [p["display_name"] for p in payload["notifies"]["people"]] == ["Sam Rivera"]
+    assert any("Pat Lee" in w for w in payload["warnings"])
+
+
+def test_a_guest_can_be_mentioned_in_an_edit(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _client(monkeypatch)
+    _people(monkeypatch, LookupError("no people match for 'x'"))
+    guest = SimpleNamespace(
+        id="membership-id",
+        user_id="uid-rod",
+        display_name="Pinheiro, Rodrigo",
+        email="Rodrigo.Pinheiro@pccairframe.com",
+    )
+    client.teams.by_team_id.return_value.members.get = AsyncMock(
+        return_value=SimpleNamespace(value=[guest], odata_next_link=None)
+    )
+    payload = _edit_draft(cfg, text="hi @[Pinheiro, Rodrigo]")
+    asyncio.run(channel_edit(draft_id=payload["draft"]["id"], config=cfg))
+    (mention,) = _message(client).patch.await_args.args[0].mentions
+    assert mention.mentioned.user.id == "uid-rod"
+
+
+def test_an_edit_never_opens_a_mass_mention(
     cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _client(monkeypatch)
-    with pytest.raises(ValueError, match="not supported when editing"):
-        _edit_draft(cfg, text="Hi @[Sam Rivera]")
+    with pytest.raises(ValueError, match="mass-mention|EVERYONE|everyone"):
+        _edit_draft(cfg, text="hi @[channel]")
 
 
 def test_a_send_draft_is_not_an_edit_draft(
@@ -278,15 +381,13 @@ def test_the_sdk_names_the_reply_lookup_the_way_the_code_calls_it() -> None:
     assert hasattr(RepliesRequestBuilder, "by_chat_message_id1")
 
 
-def test_a_post_that_already_mentions_someone_cannot_be_edited(
+def test_a_post_that_already_mentions_someone_can_be_edited(
     cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    mentioned = _post("m1", "hi Sam")
-    mentioned.mentions = [SimpleNamespace(id=0)]
-    client = _client(monkeypatch, mentioned)
-    with pytest.raises(ValueError, match="mentions someone"):
-        _edit_draft(cfg)
-    _message(client).patch.assert_not_called()
+    client = _client(monkeypatch, _tagged("m1", "hi Sam", ("uid-sam", "Sam")))
+    payload = _edit_draft(cfg, text="hi all")
+    asyncio.run(channel_edit(draft_id=payload["draft"]["id"], config=cfg))
+    _message(client).patch.assert_awaited_once()
 
 
 def test_an_edit_that_landed_is_reported_even_when_the_read_back_fails(

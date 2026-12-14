@@ -92,6 +92,7 @@ from blumkin.message_policy import (
     body_font_declarations,
     should_suppress_signature,
     validate_mail_html_format,
+    validate_no_bare_urls_in_html,
     validate_no_double_signature,
     validate_outbound_text,
 )
@@ -268,6 +269,7 @@ def append_mail_signature(
     validate_outbound_text(content, config=config, field_name="mail body")
     if body_type == "html":
         validate_mail_html_format(content, config=config, field_name="mail body")
+        validate_no_bare_urls_in_html(content, config=config, field_name="mail body")
     signature = config.mail_signature
     if no_signature or not signature.enabled:
         return content

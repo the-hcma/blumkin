@@ -44,6 +44,7 @@ from blumkin.mentions import (
 )
 from blumkin.message_policy import (
     sanitize_chat_html,
+    validate_no_bare_urls_in_html,
     validate_no_html_in_text,
     validate_outbound_text,
 )
@@ -579,7 +580,6 @@ async def _own_message(
     reply_to: str | None,
     *,
     verb: str = "edit",
-    for_edit: bool = False,
 ) -> Any:
     """Read one post or reply and refuse unless the signed-in user wrote it (and it is live).
 
@@ -611,12 +611,6 @@ async def _own_message(
         )
     if getattr(message, "deleted_date_time", None):
         raise ValueError(f"message {message_id!r} is already deleted")
-    if for_edit and getattr(message, "mentions", None):
-        raise ValueError(
-            f"message {message_id!r} mentions someone, and an edit replaces the whole body, so "
-            "the mention would turn into plain text and notify nobody. Delete it and post a "
-            "new message instead. Nothing was changed."
-        )
     return message
 
 
@@ -633,26 +627,46 @@ async def channel_edit_draft(
     """Compose a replacement body for one of your own channel posts; nothing changes yet.
 
     Ownership is checked now (and again at ``channel edit``), so a post by someone else is
-    refused before any draft exists. ``@[name]`` mentions are refused: an edit replaces the
-    whole body, so a mention already in the post would become plain text.
+    refused before any draft exists. ``@[name]`` mentions are resolved like in ``channel draft``
+    (guests included): an edit replaces the whole body and its mentions, so a post that already
+    tags people keeps those tags only for the names written again, and the result says who is
+    newly tagged (``notifies``) and whose tag the edit drops (``warnings``).
     """
     mid = message_id.strip()
     if not mid:
         raise ValueError("--message-id is required")
     cfg = config or load_config()
-    if mention_names(text, is_markdown(body_type)):
-        raise ValueError(
-            "@[name] mentions are not supported when editing a post yet; post a new message "
-            "to mention someone"
-        )
-    body_text, kind = _compose_chat_body(text, body_type, config=cfg)
+    refuse_html_text(text, body_type, config=cfg)  # before any lookup, so the hint is not hidden
+    md = is_markdown(body_type)
+    has_mentions = bool(mention_names(text, md))
+    mentions: list[dict[str, Any]] = []
+    warnings = bare_at_warnings(text, md)
+    if not has_mentions:  # a plain body is validated before any Graph call
+        body_text, kind = _compose_chat_body(text, body_type, config=cfg)
     parent = (reply_to or "").strip() or None
     client = create_graph_client(cfg)
     resolved_team = await _resolve_team(client, team)
     resolved_channel = await _resolve_channel(client, resolved_team, channel, strict=True)
-    current = await _own_message(
-        client, resolved_team, resolved_channel, mid, parent, for_edit=True
-    )
+    current = await _own_message(client, resolved_team, resolved_channel, mid, parent)
+    if has_mentions:
+        body_text, kind, mentions, warnings = await _compose_with_mentions(
+            text,
+            body_type,
+            config=cfg,
+            mass_targets={"channel": resolved_channel, "team": resolved_team},
+            allow_mass=False,  # an edit never opens a mass mention
+            members=_members_loader(client, resolved_team, resolved_channel, cfg),
+        )
+    before = _message_to_dict(current)["mentions"]
+    already = {str(m["user_id"]) for m in before if m.get("user_id")}
+    now = {str(m["user_id"]) for m in mentions if m.get("kind") == "user"}
+    dropped = [str(m["name"]) for m in before if m.get("user_id") and str(m["user_id"]) not in now]
+    if dropped:
+        warnings = [
+            *warnings,
+            f"this edit drops the tag for {', '.join(dropped)}: write @[name] again to keep it",
+        ]
+    newly = [m for m in mentions if m.get("kind") != "user" or str(m["user_id"]) not in already]
     draft_id = f"channel-edit-{uuid.uuid4().hex}"
     record_composed(
         cfg,
@@ -660,7 +674,9 @@ async def channel_edit_draft(
         content={
             "body_type": kind,
             "channel": resolved_channel,
+            "had_mentions": bool(before),
             "kind": "channel-edit",
+            "mentions": mentions,
             "message_id": mid,
             "reply_to": parent,
             "team": resolved_team,
@@ -673,11 +689,14 @@ async def channel_edit_draft(
         "draft": {
             "body_type": kind,
             "id": draft_id,
+            "mentions": mentions,
             "message_id": mid,
             "reply_to": parent,
             "text": body_text,
         },
+        "notifies": notified(newly),
         "team": resolved_team,
+        "warnings": warnings,
     }
 
 
@@ -706,8 +725,13 @@ async def channel_edit(
     target = _message_builder(client, team, channel, mid, parent)
 
     async def apply() -> None:
-        await _own_message(client, team, channel, mid, parent, for_edit=True)
-        await target.patch(ChatMessage(body=body), request_configuration=_single_attempt())
+        await _own_message(client, team, channel, mid, parent)
+        message = ChatMessage(body=body)
+        if draft.get("mentions"):
+            message.mentions = graph_mentions(draft["mentions"])
+        elif draft.get("had_mentions"):
+            message.mentions = []  # the edit drops every tag the post had
+        await target.patch(message, request_configuration=_single_attempt())
 
     try:
         # The ownership read and the PATCH share one budget well inside the claim, so the claim
@@ -876,6 +900,8 @@ def _draft_body(cfg: BlumkinConfig, draft: dict[str, Any]) -> ItemBody:
     if kind != "text":
         content = sanitize_chat_html(content, allow_mentions=bool(draft.get("mentions")))
     validate_no_html_in_text(content, config=cfg, body_type=kind)  # a draft stored earlier
+    if kind != "text":
+        validate_no_bare_urls_in_html(content, config=cfg, field_name="chat text")
     validate_outbound_text(content, config=cfg, field_name="chat text")
     return ItemBody(
         content=content, content_type=BodyType.Html if kind != "text" else BodyType.Text
@@ -1383,6 +1409,7 @@ def format_channel_edit_draft_human(payload: dict[str, Any]) -> list[str]:
         f"  new: {sanitize_terminal(str(draft.get('text') or ''))}",
         body_type_line(draft.get("body_type")),
         "  everyone who can read the channel will see the edited post",
+        *mention_lines(payload.get("notifies"), payload.get("warnings")),
     ]
 
 
