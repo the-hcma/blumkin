@@ -527,8 +527,9 @@ def test_dropping_a_team_tag_is_warned_and_a_repeated_name_is_named_once(
     )
     _client(monkeypatch, post)
     payload = _edit_draft(cfg, text="hi all")
-    (warning,) = payload["warnings"]
-    assert warning.count("Sam") == 1 and "Platform" in warning
+    sam, mass = payload["warnings"]
+    assert sam.count("Sam") == 1 and "Platform" not in sam
+    assert "Platform" in mass and "cannot keep a channel or team tag" in mass
 
 
 def test_a_mass_mention_in_an_edit_is_refused_even_when_the_profile_relaxes_the_rule(
@@ -586,7 +587,9 @@ def test_a_team_tag_is_dropped_even_when_a_user_has_the_same_name(
         },
     )
     payload = _edit_draft(cfg, text="hi @[Platform]")
-    assert any("drops the tag for Platform" in w for w in payload["warnings"])
+    (warning,) = payload["warnings"]
+    assert "drops the @Platform tag" in warning and "cannot keep a channel or team tag" in warning
+    assert "write @[name] again" not in warning
 
 
 def test_a_draft_without_a_tag_snapshot_is_refused_when_the_post_has_tags(

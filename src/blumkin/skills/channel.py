@@ -670,13 +670,20 @@ async def channel_edit_draft(
     # person's tag is kept only when that account is tagged again (a name can repeat).
     dropped = list(
         dict.fromkeys(
-            str(m["name"]) for m in before if not m.get("user_id") or str(m["user_id"]) not in now
+            str(m["name"]) for m in before if m.get("user_id") and str(m["user_id"]) not in now
         )
     )
+    dropped_mass = list(dict.fromkeys(str(m["name"]) for m in before if not m.get("user_id")))
     if dropped:
         warnings = [
             *warnings,
             f"this edit drops the tag for {', '.join(dropped)}: write @[name] again to keep it",
+        ]
+    if dropped_mass:
+        warnings = [
+            *warnings,
+            f"this edit drops the @{', @'.join(dropped_mass)} tag, and an edit cannot keep a "
+            "channel or team tag: post a new message to tag everyone again",
         ]
     newly = [m for m in mentions if str(m["user_id"]) not in already]
     draft_id = f"channel-edit-{uuid.uuid4().hex}"
