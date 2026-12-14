@@ -9048,8 +9048,8 @@ def calendar_create_cmd(
     "show_as",
     default=None,
     type=click.Choice(SHOW_AS_VALUES, case_sensitive=False),
-    help="How the event shows on the calendar: free, tentative, busy, oof or working-elsewhere "
-    "(Google has only free and busy). Default: the provider's (busy).",
+    help="New status for how the event shows on the calendar: free, tentative, busy, oof or "
+    "working-elsewhere (Google has only free and busy). Omit to leave it as it is.",
 )
 @click.option("--tz", "tz_flag", default=None, help="IANA timezone (default from config).")
 @click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
