@@ -38,13 +38,21 @@ class AuthRequiredError(AuthError):
     """
 
 
-class ConsentRequiredError(AuthRequiredError):
+class ScopeConsentRequiredError(AuthRequiredError):
     """A requested permission was never consented to (AADSTS65001/65004), the sign-in is fine.
 
     `facts` is the description without the instruction, for a caller that gives its own.
     """
 
     facts: str = ""
+
+    #: What to do, for an error envelope: the generic "run `auth login`" hint would repeat what
+    #: the message already says and miss the consent page and the tenant admin.
+    HINT = (
+        "Approve every permission on the consent page when `blumkin auth login` opens it; "
+        "if the page does not offer one or it is refused, ask a tenant admin to approve it. "
+        "No `auth logout` is needed."
+    )
 
 
 class AuthTransientError(AuthError):
@@ -377,22 +385,6 @@ def effective_scopes(config: BlumkinConfig | None = None) -> list[str]:
     return scopes
 
 
-#: The `config.toml` flag that adds each optional scope group (issue #991), so an error can name
-#: the flag behind a scope that was never consented.
-_SCOPE_FLAGS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("channel_edit_scopes", tuple(CHANNEL_EDIT_SCOPES)),
-    ("channel_files_scopes", tuple(CHANNEL_FILES_SCOPES)),
-    ("channel_manage_scopes", tuple(CHANNEL_MANAGE_SCOPES)),
-    ("channel_member_scopes", tuple(CHANNEL_MEMBER_SCOPES)),
-    ("channel_scopes", tuple(CHANNEL_SCOPES)),
-    ("channel_write_scopes", tuple(CHANNEL_WRITE_SCOPES)),
-    ("directory_scopes", tuple(DIRECTORY_SCOPES)),
-    ("docs_scopes", tuple(DOCS_SCOPES)),
-    ("files_scopes", tuple(FILES_SCOPES)),
-    ("wo1162425_scopes", tuple(WO1162425_SCOPES)),
-)
-
-
 def flags_for_missing_scopes(cfg: BlumkinConfig, missing: Iterable[str]) -> list[str]:
     """The enabled config flags whose scope groups hold any of ``missing`` (sorted).
 
@@ -511,7 +503,7 @@ def verify_login(config: BlumkinConfig | None = None) -> None:
         create_credential(cfg, allow_interactive=False)
     except AuthTransientError:
         return
-    except ConsentRequiredError as exc:
+    except ScopeConsentRequiredError as exc:
         # The login just ran, so "run `auth login`" would only repeat it: the permission needs
         # approving on the consent page, or by a tenant admin when the tenant requires one.
         raise AuthRequiredError(
@@ -660,6 +652,22 @@ def _cache_key(cfg: BlumkinConfig) -> tuple[str, str]:
     return (str(cfg.config_dir), cfg.profile)
 
 
+#: The `config.toml` flag that adds each optional scope group (issue #991), so an error can name
+#: the flag behind a scope that was never consented.
+_SCOPE_FLAGS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("channel_edit_scopes", tuple(CHANNEL_EDIT_SCOPES)),
+    ("channel_files_scopes", tuple(CHANNEL_FILES_SCOPES)),
+    ("channel_manage_scopes", tuple(CHANNEL_MANAGE_SCOPES)),
+    ("channel_member_scopes", tuple(CHANNEL_MEMBER_SCOPES)),
+    ("channel_scopes", tuple(CHANNEL_SCOPES)),
+    ("channel_write_scopes", tuple(CHANNEL_WRITE_SCOPES)),
+    ("directory_scopes", tuple(DIRECTORY_SCOPES)),
+    ("docs_scopes", tuple(DOCS_SCOPES)),
+    ("files_scopes", tuple(FILES_SCOPES)),
+    ("wo1162425_scopes", tuple(WO1162425_SCOPES)),
+)
+
+
 def _consent_facts(cfg: BlumkinConfig | None, code: str) -> str:
     """What is wrong for AADSTS65001/65004, with no instruction: which scopes, which flags."""
     missing = unconsented_scopes(cfg) if cfg is not None else []
@@ -670,7 +678,7 @@ def _consent_facts(cfg: BlumkinConfig | None, code: str) -> str:
         "valid, so the refresh token was not revoked or expired."
     )
     if missing:
-        text += f" Not yet consented: {', '.join(missing)}."
+        text += f" Absent from the cached token: {', '.join(missing)}."
     if flags:
         named = ", ".join(f"{flag} = true" for flag in flags)
         text += (
@@ -680,13 +688,13 @@ def _consent_facts(cfg: BlumkinConfig | None, code: str) -> str:
     return text
 
 
-def _consent_required_error(cfg: BlumkinConfig | None, code: str) -> ConsentRequiredError:
+def _consent_required_error(cfg: BlumkinConfig | None, code: str) -> ScopeConsentRequiredError:
     """The error for AADSTS65001 or AADSTS65004: consent is missing, the sign-in itself is fine.
 
     `code` is the one the token endpoint sent (65004 means consent was declined).
     """
     facts = _consent_facts(cfg, code)  # once: it reads the token cache from the keychain
-    error = ConsentRequiredError(
+    error = ScopeConsentRequiredError(
         f"{facts} Run `blumkin auth login` on a TTY to grant it: no `auth logout` is needed, "
         "and a tenant admin may have to approve a permission that needs admin consent."
     )

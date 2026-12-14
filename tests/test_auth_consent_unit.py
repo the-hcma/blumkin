@@ -64,6 +64,7 @@ def test_a_consent_error_says_consent_not_revoked_and_names_the_flag(
         _call(_credential(_CONSENT))
     message = str(caught.value)
     assert "AADSTS65001" in message and "not been consented" in message
+    assert "Absent from the cached token" in message and "Not yet consented" not in message
     assert "was not revoked or expired" in message
     assert "channel_member_scopes = true" in message
     assert "can also be switched on by a more specific channel flag" in message
@@ -240,3 +241,25 @@ def test_the_consent_error_reads_the_token_cache_once(
     monkeypatch.setattr(auth.secret_store, "read_text", counted)
     auth._consent_required_error(load_config(), "AADSTS65001")
     assert reads.count("token_cache") == 1  # a second read is a second Keychain prompt
+
+
+def test_a_consent_error_carries_its_own_hint_not_the_generic_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json as json_module
+
+    from click.testing import CliRunner
+
+    from blumkin.auth import ScopeConsentRequiredError
+    from blumkin.cli import main
+    from blumkin.skills.errors import classify_exception
+
+    _setup(tmp_path, monkeypatch, "channel_member_scopes = true\n")
+    cause = auth._consent_required_error(load_config(), "AADSTS65001")
+    assert classify_exception(cause).hint == ScopeConsentRequiredError.HINT
+    with patch("blumkin.auth.create_credential", side_effect=cause):
+        result = CliRunner().invoke(main, ["--json", "auth", "refresh"])
+    assert result.exit_code != 0
+    hint = json_module.loads(result.output.strip().splitlines()[-1])["hint"]
+    assert "tenant admin" in hint and "consent page" in hint
+    assert "(or `blumkin auth refresh`" not in hint  # the generic hint is not used
