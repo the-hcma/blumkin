@@ -6,6 +6,7 @@ import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -308,3 +309,55 @@ def test_an_unknown_value_is_refused_by_dispatch_before_the_guard(tmp_path: Path
             )
         )
     guard.assert_not_called()
+
+
+def _microsoft_cfg() -> BlumkinConfig:
+    return cast(
+        BlumkinConfig,
+        SimpleNamespace(
+            account_type="organizational",
+            default_tz=_NY,
+            email="me@example.com",
+            preferences=SimpleNamespace(),
+            provider=ProviderKind.MICROSOFT,
+            wo1162425_scopes=False,
+        ),
+    )
+
+
+def test_a_microsoft_profile_refuses_an_unknown_value_before_the_guard() -> None:
+    from blumkin.skills.dispatch import run_skill
+
+    provider = MagicMock()
+    with (
+        patch("blumkin.skills.dispatch.check_booking", new=AsyncMock()) as guard,
+        pytest.raises(ValueError, match="--show-as must be one of"),
+    ):
+        asyncio.run(
+            run_skill(
+                "calendar.create",
+                {"subject": "x", "start": "2026-12-26T09:00", "show_as": "away"},
+                config=_microsoft_cfg(),
+                provider=provider,
+            )
+        )
+    guard.assert_not_called()
+    assert not provider.method_calls
+
+
+@pytest.mark.parametrize("value", ["oof", "tentative", "working-elsewhere"])
+def test_a_microsoft_profile_lets_every_listed_value_through_to_the_provider(value: str) -> None:
+    from blumkin.skills.dispatch import run_skill
+
+    provider = MagicMock()
+    provider.calendar_create = AsyncMock(return_value={"event": {"id": "e", "show_as": value}})
+    with patch("blumkin.skills.dispatch.check_booking", new=AsyncMock(return_value=None)):
+        asyncio.run(
+            run_skill(
+                "calendar.create",
+                {"subject": "x", "start": "2026-12-26T09:00", "show_as": value},
+                config=_microsoft_cfg(),
+                provider=provider,
+            )
+        )
+    assert provider.calendar_create.await_args.kwargs["show_as"] == value
