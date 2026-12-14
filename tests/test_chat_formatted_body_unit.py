@@ -430,6 +430,24 @@ def test_a_non_breaking_space_separates_two_links_even_after_a_query(tmp_path: P
         validate_link_lists_have_formatting(text, config=_cfg(tmp_path), body_type="text")
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Use http://? or https://real.example",
+        "e.g. https://\u2026 vs https://real.example",
+        "paths like https:///x and https://-y then https://real.example",
+    ],
+)
+def test_a_scheme_without_a_host_is_not_a_link(text: str, tmp_path: Path) -> None:
+    validate_link_lists_have_formatting(text, config=_cfg(tmp_path), body_type="text")
+
+
+def test_bracketed_links_with_a_query_on_the_first_still_count_as_two(tmp_path: Path) -> None:
+    text = "Links: (https://one.example/a?x=1),(https://two.example/b)"
+    with pytest.raises(ValueError, match="two or more bare links"):
+        validate_link_lists_have_formatting(text, config=_cfg(tmp_path), body_type="text")
+
+
 def test_ipv6_and_unicode_hosts_count_as_links(tmp_path: Path) -> None:
     for text in (
         "https://[2001:db8::1]/a https://[2001:db8::2]/b",

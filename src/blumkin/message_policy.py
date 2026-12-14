@@ -58,19 +58,20 @@ def validate_invite_has_teams_link(
 def _count_bare_links(text: str) -> int:
     """How many separate links ``text`` holds.
 
-    Every scheme starts a link of its own, wherever it sits (after ``Dev:``, a list marker, a
-    bracket or a comma), except one inside the query or fragment of an earlier link in the same
-    run without spaces, which belongs to that link (``https://a.example/go?next=https://b.example``).
+    A link runs from its scheme to whitespace or a bracket or quote. A scheme inside that run
+    starts a link of its own (``https://a.example,https://b.example`` is two) unless a ``?`` or
+    ``#`` came first, which makes it part of the earlier link's query
+    (``https://a.example/go?next=https://b.example`` is one).
     """
     count = 0
-    anchor = -1  # where the last counted link of the current space-free run began
+    anchor = 0  # where the last counted link began
+    run_end = 0  # where that link's run ends
     for found in _CHAT_LINK_START_RE.finditer(text):
-        gaps = list(re.finditer(r"\s", text[: found.start()]))  # the same \s the matcher uses
-        run_start = gaps[-1].end() if gaps else 0
-        if anchor >= run_start and re.search(r"[?#]", text[anchor : found.start()]):
+        if found.start() < run_end and re.search(r"[?#]", text[anchor : found.start()]):
             continue
         count += 1
         anchor = found.start()
+        run_end = _CHAT_LINK_BODY_RE.match(text, found.end()).end()  # type: ignore[union-attr]
     return count
 
 
@@ -540,10 +541,11 @@ _CHAT_ALLOWED_TAGS = frozenset(
 _CHAT_VOID_TAGS = frozenset({"br"})
 _CHAT_DROP_WITH_CONTENT = frozenset({"script", "style", "title", "iframe", "object"})
 _CHAT_SAFE_HREF_RE = re.compile(r"^(https?://|mailto:)", re.IGNORECASE)
-# A link starts at `http(s)://` followed by a host character (so a lone `http://` is not one; an
-# IPv6 literal `[...]` and a Unicode host are). Whether a scheme starts a link of its own is
-# decided by what comes before it, see `_count_bare_links`.
-_CHAT_LINK_START_RE = re.compile(r"https?://(?=[^\s<>()\[\]\"',;.]|\[)", re.IGNORECASE)
+# A link starts at `http(s)://` followed by a host: a letter or digit (Unicode ones included, so
+# `https://…` is not a link) or an IPv6 literal in brackets. It runs to whitespace or a bracket
+# or quote (see `_count_bare_links`).
+_CHAT_LINK_START_RE = re.compile(r"https?://(?=[^\W_]|\[[0-9a-f:.]+\])", re.IGNORECASE)
+_CHAT_LINK_BODY_RE = re.compile(r"(?:\[[0-9a-f:.]+\])?[^\s<>\"'()\[\]{}]*", re.IGNORECASE)
 _CHAT_LIST_MARKER_RE = re.compile(r"^\s*(?:[-*\u2022]|\d+[.)])\s+\S")
 _CHAT_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+\S")
 _CHAT_INDENTED_RE = re.compile(r"^(?: {4}|\t)\s*\S")
