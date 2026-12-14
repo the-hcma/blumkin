@@ -685,12 +685,12 @@ def _consent_required_error(cfg: BlumkinConfig | None, code: str) -> ConsentRequ
 
     `code` is the one the token endpoint sent (65004 means consent was declined).
     """
+    facts = _consent_facts(cfg, code)  # once: it reads the token cache from the keychain
     error = ConsentRequiredError(
-        f"{_consent_facts(cfg, code)} Run `blumkin auth login` on a TTY to grant it: no "
-        "`auth logout` is needed, and a tenant admin may have to approve a permission that "
-        "needs admin consent."
+        f"{facts} Run `blumkin auth login` on a TTY to grant it: no `auth logout` is needed, "
+        "and a tenant admin may have to approve a permission that needs admin consent."
     )
-    error.facts = _consent_facts(cfg, code)
+    error.facts = facts
     return error
 
 

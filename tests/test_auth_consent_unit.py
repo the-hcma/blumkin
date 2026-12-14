@@ -224,3 +224,19 @@ def test_verify_login_does_not_repeat_run_login_when_consent_did_not_stick(
     assert "What is missing:" in message and "TeamMember.Read.All" in message
     assert "Run `blumkin auth login`" not in message  # the person just did
     assert "auth logout" not in message
+
+
+def test_the_consent_error_reads_the_token_cache_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup(tmp_path, monkeypatch, "channel_member_scopes = true\n")
+    reads: list[str] = []
+    real = auth.secret_store.read_text
+
+    def counted(cfg: object, kind: str) -> str | None:
+        reads.append(kind)
+        return real(cfg, kind)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(auth.secret_store, "read_text", counted)
+    auth._consent_required_error(load_config(), "AADSTS65001")
+    assert reads.count("token_cache") == 1  # a second read is a second Keychain prompt
