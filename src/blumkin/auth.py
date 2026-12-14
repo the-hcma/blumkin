@@ -407,12 +407,10 @@ def unconsented_scopes(cfg: BlumkinConfig) -> list[str]:
         granted = _granted_scopes_from_cache(raw, cfg, requested)
     except Exception:  # noqa: BLE001 - a diagnostic must never raise over the real error
         return []
-    if raw is None:
+    if raw is None or not granted:
+        # No cache, one that does not parse, or one with no access token for this client: what
+        # was consented is unknown, so nothing is listed (listing every scope would be wrong).
         return []
-    try:
-        json.loads(raw)
-    except ValueError:
-        return []  # a cache that does not parse is unknown, not "nothing granted"
     return sorted(_missing_scopes(requested, granted))
 
 
@@ -495,8 +493,9 @@ def verify_login(config: BlumkinConfig | None = None) -> None:
     A token request without a browser for every scope the profile asks for. It is normally
     answered from the access token the login just stored, so it proves the cached grant covers
     those scopes (a consent that did not stick fails here), not that the refresh token can mint
-    a new one later. A network error is not a grant problem: the check is skipped then, and the
-    login is not failed for it.
+    a new one later. A network error is not a grant problem: the check is skipped then. Any other
+    failure keeps its own message (it already says what to do) behind a note that the sign-in
+    itself finished.
     """
     cfg = config or load_config()
     try:
@@ -505,10 +504,7 @@ def verify_login(config: BlumkinConfig | None = None) -> None:
         return
     except AuthError as exc:
         raise AuthRequiredError(
-            "The sign-in finished, but the stored grant does not cover every scope this profile "
-            f"asks for: {exc} Run `blumkin auth login` again and approve every permission on the "
-            "consent page (a tenant admin may have to approve some); if it keeps failing, "
-            "`blumkin auth logout` first, then `auth login`."
+            f"The sign-in finished, but a check afterwards failed: {exc}"
         ) from exc
 
 

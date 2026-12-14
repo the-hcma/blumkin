@@ -126,7 +126,7 @@ def test_verify_login_does_not_claim_success_when_the_refresh_still_fails(
     failure = AuthRequiredError("Silent token refresh failed.")
     with (
         patch("blumkin.auth.create_credential", side_effect=failure),
-        pytest.raises(AuthRequiredError, match="sign-in finished, but the stored grant"),
+        pytest.raises(AuthRequiredError, match="sign-in finished, but a check afterwards failed"),
     ):
         verify_login(load_config())
 
@@ -179,3 +179,30 @@ def test_every_enabled_flag_that_brings_a_missing_scope_is_named(
     assert flags_for_missing_scopes(cfg, ["ChannelMessage.Send"]) == ["channel_write_scopes"]
     assert flags_for_missing_scopes(cfg, ["ChannelMessage.Read.All"]) == ["channel_scopes"]
     assert flags_for_missing_scopes(cfg, ["TeamMember.Read.All"]) == ["channel_member_scopes"]
+
+
+def test_verify_login_keeps_the_real_cause_for_a_non_consent_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup(tmp_path, monkeypatch)
+    for cause in (
+        AuthRequiredError("Authentication required. Run `blumkin auth login` on a TTY."),
+        AuthRequiredError("Microsoft refresh token was revoked or expired. Run `auth login`."),
+    ):
+        with (
+            patch("blumkin.auth.create_credential", side_effect=cause),
+            pytest.raises(AuthRequiredError) as caught,
+        ):
+            verify_login(load_config())
+        assert str(cause) in str(caught.value)
+        assert "stored grant does not cover" not in str(caught.value)
+        assert "auth logout" not in str(caught.value)  # no advice that contradicts the cause
+
+
+def test_a_cache_with_no_access_token_for_the_client_lists_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup(tmp_path, monkeypatch, "channel_member_scopes = true\n")
+    cache = {"AccessToken": {}, "RefreshToken": {"r": {"secret": "x"}}}
+    (tmp_path / "profiles" / "default" / "msal_token_cache.json").write_text(json.dumps(cache))
+    assert auth.unconsented_scopes(load_config()) == []
