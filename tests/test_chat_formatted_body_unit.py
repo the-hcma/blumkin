@@ -448,6 +448,11 @@ def test_bracketed_links_with_a_query_on_the_first_still_count_as_two(tmp_path: 
         validate_link_lists_have_formatting(text, config=_cfg(tmp_path), body_type="text")
 
 
+def test_an_archive_style_link_with_a_url_in_its_path_is_one_link(tmp_path: Path) -> None:
+    text = "Saved copy: https://web.archive.org/web/20250101000000/https://example.org/article"
+    validate_link_lists_have_formatting(text, config=_cfg(tmp_path), body_type="text")
+
+
 def test_ipv6_and_unicode_hosts_count_as_links(tmp_path: Path) -> None:
     for text in (
         "https://[2001:db8::1]/a https://[2001:db8::2]/b",

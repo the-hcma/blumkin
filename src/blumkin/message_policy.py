@@ -59,15 +59,18 @@ def _count_bare_links(text: str) -> int:
     """How many separate links ``text`` holds.
 
     A link runs from its scheme to whitespace or a bracket or quote. A scheme inside that run
-    starts a link of its own (``https://a.example,https://b.example`` is two) unless a ``?`` or
-    ``#`` came first, which makes it part of the earlier link's query
-    (``https://a.example/go?next=https://b.example`` is one).
+    starts a link of its own (``https://a.example,https://b.example`` is two) unless it is part of
+    the earlier link: glued on after ``/``, ``=`` or ``&`` (``.../web/2025/https://example.org``,
+    ``?next=https://b.example``), or anywhere after a ``?`` or ``#`` (a comma-separated list in a
+    query). So one link is never refused.
     """
     count = 0
     anchor = 0  # where the last counted link began
     run_end = 0  # where that link's run ends
     for found in _CHAT_LINK_START_RE.finditer(text):
-        if found.start() < run_end and re.search(r"[?#]", text[anchor : found.start()]):
+        if found.start() < run_end and (
+            text[found.start() - 1] in "/=&" or re.search(r"[?#]", text[anchor : found.start()])
+        ):
             continue
         count += 1
         anchor = found.start()
