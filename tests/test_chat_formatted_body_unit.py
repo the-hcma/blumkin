@@ -406,6 +406,20 @@ def test_an_incomplete_scheme_is_not_a_link(tmp_path: Path) -> None:
     validate_link_lists_have_formatting(text, config=_cfg(tmp_path), body_type="text")
 
 
+def test_ipv6_and_unicode_hosts_count_as_links(tmp_path: Path) -> None:
+    for text in (
+        "https://[2001:db8::1]/a https://[2001:db8::2]/b",
+        "https://b\u00fccher.example/a and https://\u4f8b\u3048.example/b",
+    ):
+        with pytest.raises(ValueError, match="two or more bare links"):
+            validate_link_lists_have_formatting(text, config=_cfg(tmp_path), body_type="text")
+
+
+def test_a_link_inside_another_links_query_is_not_a_second_link(tmp_path: Path) -> None:
+    text = "Open https://example.com/redirect?urls=https://one.example,https://two.example now"
+    validate_link_lists_have_formatting(text, config=_cfg(tmp_path), body_type="text")
+
+
 def test_formatted_body_types_and_the_opt_out_skip_the_link_check(tmp_path: Path) -> None:
     for kind in ("markdown", "html"):
         validate_link_lists_have_formatting(_LINKS, config=_cfg(tmp_path), body_type=kind)

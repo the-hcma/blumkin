@@ -55,6 +55,24 @@ def validate_invite_has_teams_link(
     )
 
 
+def _count_bare_links(text: str) -> int:
+    """How many separate links ``text`` holds, counting ``(https://a),(https://b)`` as two.
+
+    A scheme starts a link of its own after whitespace, at the start, after an opening bracket or
+    quote, or after a comma or semicolon that follows a closing bracket or quote. One inside a
+    link's own path or query (``?next=https://b.example``) belongs to that link.
+    """
+    count = 0
+    for found in _CHAT_LINK_START_RE.finditer(text):
+        before = text[: found.start()]
+        last = before[-1:]
+        if not last or last.isspace() or last in "([{<\"'":
+            count += 1
+        elif last in ",;" and before[-2:-1] in ")]}>\"'":
+            count += 1
+    return count
+
+
 def validate_link_lists_have_formatting(
     text: str, *, config: BlumkinConfig, body_type: str
 ) -> None:
@@ -66,7 +84,7 @@ def validate_link_lists_have_formatting(
     """
     if body_type != "text" or not config.message_policy.require_formatting_for_link_lists:
         return
-    if len(_CHAT_BARE_URL_RE.findall(text)) < 2:
+    if _count_bare_links(text) < 2:
         return
     raise ValueError(
         "chat text has two or more bare links, which Teams shows run together in a plain-text "
@@ -519,13 +537,12 @@ _CHAT_ALLOWED_TAGS = frozenset(
     }
 )  # fmt: skip
 _CHAT_VOID_TAGS = frozenset({"br"})
-# A link needs a host (so a lone `http://` is not one) and stops at the punctuation that
-# separates links written without spaces, as in `(https://a.example),(https://b.example)`.
-_CHAT_BARE_URL_RE = re.compile(
-    r"\bhttps?://[a-z0-9][a-z0-9.-]*(?::\d+)?(?:[/?#][^\s<>()\[\],;\"']*)?", re.IGNORECASE
-)
 _CHAT_DROP_WITH_CONTENT = frozenset({"script", "style", "title", "iframe", "object"})
 _CHAT_SAFE_HREF_RE = re.compile(r"^(https?://|mailto:)", re.IGNORECASE)
+# A link starts at `http(s)://` followed by a host character (so a lone `http://` is not one; an
+# IPv6 literal `[...]` and a Unicode host are). Whether a scheme starts a link of its own is
+# decided by what comes before it, see `_count_bare_links`.
+_CHAT_LINK_START_RE = re.compile(r"https?://(?=[^\s<>()\[\]\"',;.]|\[)", re.IGNORECASE)
 _CHAT_LIST_MARKER_RE = re.compile(r"^\s*(?:[-*\u2022]|\d+[.)])\s+\S")
 _CHAT_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+\S")
 _CHAT_INDENTED_RE = re.compile(r"^(?: {4}|\t)\s*\S")
