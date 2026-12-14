@@ -2446,9 +2446,10 @@ Example:
 Composes a replacement body for one of your own posts and shows the current and the new text.
 Nothing changes until `channel edit --draft-id ... --yes`. For one of your replies also pass
 `--reply-to` with the id of the post that starts the thread. Another person's post is refused
-before a draft exists. A post that already mentions someone cannot be edited (an edit replaces
-the whole body, so the mention would turn into plain text), and `@[name]` is not supported in
-the new text; delete it and post again instead. Needs `channel_edit_scopes = true`
+before a draft exists. `@[name]` works as in `channel draft` (guests too). An edit replaces the
+whole body and its tags, so write `@[name]` again for everyone the post should keep tagged:
+`notifies` lists only the people not tagged already, and `warnings` names a tag the edit drops.
+`@[channel]` and `@[team]` are refused in an edit. Needs `channel_edit_scopes = true`
 (ChannelMessage.ReadWrite, which needs tenant admin consent).
 """
 

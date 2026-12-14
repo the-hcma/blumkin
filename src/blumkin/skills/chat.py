@@ -79,6 +79,7 @@ from blumkin.message_policy import (
     fence_indented_code,
     sanitize_chat_html,
     validate_link_lists_have_formatting,
+    validate_no_bare_urls_in_html,
     validate_no_html_in_text,
     validate_outbound_text,
     validate_structured_chat_has_formatting,
@@ -339,6 +340,8 @@ def _compose_chat_body(
         content = sanitize_chat_html(authored)
     if not chat_html_has_visible_text(content) if kind != "text" else not content:
         raise ValueError("--text has no content once formatted")
+    if kind != "text":
+        validate_no_bare_urls_in_html(content, config=config, field_name="chat text")
     validate_outbound_text(content, config=config, field_name="chat text")
     return content, kind
 

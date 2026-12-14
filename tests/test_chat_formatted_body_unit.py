@@ -493,7 +493,9 @@ def test_chat_draft_refuses_two_bare_links_and_accepts_them_as_markdown(
     with pytest.raises(ValueError, match="two or more bare links"):
         asyncio.run(chat_draft(with_name="Sam", text=_LINKS, config=_cfg(tmp_path)))
     assert not (tmp_path / "compose_state.json").exists()
-    as_markdown = _LINKS.replace("https://example.com/a-long-link", "[Dev](https://example.com/a)")
+    as_markdown = _LINKS.replace(
+        "https://example.com/a-long-link", "[Dev](https://example.com/a)"
+    ).replace("https://example.com/another-long-link", "[Prod](https://example.com/b)")
     _client(monkeypatch)
     payload = asyncio.run(
         chat_draft(with_name="Sam", text=as_markdown, body_type="markdown", config=_cfg(tmp_path))
