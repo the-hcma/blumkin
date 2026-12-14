@@ -596,12 +596,12 @@ def test_browser_args_are_read_in_order(tmp_path: Path, monkeypatch: pytest.Monk
         tmp_path,
         monkeypatch,
         _task(
-            'browser_args = ["--host-resolver-rules=MAP-example.com-1.1.1.1", '
+            'browser_args = ["--host-resolver-rules=MAP example.com 1.1.1.1", '
             '"--enable-features=DnsOverHttps"]'
         ),
     )
     assert load_config().browser.tasks["shares"].browser_args == (
-        "--host-resolver-rules=MAP-example.com-1.1.1.1",
+        "--host-resolver-rules=MAP example.com 1.1.1.1",
         "--enable-features=DnsOverHttps",
     )
 
@@ -619,6 +619,10 @@ def test_browser_args_are_read_in_order(tmp_path: Path, monkeypatch: pytest.Monk
         "--ignore-certificate-errors",
         "--load-extension=/tmp/ext",
         "--headless",
+        "--profile-directory=Other",
+        "--disable-extensions-except=/tmp/ext",
+        "--disable-features=SafeBrowsing",
+        "--disable-features",
         "--USER-DATA-DIR=/tmp/x",
     ],
 )
@@ -630,7 +634,9 @@ def test_a_denied_browser_switch_is_a_config_error(
         load_config()
 
 
-@pytest.mark.parametrize("entry", ["--", "https://example.com", "-x", "--a b", "--=x", "plain"])
+@pytest.mark.parametrize(
+    "entry", ["--", "https://example.com", "-x", "--a b", "--=x", "plain", "--x=a\\u0007b"]
+)
 def test_an_entry_that_is_not_a_switch_is_a_config_error(
     entry: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

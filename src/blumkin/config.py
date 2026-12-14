@@ -1289,7 +1289,7 @@ _CONTROL_KEYS = (
 _DENIED_BROWSER_SWITCHES = frozenset(
     {
         "--allow-running-insecure-content",
-        "--disable-features",  # only with a value that names a protection, see below
+        "--disable-extensions-except",
         "--disable-site-isolation-trials",
         "--disable-web-security",
         "--headless",
@@ -1298,13 +1298,18 @@ _DENIED_BROWSER_SWITCHES = frozenset(
         "--incognito",
         "--load-extension",
         "--no-sandbox",
+        "--profile-directory",
         "--proxy-auto-detect",
         "--proxy-pac-url",
         "--proxy-server",
         "--user-data-dir",
     }
 )
-_DENIED_BROWSER_SWITCH_PREFIXES = ("--remote-debugging-", "--remote-allow-origins")
+_DENIED_BROWSER_SWITCH_PREFIXES = (
+    "--disable-features",  # also `--disable-features=...`: it could switch a protection off
+    "--remote-debugging-",
+    "--remote-allow-origins",
+)
 
 
 def _browser_args(value: Any, key: str) -> tuple[str, ...]:
@@ -1317,12 +1322,12 @@ def _browser_args(value: Any, key: str) -> tuple[str, ...]:
         )
     for item in value:
         name = item.split("=", 1)[0].lower()
-        if not re.fullmatch(r"--[a-z][a-z0-9-]*", name) or any(
-            ch.isspace() or ord(ch) < 32 for ch in item
-        ):
+        # The name is plain; the value may hold spaces (`--host-resolver-rules=MAP a b`) but no
+        # control character, and the entry is one argument of the command line, never split.
+        if not re.fullmatch(r"--[a-z][a-z0-9-]*", name) or any(ord(ch) < 32 for ch in item):
             raise ProviderConfigError(
-                f"{key} entry {item!r} must be a switch like --name or --name=value, with no "
-                "spaces, in config.toml (a start URL or a bare '--' is not allowed)"
+                f"{key} entry {item!r} must be a switch like --name or --name=value in "
+                "config.toml (a start URL, a bare '--' or a space in the name is not allowed)"
             )
         if name in _DENIED_BROWSER_SWITCHES or name.startswith(_DENIED_BROWSER_SWITCH_PREFIXES):
             raise ProviderConfigError(
