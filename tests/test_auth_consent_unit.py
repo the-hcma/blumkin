@@ -66,6 +66,7 @@ def test_a_consent_error_says_consent_not_revoked_and_names_the_flag(
     assert "AADSTS65001" in message and "not been consented" in message
     assert "was not revoked or expired" in message
     assert "channel_member_scopes = true" in message
+    assert "channel_scopes = true" not in message  # implied by the flag above, never written
     assert "ChannelMember.Read.All" in message and "TeamMember.Read.All" in message
     assert "no `auth logout` is needed" in message and "tenant admin" in message
     assert "refresh token was revoked or expired. Run" not in message
@@ -136,3 +137,27 @@ def test_verify_login_ignores_a_transient_network_error(
     _setup(tmp_path, monkeypatch)
     with patch("blumkin.auth.create_credential", side_effect=AuthTransientError("offline")):
         verify_login(load_config())
+
+
+def test_an_implied_channel_flag_is_named_only_when_nothing_more_specific_is_enabled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup(tmp_path, monkeypatch, "channel_scopes = true\n")
+    cfg = load_config()
+    assert flags_for_missing_scopes(cfg, ["ChannelMessage.Read.All"]) == ["channel_scopes"]
+    _setup(tmp_path, monkeypatch, "channel_member_scopes = true\n")
+    cfg = load_config()
+    assert flags_for_missing_scopes(cfg, ["ChannelMessage.Read.All", "TeamMember.Read.All"]) == [
+        "channel_member_scopes"
+    ]
+
+
+def test_a_scope_in_two_groups_names_every_enabled_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup(tmp_path, monkeypatch, "channel_member_scopes = true\nchannel_manage_scopes = true\n")
+    cfg = load_config()
+    assert flags_for_missing_scopes(cfg, ["TeamMember.Read.All"]) == [
+        "channel_manage_scopes",
+        "channel_member_scopes",
+    ]

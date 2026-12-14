@@ -384,14 +384,28 @@ _SCOPE_FLAGS: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 
 
+#: Flags that are turned on implicitly by a more specific flag (`channel_member_scopes = true`
+#: makes the config say `channel_scopes = true` too), so they are named only when nothing more
+#: specific explains the missing scope: the person never wrote them in that case.
+_IMPLIED_FLAGS = frozenset({"channel_scopes", "channel_write_scopes"})
+
+
 def flags_for_missing_scopes(cfg: BlumkinConfig, missing: Iterable[str]) -> list[str]:
-    """The enabled config flags whose scope groups hold any of ``missing`` (sorted)."""
+    """The config flags that bring in the ``missing`` scopes, as the person wrote them (sorted).
+
+    A scope held by several groups (`TeamMember.Read.All` is in both the member and the manage
+    group) names every enabled flag with it. The channel read and write flags that other channel
+    flags switch on are left out when such a more specific flag is enabled.
+    """
     wanted = {m.casefold() for m in missing}
-    return sorted(
+    hit = [
         flag
         for flag, group in _SCOPE_FLAGS
         if getattr(cfg, flag, False) and any(scope.casefold() in wanted for scope in group)
-    )
+    ]
+    if any(flag.startswith("channel_") and flag not in _IMPLIED_FLAGS for flag in hit):
+        hit = [flag for flag in hit if flag not in _IMPLIED_FLAGS]
+    return sorted(hit)
 
 
 def unconsented_scopes(cfg: BlumkinConfig) -> list[str]:
