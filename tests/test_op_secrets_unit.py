@@ -3171,6 +3171,15 @@ def test_put_from_file_refuses_a_file_with_an_access_control_list(
         ("darwin", "-rw-------+ 1 me staff 9 f\n 0: user:other allow read", True),
         # An ACL on a file that also has extended attributes (`@`, not `+`) must still be seen.
         ("darwin", "-rw-------@ 1 me staff 9 f\n 0: user:other allow read", True),
+        # The macOS default on the home, Downloads and Documents folders only takes rights away.
+        ("darwin", "drwx------+ 5 me staff 160 f\n 0: group:everyone deny delete", False),
+        (
+            "darwin",
+            "drwx------+ 5 me staff 160 f\n 0: group:everyone deny delete\n"
+            " 1: user:other allow list,add_file",
+            True,
+        ),
+        ("darwin", "drwx------+ 5 me staff 160 f\n 0: some entry nobody can parse", True),
         ("linux", "-rw-------  1 me staff 9 Jan 1 00:00 f", False),
         ("linux", "-rw-------+ 1 me staff 9 f", True),
     ],
@@ -3237,7 +3246,7 @@ def test_put_from_file_refuses_a_folder_with_an_access_control_list(
     monkeypatch.setattr(op_secrets, "_has_acl", lambda p: p == str(path.parent) or real(p))
     result, client, script = _put_file(tmp_path, monkeypatch, path)
     assert result.exit_code == EXIT_USAGE
-    assert "not yours" in json.loads(result.output)["message"]
+    assert "access control list" in json.loads(result.output)["message"]
     assert script.prompts == [] and client.created == []
 
 
