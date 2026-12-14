@@ -400,8 +400,6 @@ def _chat_item_body(draft: dict[str, Any], *, config: BlumkinConfig) -> ItemBody
     if kind != "text":
         content = sanitize_chat_html(content, allow_mentions=bool(draft.get("mentions")))
     validate_no_html_in_text(content, config=config, body_type=kind)  # a draft stored earlier
-    if kind != "text":
-        validate_no_bare_urls_in_html(content, config=config, field_name="chat text")
     validate_outbound_text(content, config=config, field_name="chat text")
     return ItemBody(
         content=content, content_type=BodyType.Html if kind != "text" else BodyType.Text

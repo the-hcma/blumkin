@@ -93,3 +93,27 @@ def test_an_html_mail_body_with_a_bare_url_is_refused() -> None:
         append_mail_signature(
             "<p>https://x.example</p>", body_type="html", config=_cfg(), no_signature=True
         )
+
+
+def test_a_url_split_by_an_inline_tag_is_still_found() -> None:
+    with pytest.raises(ValueError, match="bare URL"):
+        validate_no_bare_urls_in_html(
+            "<p>https://<b>example.com</b>/x</p>", config=_cfg(), field_name="body"
+        )
+
+
+def test_two_paragraphs_do_not_join_into_a_url() -> None:
+    validate_no_bare_urls_in_html(
+        "<p>see https://</p><p>example.com is not a url</p>", config=_cfg(), field_name="body"
+    )
+
+
+def test_the_default_markdown_mail_body_is_checked_after_rendering() -> None:
+    from blumkin.skills.mail import resolve_mail_body
+
+    cfg = _cfg()
+    content, label, _graph = resolve_mail_body(
+        body="see https://x.example/app", body_file=None, body_type=None, config=cfg
+    )
+    with pytest.raises(ValueError, match="bare URL"):
+        append_mail_signature(content, body_type=label, config=cfg, no_signature=True)

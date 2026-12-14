@@ -321,30 +321,41 @@ _FONT_SHORTHAND_RE = re.compile(
 
 _BARE_URL_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 _NO_URL_SCAN_TAGS = frozenset({"a", "code", "pre", "script", "style", "template", "title"})
+_URL_BREAK_TAGS = _NO_URL_SCAN_TAGS | _BLOCK_TAGS | frozenset({"br", "hr", "img"})
 
 
 class _BareUrlScan(HTMLParser):
-    """Finds the first ``http(s)`` URL in visible text that is not a link or code."""
+    """Collects visible text outside links and code, so a URL split by inline tags is whole.
+
+    ``https://<b>example.com</b>`` arrives as two text nodes; the text is joined across inline
+    tags and cut at block tags, ``<br>``, and the edges of a link or code.
+    """
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
-        self.found = ""
+        self._parts: list[str] = []
         self._skip_depth = 0
 
+    @property
+    def found(self) -> str:
+        match = _BARE_URL_RE.search("".join(self._parts))
+        return match.group(0) if match else ""
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in _URL_BREAK_TAGS:
+            self._parts.append("\n")
         if tag in _NO_URL_SCAN_TAGS:
             self._skip_depth += 1
 
     def handle_endtag(self, tag: str) -> None:
+        if tag in _URL_BREAK_TAGS:
+            self._parts.append("\n")
         if tag in _NO_URL_SCAN_TAGS and self._skip_depth:
             self._skip_depth -= 1
 
     def handle_data(self, data: str) -> None:
-        if self.found or self._skip_depth:
-            return
-        match = _BARE_URL_RE.search(data)
-        if match:
-            self.found = match.group(0)
+        if not self._skip_depth:
+            self._parts.append(data)
 
 
 class _HtmlFormatScan(HTMLParser):

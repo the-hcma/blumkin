@@ -44,7 +44,6 @@ from blumkin.mentions import (
 )
 from blumkin.message_policy import (
     sanitize_chat_html,
-    validate_no_bare_urls_in_html,
     validate_no_html_in_text,
     validate_outbound_text,
 )
@@ -657,16 +656,34 @@ async def channel_edit_draft(
             allow_mass=False,  # an edit never opens a mass mention
             members=_members_loader(client, resolved_team, resolved_channel, cfg),
         )
+    if any(m.get("kind") != "user" for m in mentions):
+        # Whatever the profile's forbid_mass_mentions says: an edit must not notify a whole
+        # channel or team, and a post that needs that is a new message.
+        raise ValueError(
+            "@[channel] and @[team] are not supported when editing a post; post a new message "
+            "to mention everyone"
+        )
     before = _message_to_dict(current)["mentions"]
-    already = {str(m["user_id"]) for m in before if m.get("user_id")}
-    now = {str(m["user_id"]) for m in mentions if m.get("kind") == "user"}
-    dropped = [str(m["name"]) for m in before if m.get("user_id") and str(m["user_id"]) not in now]
+    already = _tagged_users(before)
+    now = {str(m["user_id"]) for m in mentions}
+    kept_names = {str(m["display_name"]) for m in mentions}
+    dropped = list(
+        dict.fromkeys(
+            str(m["name"])
+            for m in before
+            if (
+                str(m["user_id"]) not in now
+                if m.get("user_id")
+                else str(m["name"]) not in kept_names
+            )
+        )
+    )
     if dropped:
         warnings = [
             *warnings,
             f"this edit drops the tag for {', '.join(dropped)}: write @[name] again to keep it",
         ]
-    newly = [m for m in mentions if m.get("kind") != "user" or str(m["user_id"]) not in already]
+    newly = [m for m in mentions if str(m["user_id"]) not in already]
     draft_id = f"channel-edit-{uuid.uuid4().hex}"
     record_composed(
         cfg,
@@ -679,6 +696,7 @@ async def channel_edit_draft(
             "mentions": mentions,
             "message_id": mid,
             "reply_to": parent,
+            "tagged_users": sorted(already),
             "team": resolved_team,
             "text": body_text,
         },
@@ -725,7 +743,17 @@ async def channel_edit(
     target = _message_builder(client, team, channel, mid, parent)
 
     async def apply() -> None:
-        await _own_message(client, team, channel, mid, parent)
+        current = await _own_message(client, team, channel, mid, parent)
+        stored = draft.get("tagged_users")
+        if (
+            stored is not None
+            and sorted(_tagged_users(_message_to_dict(current)["mentions"])) != stored
+        ):
+            raise ValueError(
+                f"the tags on message {mid!r} changed after this draft was composed, so who it "
+                "would notify is no longer what was shown; run `channel edit-draft` again. "
+                "Nothing was changed."
+            )
         message = ChatMessage(body=body)
         if draft.get("mentions"):
             message.mentions = graph_mentions(draft["mentions"])
@@ -900,8 +928,6 @@ def _draft_body(cfg: BlumkinConfig, draft: dict[str, Any]) -> ItemBody:
     if kind != "text":
         content = sanitize_chat_html(content, allow_mentions=bool(draft.get("mentions")))
     validate_no_html_in_text(content, config=cfg, body_type=kind)  # a draft stored earlier
-    if kind != "text":
-        validate_no_bare_urls_in_html(content, config=cfg, field_name="chat text")
     validate_outbound_text(content, config=cfg, field_name="chat text")
     return ItemBody(
         content=content, content_type=BodyType.Html if kind != "text" else BodyType.Text
@@ -1194,6 +1220,11 @@ def _channel_to_dict(channel: Any, *, shared_in: bool = False) -> dict[str, Any]
         "shared_in": shared_in,
         "type": str(getattr(kind, "value", kind) or "standard"),
     }
+
+
+def _tagged_users(mentions: list[dict[str, Any]]) -> set[str]:
+    """The account ids of the people a message already tags."""
+    return {str(m["user_id"]) for m in mentions if m.get("user_id")}
 
 
 def _translate(

@@ -500,3 +500,59 @@ def test_an_edit_refused_by_the_toggle_never_reaches_graph(monkeypatch: pytest.M
             asyncio.run(run_skill(skill, skill_args, config=cast(Any, config)))
         assert "channel_edit_scopes = true" in (err.value.hint or "")
     forbidden.assert_not_called()
+
+
+def test_a_text_edit_with_a_mention_and_a_url_is_not_refused_at_apply(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _client(monkeypatch)
+    _people(monkeypatch)
+    payload = _edit_draft(cfg, text="hi @[Sam Rivera] see https://x.example/app")
+    asyncio.run(channel_edit(draft_id=payload["draft"]["id"], config=cfg))
+    _message(client).patch.assert_awaited_once()
+
+
+def test_dropping_a_team_tag_is_warned_and_a_repeated_name_is_named_once(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    post = _tagged("m1", "hi Sam Sam", ("uid-sam", "Sam"), ("uid-sam", "Sam"))
+    post.mentions.append(
+        SimpleNamespace(
+            id=2,
+            mention_text="Platform",
+            mentioned=SimpleNamespace(
+                user=None, conversation=SimpleNamespace(display_name="Platform")
+            ),
+        )
+    )
+    _client(monkeypatch, post)
+    payload = _edit_draft(cfg, text="hi all")
+    (warning,) = payload["warnings"]
+    assert warning.count("Sam") == 1 and "Platform" in warning
+
+
+def test_a_mass_mention_in_an_edit_is_refused_even_when_the_profile_relaxes_the_rule(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (tmp_path / "config.toml").write_text(
+        '[profiles.default]\nclient_id = "abc"\nchannel_edit_scopes = true\n'
+        "wo1162425_scopes = true\n[profiles.default.message_policy]\n"
+        "forbid_mass_mentions = false\n"
+    )
+    relaxed = load_config()
+    _client(monkeypatch)
+    with pytest.raises(ValueError, match="not supported when editing"):
+        _edit_draft(relaxed, text="hi @[channel]")
+
+
+def test_an_edit_is_refused_when_the_post_tags_changed_after_the_draft(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _client(monkeypatch, _tagged("m1", "hi Sam", ("uid-sam", "Sam")))
+    _people(monkeypatch)
+    payload = _edit_draft(cfg, text="hi @[Sam Rivera], again")
+    assert payload["notifies"]["people"] == []  # Sam was tagged, so nobody new
+    _message(client).get = AsyncMock(return_value=_post("m1", "hi"))  # the tag was removed
+    with pytest.raises(ValueError, match="tags on message 'm1' changed"):
+        asyncio.run(channel_edit(draft_id=payload["draft"]["id"], config=cfg))
+    _message(client).patch.assert_not_called()
