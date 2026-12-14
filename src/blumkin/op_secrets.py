@@ -394,7 +394,8 @@ def check_put_request(title: str, names: Sequence[str], category: str) -> list[s
             raise SecretError(
                 KIND_USAGE,
                 "A field name is not allowed (its text is not shown, in case it is a value).",
-                hint="Start with a letter; then letters, digits, space, '.', '_' or '-'.",
+                hint="Start with an ASCII letter; then ASCII letters, digits, space, '.', '_' "
+                "or '-'.",
             )
     ids = [_field_id(name, category, index) for index, name in enumerate(names)]
     if len({name.lower() for name in names}) != len(names) or len(set(ids)) != len(ids):
@@ -988,7 +989,7 @@ def read_secret_file(path: str) -> SecretFile:
             raise SecretError(
                 KIND_USAGE,
                 "The --from-file file has an access control list, which could give other "
-                "users access beyond its mode, so it is refused.",
+                "users access beyond its mode (or it could not be checked), so it is refused.",
                 hint="Remove it first (on macOS: chmod -N <file>), or make a new file.",
             )
         if info.st_mode & 0o177:
@@ -1004,13 +1005,24 @@ def read_secret_file(path: str) -> SecretFile:
             )
         folder = os.path.realpath(os.path.dirname(target))
         folder_info = os.stat(folder)
-        if folder_info.st_mode & 0o022 or folder_info.st_uid != os.getuid() or _has_acl(folder):
+        if folder_info.st_uid != os.getuid():
+            problem = "is not owned by you"
+        elif folder_info.st_mode & 0o022:
+            problem = "others can write to (its mode allows group or other write)"
+        elif _has_acl(folder):
+            # `_has_acl` also says yes when `ls` could not be asked: refuse, and say so.
+            problem = (
+                "has an access control list that could let others write to it "
+                "(or it could not be checked)"
+            )
+        else:
+            problem = ""
+        if problem:
             raise SecretError(
                 KIND_USAGE,
-                "The --from-file file is in a folder that others can write to or that is not "
-                "yours, so it is refused.",
-                hint="Keep it in a folder you own that only you can write to, such as one "
-                "under your home (chmod 700).",
+                f"The --from-file file is in a folder that {problem}, so it is refused.",
+                hint="Keep it in a folder you own that only you can write to: create one "
+                "first, for example mkdir -m 700 ~/handover.",
             )
         if _in_git_tree(folder):
             raise SecretError(
@@ -1472,12 +1484,17 @@ def _field_id(name: str, category: str, index: int) -> str:
 
 
 def _has_acl(path: str) -> bool:
-    """Whether ``path`` carries an access control list.
+    """Whether ``path`` carries an access control list that could give someone else access.
 
     Python has no ACL API, so ``ls`` is asked. On macOS ``ls -lde`` prints each ACL entry on its
     own line (``0: user:...``); the trailing ``+`` of ``ls -l`` is not used there because a file
     with extended attributes shows ``@`` instead and would hide an ACL. Elsewhere the ``+`` is
     the marker. Unable to ask counts as an ACL: refuse, not guess.
+
+    On macOS an entry that only takes rights away (``deny``) cannot give anyone access, so a list
+    of deny entries alone is accepted: the home folder, Downloads and Documents carry
+    ``group:everyone deny delete`` by default (#981). An entry that is not clearly a ``deny`` one
+    is counted, so a line this cannot parse refuses.
     """
     macos = sys.platform == "darwin"
     try:
@@ -1494,7 +1511,8 @@ def _has_acl(path: str) -> bool:
     if done.returncode != 0 or not lines or not lines[0].strip():
         return True
     if macos:
-        return any(re.match(r"^\s*\d+: ", line) for line in lines[1:])
+        entries = [line for line in lines[1:] if re.match(r"^\s*\d+: ", line)]
+        return any(not re.match(r"^\s*\d+: .+ deny \S+$", line) for line in entries)
     return lines[0].split(None, 1)[0].endswith("+")
 
 

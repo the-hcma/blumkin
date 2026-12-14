@@ -3171,6 +3171,15 @@ def test_put_from_file_refuses_a_file_with_an_access_control_list(
         ("darwin", "-rw-------+ 1 me staff 9 f\n 0: user:other allow read", True),
         # An ACL on a file that also has extended attributes (`@`, not `+`) must still be seen.
         ("darwin", "-rw-------@ 1 me staff 9 f\n 0: user:other allow read", True),
+        # The macOS default on the home, Downloads and Documents folders only takes rights away.
+        ("darwin", "drwx------+ 5 me staff 160 f\n 0: group:everyone deny delete", False),
+        (
+            "darwin",
+            "drwx------+ 5 me staff 160 f\n 0: group:everyone deny delete\n"
+            " 1: user:other allow list,add_file",
+            True,
+        ),
+        ("darwin", "drwx------+ 5 me staff 160 f\n 0: some entry nobody can parse", True),
         ("linux", "-rw-------  1 me staff 9 Jan 1 00:00 f", False),
         ("linux", "-rw-------+ 1 me staff 9 f", True),
     ],
@@ -3237,8 +3246,34 @@ def test_put_from_file_refuses_a_folder_with_an_access_control_list(
     monkeypatch.setattr(op_secrets, "_has_acl", lambda p: p == str(path.parent) or real(p))
     result, client, script = _put_file(tmp_path, monkeypatch, path)
     assert result.exit_code == EXIT_USAGE
-    assert "not yours" in json.loads(result.output)["message"]
+    assert "access control list" in json.loads(result.output)["message"]
     assert script.prompts == [] and client.created == []
+
+
+def test_the_folder_acl_is_probed_once_and_the_refusal_says_it_may_be_unchecked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _secret_file(tmp_path)
+    asked: list[str] = []
+
+    def probe(target: str) -> bool:
+        asked.append(target)
+        return target == str(path.parent.resolve())
+
+    monkeypatch.setattr(op_secrets, "_has_acl", probe)
+    result, _client, _script = _put_file(tmp_path, monkeypatch, path)
+    assert result.exit_code == EXIT_USAGE
+    assert "or it could not be checked" in json.loads(result.output)["message"]
+    assert asked.count(str(path.parent.resolve())) == 1
+
+
+def test_a_file_acl_refusal_says_it_may_be_unchecked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _secret_file(tmp_path)
+    monkeypatch.setattr(op_secrets, "_has_acl", lambda _path: True)
+    result, _client, _script = _put_file(tmp_path, monkeypatch, path)
+    assert "or it could not be checked" in json.loads(result.output)["message"]
 
 
 def test_put_from_file_refuses_a_lone_surrogate_before_anything_is_sent(
