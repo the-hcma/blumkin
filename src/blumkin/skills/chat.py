@@ -78,6 +78,7 @@ from blumkin.message_policy import (
     chat_html_has_visible_text,
     fence_indented_code,
     sanitize_chat_html,
+    validate_link_lists_have_formatting,
     validate_no_html_in_text,
     validate_outbound_text,
     validate_structured_chat_has_formatting,
@@ -324,6 +325,7 @@ def _compose_chat_body(
         raise ValueError("--text must be non-empty")
     validate_no_html_in_text(authored, config=config, body_type=kind)
     validate_structured_chat_has_formatting(authored, config=config, body_type=kind)
+    validate_link_lists_have_formatting(authored, config=config, body_type=kind)
     content = authored
     if kind == "markdown":
         content = sanitize_chat_html(

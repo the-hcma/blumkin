@@ -330,6 +330,7 @@ class MessagePolicyConfig:
     honor_client_signature_suppression: bool = True
     require_configured_mail_font: bool = True
     require_consistent_mail_format: bool = True
+    require_formatting_for_link_lists: bool = True
     require_formatting_for_structured_chat: bool = True
     require_teams_link: bool = True
     require_threaded_replies: bool = True
@@ -1593,6 +1594,7 @@ _MESSAGE_POLICY_RULES = (
     "honor_client_signature_suppression",
     "require_configured_mail_font",
     "require_consistent_mail_format",
+    "require_formatting_for_link_lists",
     "require_formatting_for_structured_chat",
     "require_teams_link",
     "require_threaded_replies",

@@ -15,6 +15,7 @@ from blumkin.config import BlumkinConfig, MessagePolicyConfig, load_config
 from blumkin.message_policy import (
     fence_indented_code,
     sanitize_chat_html,
+    validate_link_lists_have_formatting,
     validate_structured_chat_has_formatting,
 )
 from blumkin.providers.google.chat import chat_draft as google_chat_draft
@@ -367,3 +368,62 @@ def test_a_tilde_fence_is_left_alone() -> None:
 def test_an_indented_block_holding_a_fence_line_is_left_as_written() -> None:
     text = "Run:\n\n    ```bash\n    ls\n\nafter"
     assert fence_indented_code(text) == "Run:\n\n    ```bash\n    ls\n\nafter"
+
+
+# --- bare link lists (issue #986)
+
+_LINKS = (
+    "Intro line.\n\nDev: https://example.com/a-long-link\n\n"
+    "Prod: https://example.com/another-long-link\n\nClosing line."
+)
+
+
+def test_two_bare_links_in_a_text_body_are_refused(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="require_formatting_for_link_lists"):
+        validate_link_lists_have_formatting(_LINKS, config=_cfg(tmp_path), body_type="text")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "See https://example.com/only-one for details.",
+        "Dev: https://example.com/a\n\nno second link here",
+        "no links at all",
+    ],
+)
+def test_one_link_or_none_is_accepted(text: str, tmp_path: Path) -> None:
+    validate_link_lists_have_formatting(text, config=_cfg(tmp_path), body_type="text")
+
+
+def test_formatted_body_types_and_the_opt_out_skip_the_link_check(tmp_path: Path) -> None:
+    for kind in ("markdown", "html"):
+        validate_link_lists_have_formatting(_LINKS, config=_cfg(tmp_path), body_type=kind)
+    cfg = _cfg(tmp_path, require_formatting_for_link_lists=False)
+    validate_link_lists_have_formatting(_LINKS, config=cfg, body_type="text")
+
+
+def test_the_link_rule_parses_and_defaults_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert MessagePolicyConfig().require_formatting_for_link_lists is True
+    monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "config.toml").write_text(
+        '[profiles.default]\nclient_id = "abc"\n'
+        "[profiles.default.message_policy]\nrequire_formatting_for_link_lists = false\n"
+    )
+    assert load_config().message_policy.require_formatting_for_link_lists is False
+
+
+def test_chat_draft_refuses_two_bare_links_and_accepts_them_as_markdown(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _one_chat(monkeypatch)
+    with pytest.raises(ValueError, match="two or more bare links"):
+        asyncio.run(chat_draft(with_name="Sam", text=_LINKS, config=_cfg(tmp_path)))
+    assert not (tmp_path / "compose_state.json").exists()
+    as_markdown = _LINKS.replace("https://example.com/a-long-link", "[Dev](https://example.com/a)")
+    _client(monkeypatch)
+    payload = asyncio.run(
+        chat_draft(with_name="Sam", text=as_markdown, body_type="markdown", config=_cfg(tmp_path))
+    )
+    assert payload["draft"]["body_type"] == "markdown"
