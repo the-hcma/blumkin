@@ -1233,6 +1233,21 @@ def _browser_fail(
     elif isinstance(exc, (BrowserConfigError, BrowserProfileError)):
         slug, code = "usage_error", EXIT_USAGE
     else:
+        if restart_note:
+            # An error this mapping does not know: classify it as elsewhere, but keep the note.
+            info = classify_exception(exc)
+            if not as_json:
+                click.echo(f"note: {sanitize_terminal(restart_note)}", err=True)
+            _emit_error(
+                error=info.slug,
+                message=info.message,
+                as_json=as_json,
+                hint=info.hint,
+                agent_instructions=info.agent_instructions,
+                retry_after_seconds=info.retry_after_seconds,
+                extra={"browser_args_note": restart_note},
+            )
+            raise SystemExit(info.exit_code) from exc
         _fail(exc, as_json=as_json)
     chain = getattr(exc, "chain", None)  # the redirect chain of a `goto` that did not finish
     extra: dict[str, Any] = {}

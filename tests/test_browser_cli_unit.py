@@ -923,3 +923,26 @@ def test_open_failure_keeps_the_restart_note_in_the_json_error(
     assert result.exit_code != EXIT_SUCCESS
     error = json.loads(result.output.strip().splitlines()[-1])
     assert "browser close expense-report" in error["browser_args_note"]
+
+
+def test_an_unlisted_open_error_also_keeps_the_restart_note(
+    _config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (_config_dir / "config.toml").write_text(_SWITCH_TASK)
+    create_profile(_config_dir, "expense-report")
+    monkeypatch.setattr(
+        "blumkin.browser.commands.read_session", lambda path, **_kw: _with_switches()
+    )
+
+    def broken(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("devtools went away")  # not one of the errors the mapping lists
+
+    monkeypatch.setattr("blumkin.cli.goto_task", broken)
+    as_json = _run("browser", "launch", "expense-report", "--open")
+    assert as_json.exit_code != EXIT_SUCCESS
+    assert (
+        "browser close expense-report"
+        in json.loads(as_json.output.strip().splitlines()[-1])["browser_args_note"]
+    )
+    text = CliRunner().invoke(main, ["browser", "launch", "expense-report", "--open"])
+    assert "browser close expense-report" in text.output
