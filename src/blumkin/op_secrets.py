@@ -1005,12 +1005,22 @@ def read_secret_file(path: str) -> SecretFile:
             )
         folder = os.path.realpath(os.path.dirname(target))
         folder_info = os.stat(folder)
-        if folder_info.st_mode & 0o022 or folder_info.st_uid != os.getuid() or _has_acl(folder):
+        if folder_info.st_uid != os.getuid():
+            problem = "is not owned by you"
+        elif folder_info.st_mode & 0o022:
+            problem = "others can write to (its mode allows group or other write)"
+        elif _has_acl(folder):
+            # `_has_acl` also says yes when `ls` could not be asked: refuse, and say so.
+            problem = (
+                "has an access control list that could let others write to it "
+                "(or it could not be checked)"
+            )
+        else:
+            problem = ""
+        if problem:
             raise SecretError(
                 KIND_USAGE,
-                "The --from-file file is in a folder that "
-                + _folder_problem(folder_info, _has_acl(folder))
-                + ", so it is refused.",
+                f"The --from-file file is in a folder that {problem}, so it is refused.",
                 hint="Keep it in a folder you own that only you can write to: create one "
                 "first, for example mkdir -m 700 ~/handover.",
             )
@@ -1471,17 +1481,6 @@ def _field_id(name: str, category: str, index: int) -> str:
         return DEFAULT_FIELD
     slug = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
     return slug or f"field_{index}"
-
-
-def _folder_problem(info: os.stat_result, has_acl: bool) -> str:
-    """Which of the folder checks failed, in words (never a name or any file content)."""
-    if info.st_uid != os.getuid():
-        return "is not owned by you"
-    if info.st_mode & 0o022:
-        return "others can write to (its mode allows group or other write)"
-    if has_acl:
-        return "has an access control list that could let others write to it"
-    return "is not safe"
 
 
 def _has_acl(path: str) -> bool:

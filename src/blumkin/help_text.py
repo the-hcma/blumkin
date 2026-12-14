@@ -4248,14 +4248,14 @@ Examples:
 \b
   blumkin secret put --vault Engineering --title "api" --field token --field secret
 \b
-  mkdir -m 700 ~/handover && blumkin secret put --vault Engineering --title "bnsf" \\
-    --from-file ~/handover/bnsf.json
+  blumkin secret put --vault Engineering --title "bnsf" --from-file ~/handover/bnsf.json
 
 Run it yourself at a terminal (an agent cannot): it creates a NEW item in a vault listed in
 `onepassword_vaults`.
 --from-file reads a private JSON object of field name to value (no --field, no second entry) and
-then deletes it. Keep the file in a folder only you can write to: create one first (mode 700), as
-above, because a shared folder such as /tmp itself is refused.
+then deletes it. Keep the file in a folder only you can write to: create one first with
+`mkdir -m 700 ~/handover` and put the file there, because a shared folder such as /tmp itself is
+refused.
 The file checks, cleanup limits and APFS/SSD caveat are in the README.
 """
 
