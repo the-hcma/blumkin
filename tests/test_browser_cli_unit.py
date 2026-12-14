@@ -746,3 +746,65 @@ def test_status_verbose_says_when_a_foreign_page_is_shown_without_path_or_title(
     text = CliRunner().invoke(main, ["browser", "status", "expense-report", "--verbose"]).output
 
     assert "https://evil.example.net" in text and "may not use" in text
+
+
+# --- `browser_args` on launch (issue #987)
+
+_SWITCH_TASK = (
+    '[profiles.default]\nclient_id = "abc-123"\n\n'
+    '[browser.tasks.expense-report]\nallowed_hosts = ["example.com"]\n'
+    'browser_args = ["--host-resolver-rules=MAP-example.com-1.1.1.1"]\n'
+)
+
+
+def test_launch_passes_the_task_switches_and_reports_them(
+    _config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (_config_dir / "config.toml").write_text(_SWITCH_TASK)
+    create_profile(_config_dir, "expense-report")
+    seen: dict[str, Any] = {}
+
+    def fake(profile: Any, browser: Any, **kwargs: Any) -> LaunchResult:
+        seen.update(kwargs)
+        return LaunchResult(already_running=False, session=_SESSION)
+
+    monkeypatch.setattr("blumkin.browser.commands.resolve_browser", lambda preferred: _CHROME)
+    monkeypatch.setattr("blumkin.browser.commands.launch", fake)
+    payload = _json(_run("browser", "launch", "expense-report"))
+    assert seen["extra_args"] == ("--host-resolver-rules=MAP-example.com-1.1.1.1",)
+    assert payload["browser_args"] == ["--host-resolver-rules=MAP-example.com-1.1.1.1"]
+    assert payload["browser_args_note"] is None
+    shown = CliRunner().invoke(main, ["browser", "launch", "expense-report"])
+    assert "browser switches: --host-resolver-rules=MAP-example.com-1.1.1.1" in shown.output
+
+
+def test_a_running_browser_says_changed_switches_need_a_restart(
+    _config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (_config_dir / "config.toml").write_text(_SWITCH_TASK)
+    create_profile(_config_dir, "expense-report")
+    monkeypatch.setattr("blumkin.browser.commands.resolve_browser", lambda preferred: _CHROME)
+    monkeypatch.setattr(
+        "blumkin.browser.commands.launch",
+        lambda profile, browser, **_kw: LaunchResult(already_running=True, session=_SESSION),
+    )
+    payload = _json(_run("browser", "launch", "expense-report"))
+    assert payload["already_running"] is True
+    assert "browser close expense-report" in payload["browser_args_note"]
+
+
+def test_a_task_without_switches_launches_as_before(
+    _config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    create_profile(_config_dir, "expense-report")
+    seen: dict[str, Any] = {}
+
+    def fake(profile: Any, browser: Any, **kwargs: Any) -> LaunchResult:
+        seen.update(kwargs)
+        return LaunchResult(already_running=False, session=_SESSION)
+
+    monkeypatch.setattr("blumkin.browser.commands.resolve_browser", lambda preferred: _CHROME)
+    monkeypatch.setattr("blumkin.browser.commands.launch", fake)
+    payload = _json(_run("browser", "launch", "expense-report"))
+    assert seen["extra_args"] == ()
+    assert payload["browser_args"] == [] and payload["browser_args_note"] is None

@@ -577,3 +577,71 @@ def test_a_form_url_a_browser_would_read_differently_from_python_is_refused(
 
     with pytest.raises(ProviderConfigError, match="form_url"):
         load_config()
+
+
+# --- `browser_args` (issue #987)
+
+
+def _task(extra: str) -> str:
+    return f'[browser.tasks.shares]\nallowed_hosts = ["example.com"]\n{extra}\n\n'
+
+
+def test_browser_args_default_to_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _config(tmp_path, monkeypatch, _task(""))
+    assert load_config().browser.tasks["shares"].browser_args == ()
+
+
+def test_browser_args_are_read_in_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _config(
+        tmp_path,
+        monkeypatch,
+        _task(
+            'browser_args = ["--host-resolver-rules=MAP-example.com-1.1.1.1", '
+            '"--enable-features=DnsOverHttps"]'
+        ),
+    )
+    assert load_config().browser.tasks["shares"].browser_args == (
+        "--host-resolver-rules=MAP-example.com-1.1.1.1",
+        "--enable-features=DnsOverHttps",
+    )
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "--remote-debugging-port=9222",
+        "--remote-debugging-address=0.0.0.0",
+        "--remote-allow-origins=*",
+        "--user-data-dir=/tmp/x",
+        "--proxy-server=evil:8080",
+        "--disable-web-security",
+        "--no-sandbox",
+        "--ignore-certificate-errors",
+        "--load-extension=/tmp/ext",
+        "--headless",
+        "--USER-DATA-DIR=/tmp/x",
+    ],
+)
+def test_a_denied_browser_switch_is_a_config_error(
+    entry: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _config(tmp_path, monkeypatch, _task(f'browser_args = ["{entry}"]'))
+    with pytest.raises(ProviderConfigError, match="not allowed"):
+        load_config()
+
+
+@pytest.mark.parametrize("entry", ["--", "https://example.com", "-x", "--a b", "--=x", "plain"])
+def test_an_entry_that_is_not_a_switch_is_a_config_error(
+    entry: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _config(tmp_path, monkeypatch, _task(f'browser_args = ["{entry}"]'))
+    with pytest.raises(ProviderConfigError, match="must be a switch"):
+        load_config()
+
+
+def test_browser_args_must_be_a_list_of_strings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _config(tmp_path, monkeypatch, _task('browser_args = "--x"'))
+    with pytest.raises(ProviderConfigError, match="list of non-empty strings"):
+        load_config()

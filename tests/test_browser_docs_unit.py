@@ -128,6 +128,7 @@ _POLICY_KEYS = (
     "allowed_controls",
     "allowed_hosts",
     "block_background_writes",
+    "browser_args",
     "dialog_confirm",
     "dialog_confirm_in_form",
     "dialog_landmarks",

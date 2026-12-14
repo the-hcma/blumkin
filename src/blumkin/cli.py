@@ -3318,6 +3318,10 @@ def browser_launch(
         lines.append(
             f"note: {payload['fallback_from']} is not installed; using {payload['browser']}"
         )
+    if payload.get("browser_args"):
+        lines.append(f"browser switches: {sanitize_terminal(' '.join(payload['browser_args']))}")
+    if payload.get("browser_args_note"):
+        lines.append(f"note: {sanitize_terminal(payload['browser_args_note'])}")
     if "opened" in payload:
         lines.append(f"opened {sanitize_terminal(payload['opened']['url'])}")
     else:
