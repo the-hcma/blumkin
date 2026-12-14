@@ -110,7 +110,7 @@ def test_unconsented_scopes_lists_what_the_cache_lacks(
     assert "Mail.ReadWrite" not in missing and missing == sorted(missing)
 
 
-def test_verify_login_passes_when_a_silent_refresh_works(
+def test_verify_login_passes_when_the_stored_grant_covers_every_scope(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _setup(tmp_path, monkeypatch)

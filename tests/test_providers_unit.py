@@ -82,7 +82,7 @@ def test_microsoft_provider_auth_login_delegates() -> None:
         provider.auth_login()
     cred.assert_called_once_with(cfg, allow_interactive=True)
     save.assert_called_once_with(cfg)
-    verify.assert_called_once_with(cfg)  # a login is proven by a silent refresh (#991)
+    verify.assert_called_once_with(cfg)  # the grant is checked after a login (#991)
 
 
 def test_microsoft_provider_delegates_calendar_today() -> None:
