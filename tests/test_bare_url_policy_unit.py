@@ -117,3 +117,11 @@ def test_the_default_markdown_mail_body_is_checked_after_rendering() -> None:
     )
     with pytest.raises(ValueError, match="bare URL"):
         append_mail_signature(content, body_type=label, config=cfg, no_signature=True)
+
+
+@pytest.mark.parametrize(
+    "markup", ["<p><a>https://x.example</a></p>", '<p><a href="">https://x.example</a></p>']
+)
+def test_an_anchor_without_a_destination_does_not_hide_its_url(markup: str) -> None:
+    with pytest.raises(ValueError, match="bare URL"):
+        validate_no_bare_urls_in_html(markup, config=_cfg(), field_name="body")

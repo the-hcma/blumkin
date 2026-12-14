@@ -335,6 +335,7 @@ class _BareUrlScan(HTMLParser):
         super().__init__(convert_charrefs=True)
         self._parts: list[str] = []
         self._skip_depth = 0
+        self._anchors: list[bool] = []  # per open <a>: did it hide its text (it has an href)?
 
     @property
     def found(self) -> str:
@@ -344,13 +345,22 @@ class _BareUrlScan(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in _URL_BREAK_TAGS:
             self._parts.append("\n")
-        if tag in _NO_URL_SCAN_TAGS:
+        if tag == "a":
+            # An anchor without a destination is not a link: its text is still scanned.
+            linked = any(name == "href" and (value or "").strip() for name, value in attrs)
+            self._anchors.append(linked)
+            if linked:
+                self._skip_depth += 1
+        elif tag in _NO_URL_SCAN_TAGS:
             self._skip_depth += 1
 
     def handle_endtag(self, tag: str) -> None:
         if tag in _URL_BREAK_TAGS:
             self._parts.append("\n")
-        if tag in _NO_URL_SCAN_TAGS and self._skip_depth:
+        if tag == "a":
+            if self._anchors and self._anchors.pop() and self._skip_depth:
+                self._skip_depth -= 1
+        elif tag in _NO_URL_SCAN_TAGS and self._skip_depth:
             self._skip_depth -= 1
 
     def handle_data(self, data: str) -> None:
