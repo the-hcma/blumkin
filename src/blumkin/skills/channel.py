@@ -682,8 +682,8 @@ async def channel_edit_draft(
     if dropped_mass:
         warnings = [
             *warnings,
-            f"this edit drops the @{', @'.join(dropped_mass)} tag, and an edit cannot keep a "
-            "channel or team tag: post a new message to tag everyone again",
+            f"this edit drops the @{', @'.join(dropped_mass)} tag, and an edit cannot keep a tag "
+            "that is not a person (a channel, team or app): post a new message to tag it again",
         ]
     newly = [m for m in mentions if str(m["user_id"]) not in already]
     draft_id = f"channel-edit-{uuid.uuid4().hex}"

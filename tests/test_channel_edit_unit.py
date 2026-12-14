@@ -529,7 +529,7 @@ def test_dropping_a_team_tag_is_warned_and_a_repeated_name_is_named_once(
     payload = _edit_draft(cfg, text="hi all")
     sam, mass = payload["warnings"]
     assert sam.count("Sam") == 1 and "Platform" not in sam
-    assert "Platform" in mass and "cannot keep a channel or team tag" in mass
+    assert "Platform" in mass and "not a person" in mass
 
 
 def test_a_mass_mention_in_an_edit_is_refused_even_when_the_profile_relaxes_the_rule(
@@ -588,7 +588,7 @@ def test_a_team_tag_is_dropped_even_when_a_user_has_the_same_name(
     )
     payload = _edit_draft(cfg, text="hi @[Platform]")
     (warning,) = payload["warnings"]
-    assert "drops the @Platform tag" in warning and "cannot keep a channel or team tag" in warning
+    assert "drops the @Platform tag" in warning and "not a person" in warning
     assert "write @[name] again" not in warning
 
 
