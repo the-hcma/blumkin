@@ -1284,13 +1284,18 @@ _CONTROL_KEYS = (
 )
 
 
+#: The feature names `--enable-features` may enable: a feature switch takes any Chromium feature,
+#: so the value is checked too (`DnsOverHttps` is what the issue needed).
+_ALLOWED_FEATURES = frozenset({"DnsOverHttps"})
+
 #: The only switches a task may set (#987). An allow-list, not a deny-list: Chromium has hundreds
 #: of switches, many of which move the profile or DevTools endpoint, route or expose traffic,
 #: load code or switch a protection off, so anything not named here is refused. A switch is added
-#: only when a task needs it and it is checked to be harmless.
+#: only when a task needs it and it has been looked at; `--enable-features` is limited to the
+#: names in `_ALLOWED_FEATURES`.
 _ALLOWED_BROWSER_SWITCHES = frozenset(
     {
-        "--enable-features",  # for example DnsOverHttps
+        "--enable-features",  # only DnsOverHttps, see `_ALLOWED_FEATURES`
         "--force-device-scale-factor",
         "--host-resolver-rules",  # route a site's names to chosen addresses
         "--lang",
@@ -1317,12 +1322,27 @@ def _browser_args(value: Any, key: str) -> tuple[str, ...]:
                 f"{key} entry {item!r} must be a switch like --name or --name=value in "
                 "config.toml (a start URL, a bare '--' or a space in the name is not allowed)"
             )
-        if name not in _ALLOWED_BROWSER_SWITCHES or name != item.split("=", 1)[0]:
+        if name != item.split("=", 1)[0]:
+            raise ProviderConfigError(
+                f"{key} entry {item.split('=', 1)[0]!r} must be written in lower case, as "
+                f"{name!r}, in config.toml"
+            )
+        if name not in _ALLOWED_BROWSER_SWITCHES:
             raise ProviderConfigError(
                 f"{key} entry {name!r} is not allowed: the switches a task may set are "
                 f"{', '.join(sorted(_ALLOWED_BROWSER_SWITCHES))} (every other one could change "
                 "the profile, the DevTools endpoint, the traffic or a browser protection)"
             )
+        if name == "--enable-features":
+            # `Name`, `Name:param/value`, `Name<Study` and a comma list of those
+            wanted = {
+                re.split(r"[:<]", part, maxsplit=1)[0] for part in item.partition("=")[2].split(",")
+            }
+            if not wanted <= _ALLOWED_FEATURES:
+                raise ProviderConfigError(
+                    f"{key} entry {item!r} may enable only {', '.join(sorted(_ALLOWED_FEATURES))} "
+                    "(a feature switch takes any Chromium feature, so the names are checked)"
+                )
     return tuple(value)
 
 

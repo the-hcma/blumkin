@@ -630,13 +630,17 @@ def test_browser_args_are_read_in_order(tmp_path: Path, monkeypatch: pytest.Monk
         "--force-fieldtrials=a/b",
         "--USER-DATA-DIR=/tmp/x",
         "--lang-other=x",
+        "--enable-features=NetworkService",
+        "--enable-features=DnsOverHttps,SomethingElse",
+        "--enable-features=",
+        "--enable-features",
     ],
 )
 def test_a_switch_outside_the_allow_list_is_a_config_error(
     entry: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _config(tmp_path, monkeypatch, _task(f'browser_args = ["{entry}"]'))
-    with pytest.raises(ProviderConfigError, match="not allowed"):
+    with pytest.raises(ProviderConfigError, match="not allowed|lower case|may enable only"):
         load_config()
 
 
@@ -645,6 +649,7 @@ def test_a_switch_outside_the_allow_list_is_a_config_error(
     [
         "--host-resolver-rules=MAP example.com 1.1.1.1",
         "--enable-features=DnsOverHttps",
+        "--enable-features=DnsOverHttps<Study:mode/secure",
         "--lang=en-US",
         "--window-size=1280,900",
         "--force-device-scale-factor=1",
@@ -673,4 +678,13 @@ def test_browser_args_must_be_a_list_of_strings(
 ) -> None:
     _config(tmp_path, monkeypatch, _task('browser_args = "--x"'))
     with pytest.raises(ProviderConfigError, match="list of non-empty strings"):
+        load_config()
+
+
+@pytest.mark.parametrize("entry", ["--LANG=en-US", "--Window-Size=1,1"])
+def test_a_mixed_case_switch_is_told_to_use_lower_case(
+    entry: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _config(tmp_path, monkeypatch, _task(f'browser_args = ["{entry}"]'))
+    with pytest.raises(ProviderConfigError, match="lower case"):
         load_config()
