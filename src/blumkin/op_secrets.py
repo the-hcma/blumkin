@@ -989,7 +989,7 @@ def read_secret_file(path: str) -> SecretFile:
             raise SecretError(
                 KIND_USAGE,
                 "The --from-file file has an access control list, which could give other "
-                "users access beyond its mode, so it is refused.",
+                "users access beyond its mode (or it could not be checked), so it is refused.",
                 hint="Remove it first (on macOS: chmod -N <file>), or make a new file.",
             )
         if info.st_mode & 0o177:

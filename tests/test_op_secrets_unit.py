@@ -3250,6 +3250,32 @@ def test_put_from_file_refuses_a_folder_with_an_access_control_list(
     assert script.prompts == [] and client.created == []
 
 
+def test_the_folder_acl_is_probed_once_and_the_refusal_says_it_may_be_unchecked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _secret_file(tmp_path)
+    asked: list[str] = []
+
+    def probe(target: str) -> bool:
+        asked.append(target)
+        return target == str(path.parent.resolve())
+
+    monkeypatch.setattr(op_secrets, "_has_acl", probe)
+    result, _client, _script = _put_file(tmp_path, monkeypatch, path)
+    assert result.exit_code == EXIT_USAGE
+    assert "or it could not be checked" in json.loads(result.output)["message"]
+    assert asked.count(str(path.parent.resolve())) == 1
+
+
+def test_a_file_acl_refusal_says_it_may_be_unchecked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _secret_file(tmp_path)
+    monkeypatch.setattr(op_secrets, "_has_acl", lambda _path: True)
+    result, _client, _script = _put_file(tmp_path, monkeypatch, path)
+    assert "or it could not be checked" in json.loads(result.output)["message"]
+
+
 def test_put_from_file_refuses_a_lone_surrogate_before_anything_is_sent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
