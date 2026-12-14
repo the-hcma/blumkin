@@ -577,3 +577,123 @@ def test_a_form_url_a_browser_would_read_differently_from_python_is_refused(
 
     with pytest.raises(ProviderConfigError, match="form_url"):
         load_config()
+
+
+# --- `browser_args` (issue #987)
+
+
+def _task(extra: str) -> str:
+    return f'[browser.tasks.shares]\nallowed_hosts = ["example.com"]\n{extra}\n\n'
+
+
+def test_browser_args_default_to_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _config(tmp_path, monkeypatch, _task(""))
+    assert load_config().browser.tasks["shares"].browser_args == ()
+
+
+def test_browser_args_are_read_in_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _config(
+        tmp_path,
+        monkeypatch,
+        _task(
+            'browser_args = ["--host-resolver-rules=MAP example.com 1.1.1.1", '
+            '"--enable-features=DnsOverHttps"]'
+        ),
+    )
+    assert load_config().browser.tasks["shares"].browser_args == (
+        "--host-resolver-rules=MAP example.com 1.1.1.1",
+        "--enable-features=DnsOverHttps",
+    )
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "--remote-debugging-port=9222",
+        "--remote-allow-origins=*",
+        "--user-data-dir=/tmp/x",
+        "--profile-directory=Other",
+        "--proxy-server=evil:8080",
+        "--disable-web-security",
+        "--no-sandbox",
+        "--disable-setuid-sandbox",
+        "--ignore-certificate-errors",
+        "--load-extension=/tmp/ext",
+        "--disable-extensions-except=/tmp/ext",
+        "--disable-features=SafeBrowsing",
+        "--headless",
+        "--incognito",
+        "--ssl-key-log-file=/tmp/keys",
+        "--renderer-cmd-prefix=/tmp/x",
+        "--gpu-launcher=/tmp/x",
+        "--safebrowsing-disable-download-protection",
+        "--force-fieldtrials=a/b",
+        "--USER-DATA-DIR=/tmp/x",
+        "--lang-other=x",
+        "--enable-features=NetworkService",
+        "--enable-features=DnsOverHttps,SomethingElse",
+        "--enable-features=",
+        "--enable-features",
+    ],
+)
+def test_a_switch_outside_the_allow_list_is_a_config_error(
+    entry: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _config(tmp_path, monkeypatch, _task(f'browser_args = ["{entry}"]'))
+    with pytest.raises(ProviderConfigError, match="not allowed|may enable only"):
+        load_config()
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "--host-resolver-rules=MAP example.com 1.1.1.1",
+        "--enable-features=DnsOverHttps",
+        "--enable-features=DnsOverHttps<Study:mode/secure",
+        "--lang=en-US",
+        "--window-size=1280,900",
+        "--force-device-scale-factor=1",
+    ],
+)
+def test_an_allowed_switch_is_accepted(
+    entry: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _config(tmp_path, monkeypatch, _task(f'browser_args = ["{entry}"]'))
+    assert load_config().browser.tasks["shares"].browser_args == (entry,)
+
+
+@pytest.mark.parametrize(
+    "entry", ["--", "https://example.com", "-x", "--a b", "--=x", "plain", "--x=a\\u0007b"]
+)
+def test_an_entry_that_is_not_a_switch_is_a_config_error(
+    entry: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _config(tmp_path, monkeypatch, _task(f'browser_args = ["{entry}"]'))
+    with pytest.raises(ProviderConfigError, match="must be a switch"):
+        load_config()
+
+
+def test_browser_args_must_be_a_list_of_strings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _config(tmp_path, monkeypatch, _task('browser_args = "--x"'))
+    with pytest.raises(ProviderConfigError, match="list of non-empty strings"):
+        load_config()
+
+
+@pytest.mark.parametrize("entry", ["--LANG=en-US", "--Window-Size=1,1"])
+def test_a_mixed_case_switch_is_told_to_use_lower_case(
+    entry: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _config(tmp_path, monkeypatch, _task(f'browser_args = ["{entry}"]'))
+    with pytest.raises(ProviderConfigError, match="lower case"):
+        load_config()
+
+
+def test_a_forbidden_switch_in_the_wrong_case_is_refused_as_forbidden_not_as_a_case_slip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _config(tmp_path, monkeypatch, _task('browser_args = ["--USER-DATA-DIR=/tmp/x"]'))
+    with pytest.raises(ProviderConfigError, match="not allowed") as caught:
+        load_config()
+    assert "lower case" not in str(caught.value)

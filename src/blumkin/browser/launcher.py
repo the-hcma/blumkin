@@ -254,6 +254,7 @@ def launch(
                     pid=int(proc.pid),
                     port=port,
                     started_at=_utc_now(),
+                    args=tuple(extra_args),
                 )
                 write_session(profile.path, session)
             except BaseException:

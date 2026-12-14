@@ -46,6 +46,9 @@ class BrowserSession:
     pid: int
     port: int
     started_at: str
+    #: The task's `browser_args` the browser was started with (#987); empty for a session an
+    #: older blumkin recorded, or a browser started with none.
+    args: tuple[str, ...] = ()
 
     @property
     def endpoint(self) -> str:
@@ -402,6 +405,7 @@ def read_session(
             pid=int(raw["pid"]),
             port=int(raw["port"]),
             started_at=str(raw["started_at"]),
+            args=_recorded_args(raw.get("args")),
         )
     except OSError, ValueError, KeyError, TypeError, OverflowError:
         return None
@@ -503,6 +507,8 @@ def write_session(profile_dir: Path, session: BrowserSession) -> None:
         "port": session.port,
         "started_at": session.started_at,
     }
+    if session.args:
+        payload["args"] = list(session.args)
     write_private(profile_dir / SESSION_FILENAME, json.dumps(payload, sort_keys=True))
 
 
@@ -516,6 +522,13 @@ _STALE_STAGING_S = 3600.0
 
 
 _TASK_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+
+
+def _recorded_args(value: object) -> tuple[str, ...]:
+    """The switches a session file records: a list of strings, anything else counts as none."""
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return tuple(value)
+    return ()
 
 
 def _has_marker(path: Path) -> bool:

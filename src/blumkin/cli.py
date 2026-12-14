@@ -1102,8 +1102,14 @@ def _require_frame_for_host(frame: int | None, host: str | None) -> None:
         raise click.UsageError("--host needs --frame")
 
 
-def _browser_fail(exc: BaseException, *, as_json: bool, task: str) -> NoReturn:
-    """Map a browser-command failure onto the standard error envelope and exit code."""
+def _browser_fail(
+    exc: BaseException, *, as_json: bool, task: str, restart_note: str | None = None
+) -> NoReturn:
+    """Map a browser-command failure onto the standard error envelope and exit code.
+
+    `restart_note` is the launch's `browser_args_note`, kept in the error so a `launch --open`
+    that fails after the browser started does not lose the advice (#987).
+    """
     hint: str | None = None
     if isinstance(exc, TaskNotFoundError):
         slug, code = "not_found", EXIT_NOT_FOUND
@@ -1227,14 +1233,36 @@ def _browser_fail(exc: BaseException, *, as_json: bool, task: str) -> NoReturn:
     elif isinstance(exc, (BrowserConfigError, BrowserProfileError)):
         slug, code = "usage_error", EXIT_USAGE
     else:
+        if restart_note:
+            # An error this mapping does not know: classify it as elsewhere, but keep the note.
+            info = classify_exception(exc)
+            if not as_json:
+                click.echo(f"note: {sanitize_terminal(restart_note)}", err=True)
+            _emit_error(
+                error=info.slug,
+                message=info.message,
+                as_json=as_json,
+                hint=info.hint,
+                agent_instructions=info.agent_instructions,
+                retry_after_seconds=info.retry_after_seconds,
+                extra={"browser_args_note": restart_note},
+            )
+            raise SystemExit(info.exit_code) from exc
         _fail(exc, as_json=as_json)
     chain = getattr(exc, "chain", None)  # the redirect chain of a `goto` that did not finish
+    extra: dict[str, Any] = {}
+    if chain:
+        extra["chain"] = chain
+    if restart_note:
+        extra["browser_args_note"] = restart_note
+        if not as_json:
+            click.echo(f"note: {sanitize_terminal(restart_note)}", err=True)
     _emit_error(
         error=slug,
         message=str(exc),
         as_json=as_json,
         hint=hint,
-        extra={"chain": chain} if chain else None,
+        extra=extra or None,
     )
     raise SystemExit(code) from exc
 
@@ -3301,7 +3329,10 @@ def browser_launch(
                     f"retry with `blumkin browser goto {task}`",
                     err=True,
                 )
-            _browser_fail(exc, as_json=as_json, task=task)
+            # The restart advice must not be lost because the page did not open.
+            _browser_fail(
+                exc, as_json=as_json, task=task, restart_note=payload.get("browser_args_note")
+            )
     if as_json:
         emit_json(payload)
         return
@@ -3318,6 +3349,10 @@ def browser_launch(
         lines.append(
             f"note: {payload['fallback_from']} is not installed; using {payload['browser']}"
         )
+    if payload.get("browser_args"):
+        lines.append(f"browser switches: {sanitize_terminal(' '.join(payload['browser_args']))}")
+    if payload.get("browser_args_note"):
+        lines.append(f"note: {sanitize_terminal(payload['browser_args_note'])}")
     if "opened" in payload:
         lines.append(f"opened {sanitize_terminal(payload['opened']['url'])}")
     else:

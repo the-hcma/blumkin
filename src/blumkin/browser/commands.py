@@ -10,7 +10,7 @@ from __future__ import annotations
 import contextlib
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -154,8 +154,14 @@ def _launch_locked(config: BrowserSetup, task: str, profile: BrowserProfile) -> 
     # can be found any more: nothing needs launching, so nothing needs resolving.
     running = read_session(profile.path, strict=True)
     if running is not None:
+        declared = config.browser.tasks.get(task)
         return _launch_payload(
-            task, running, already_running=True, fallback_from=None, profile=profile
+            task,
+            running,
+            already_running=True,
+            fallback_from=None,
+            profile=profile,
+            switches=declared.browser_args if declared is not None else (),
         )
     browser = resolve_browser(config.browser.default)
 
@@ -169,7 +175,9 @@ def _launch_locked(config: BrowserSetup, task: str, profile: BrowserProfile) -> 
                 "it moved to a shared profile; run the launch again"
             )
 
-    result = launch(profile, browser, validate=_still_current)
+    declared = config.browser.tasks.get(task)
+    switches = declared.browser_args if declared is not None else ()
+    result = launch(profile, browser, extra_args=switches, validate=_still_current)
     # Report what is actually running: with a session already open that is the browser it
     # was started with, not necessarily the one the config names today, and a fallback is
     # only news for a browser that was just started.
@@ -180,6 +188,7 @@ def _launch_locked(config: BrowserSetup, task: str, profile: BrowserProfile) -> 
         already_running=result.already_running,
         fallback_from=started_fallback.value if started_fallback else None,
         profile=profile,
+        switches=switches,
     )
 
 
@@ -281,6 +290,7 @@ def _launch_payload(
     already_running: bool,
     fallback_from: str | None,
     profile: BrowserProfile,
+    switches: Sequence[str] = (),
 ) -> dict[str, Any]:
     attached: list[str] = []
     if profile.shared is not None:
@@ -290,6 +300,22 @@ def _launch_payload(
         "attached": attached,
         "shared_profile": profile.shared,
         "browser": session.browser,
+        # The switches the browser was started with; a browser that is already running keeps
+        # them, so when the config now says something else the note says to restart (#987).
+        "browser_args": list(session.args),
+        "browser_args_note": (
+            "the browser was already running with other browser_args than config.toml has now: "
+            f"run `blumkin browser close {task}` and launch again to use the configured ones"
+            + (
+                " (the profile is shared: `close` only detaches this task while other tasks "
+                "stay attached, so close every task that uses it, or `close --force` to stop "
+                "the browser for all of them)"
+                if profile.shared is not None
+                else ""
+            )
+            if already_running and tuple(session.args) != tuple(switches)
+            else None
+        ),
         "colour": task_colour(task),
         "endpoint": session.endpoint,
         "fallback_from": fallback_from,

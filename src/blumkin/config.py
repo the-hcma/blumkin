@@ -232,6 +232,11 @@ class BrowserTaskPolicy:
     #: Strict mode (off by default): also swallow background writes (`fetch`, `XMLHttpRequest`)
     #: while a command is attached. Breaks pages that need them; for simple forms only.
     block_background_writes: bool = False
+    #: Extra browser switches for every launch of the task (`--host-resolver-rules=...`, a DNS
+    #: over HTTPS setting). Only the allow-listed switches (`_ALLOWED_BROWSER_SWITCHES`); the
+    #: profile and DevTools switches stay last and cannot be overridden. A change needs
+    #: `browser close` and a new launch (#987).
+    browser_args: tuple[str, ...] = ()
     #: True when the task table names any control setting, even an empty or false one
     #: (`allowed_controls = []`, `allow_all_controls = false`): the task chose its controls, so
     #: it never gets open mode (#768).
@@ -868,6 +873,7 @@ _TASK_POLICY_KEYS = frozenset(
         "allowed_controls",
         "allowed_hosts",
         "block_background_writes",
+        "browser_args",
         "dialog_confirm",
         "dialog_confirm_in_form",
         "dialog_landmarks",
@@ -1245,6 +1251,7 @@ def _browser_task_policies(raw: Any) -> dict[str, BrowserTaskPolicy]:
             allow_all_controls=allow_all,
             allowed_hosts=hosts,
             block_background_writes=strict,
+            browser_args=_browser_args(table.get("browser_args"), f"{prefix}.browser_args"),
             sign_in_account=picks_account,
             use_profile_address=wants_address,
             allowed_controls=_string_list(
@@ -1276,6 +1283,68 @@ _CONTROL_KEYS = (
     "dialog_landmarks",
     "draft_controls",
 )
+
+
+#: The feature names `--enable-features` may enable: a feature switch takes any Chromium feature,
+#: so the value is checked too (`DnsOverHttps` is what the issue needed).
+_ALLOWED_FEATURES = frozenset({"DnsOverHttps"})
+
+#: The only switches a task may set (#987). An allow-list, not a deny-list: Chromium has hundreds
+#: of switches, many of which move the profile or DevTools endpoint, route or expose traffic,
+#: load code or switch a protection off, so anything not named here is refused. A switch is added
+#: only when a task needs it and it has been looked at; `--enable-features` is limited to the
+#: names in `_ALLOWED_FEATURES`.
+_ALLOWED_BROWSER_SWITCHES = frozenset(
+    {
+        "--enable-features",  # only DnsOverHttps, see `_ALLOWED_FEATURES`
+        "--force-device-scale-factor",
+        "--host-resolver-rules",  # route a site's names to chosen addresses
+        "--lang",
+        "--window-position",
+        "--window-size",
+    }
+)
+
+
+def _browser_args(value: Any, key: str) -> tuple[str, ...]:
+    """A task's `browser_args`: `--switch` or `--switch=value` entries from the allow-list."""
+    if value is None:
+        return ()
+    if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
+        raise ProviderConfigError(
+            f"{key} must be a list of non-empty strings in config.toml, got {value!r}"
+        )
+    for item in value:
+        name = item.split("=", 1)[0].lower()
+        # The name is plain; the value may hold spaces (`--host-resolver-rules=MAP a b`) but no
+        # control character, and the entry is one argument of the command line, never split.
+        if not re.fullmatch(r"--[a-z][a-z0-9-]*", name) or any(ord(ch) < 32 for ch in item):
+            raise ProviderConfigError(
+                f"{key} entry {item!r} must be a switch like --name or --name=value in "
+                "config.toml (a start URL, a bare '--' or a space in the name is not allowed)"
+            )
+        if name not in _ALLOWED_BROWSER_SWITCHES:
+            raise ProviderConfigError(
+                f"{key} entry {name!r} is not allowed: the switches a task may set are "
+                f"{', '.join(sorted(_ALLOWED_BROWSER_SWITCHES))} (every other one could change "
+                "the profile, the DevTools endpoint, the traffic or a browser protection)"
+            )
+        if name != item.split("=", 1)[0]:
+            raise ProviderConfigError(
+                f"{key} entry {item.split('=', 1)[0]!r} must be written in lower case, as "
+                f"{name!r}, in config.toml"
+            )
+        if name == "--enable-features":
+            # `Name`, `Name:param/value`, `Name<Study` and a comma list of those
+            wanted = {
+                re.split(r"[:<]", part, maxsplit=1)[0] for part in item.partition("=")[2].split(",")
+            }
+            if not wanted <= _ALLOWED_FEATURES:
+                raise ProviderConfigError(
+                    f"{key} entry {item!r} may enable only {', '.join(sorted(_ALLOWED_FEATURES))} "
+                    "(a feature switch takes any Chromium feature, so the names are checked)"
+                )
+    return tuple(value)
 
 
 def _form_url(value: Any, allowed_hosts: tuple[str, ...], prefix: str) -> str:

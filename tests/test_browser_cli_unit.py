@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from click.testing import CliRunner
 
+from blumkin.browser.actions import SignInTimeoutError
 from blumkin.browser.discovery import BrowserKind, BrowserNotFoundError, ResolvedBrowser
 from blumkin.browser.launcher import (
     BrowserCloseError,
@@ -49,6 +50,20 @@ def _config_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
     (tmp_path / "config.toml").write_text('[profiles.default]\nclient_id = "abc-123"\n')
     return tmp_path
+
+
+_SWITCH = "--host-resolver-rules=MAP example.com 1.1.1.1"
+_SWITCH_TASK = (
+    '[profiles.default]\nclient_id = "abc-123"\n\n'
+    '[browser.tasks.expense-report]\nallowed_hosts = ["example.com"]\n'
+    f'browser_args = ["{_SWITCH}"]\n'
+)
+
+
+def _with_switches(*args: str) -> BrowserSession:
+    return BrowserSession(
+        browser="chrome", pid=os.getpid(), port=40123, started_at="2026-01-01T00:00:00Z", args=args
+    )
 
 
 def _run(*args: str) -> Any:
@@ -746,3 +761,188 @@ def test_status_verbose_says_when_a_foreign_page_is_shown_without_path_or_title(
     text = CliRunner().invoke(main, ["browser", "status", "expense-report", "--verbose"]).output
 
     assert "https://evil.example.net" in text and "may not use" in text
+
+
+# --- `browser_args` on launch (issue #987)
+
+
+def test_launch_passes_the_task_switches_and_reports_them(
+    _config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (_config_dir / "config.toml").write_text(_SWITCH_TASK)
+    create_profile(_config_dir, "expense-report")
+    seen: dict[str, Any] = {}
+
+    def fake(profile: Any, browser: Any, **kwargs: Any) -> LaunchResult:
+        seen.update(kwargs)
+        return LaunchResult(already_running=False, session=_with_switches(*kwargs["extra_args"]))
+
+    monkeypatch.setattr("blumkin.browser.commands.resolve_browser", lambda preferred: _CHROME)
+    monkeypatch.setattr("blumkin.browser.commands.launch", fake)
+    payload = _json(_run("browser", "launch", "expense-report"))
+    assert seen["extra_args"] == (_SWITCH,)
+    assert payload["browser_args"] == [_SWITCH]
+    assert payload["browser_args_note"] is None
+    shown = CliRunner().invoke(main, ["browser", "launch", "expense-report"])
+    assert f"browser switches: {_SWITCH}" in shown.output
+
+
+def test_a_running_browser_with_the_configured_switches_has_no_note(
+    _config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (_config_dir / "config.toml").write_text(_SWITCH_TASK)
+    create_profile(_config_dir, "expense-report")
+    monkeypatch.setattr(
+        "blumkin.browser.commands.read_session", lambda path, **_kw: _with_switches(_SWITCH)
+    )
+    payload = _json(_run("browser", "launch", "expense-report"))
+    assert payload["already_running"] is True
+    assert payload["browser_args"] == [_SWITCH] and payload["browser_args_note"] is None
+
+
+@pytest.mark.parametrize(
+    ("configured", "running"),
+    [(_SWITCH_TASK, ()), (_SWITCH_TASK, ("--other=1",)), (None, (_SWITCH,))],
+)
+def test_a_running_browser_started_with_other_switches_says_to_restart(
+    configured: str | None,
+    running: tuple[str, ...],
+    _config_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if configured is not None:
+        (_config_dir / "config.toml").write_text(configured)
+    create_profile(_config_dir, "expense-report")
+    monkeypatch.setattr(
+        "blumkin.browser.commands.read_session", lambda path, **_kw: _with_switches(*running)
+    )
+
+    def never(*_a: Any, **_k: Any) -> LaunchResult:
+        raise AssertionError("a running browser must not be launched again")
+
+    monkeypatch.setattr("blumkin.browser.commands.launch", never)
+    payload = _json(_run("browser", "launch", "expense-report"))
+    assert payload["browser_args"] == list(running)
+    assert "browser close expense-report" in payload["browser_args_note"]
+
+
+def test_a_task_without_switches_launches_as_before(
+    _config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    create_profile(_config_dir, "expense-report")
+    seen: dict[str, Any] = {}
+
+    def fake(profile: Any, browser: Any, **kwargs: Any) -> LaunchResult:
+        seen.update(kwargs)
+        return LaunchResult(already_running=False, session=_SESSION)
+
+    monkeypatch.setattr("blumkin.browser.commands.resolve_browser", lambda preferred: _CHROME)
+    monkeypatch.setattr("blumkin.browser.commands.launch", fake)
+    payload = _json(_run("browser", "launch", "expense-report"))
+    assert seen["extra_args"] == ()
+    assert payload["browser_args"] == [] and payload["browser_args_note"] is None
+
+
+def test_the_switches_a_browser_started_with_are_kept_in_its_session_file(
+    tmp_path: Path,
+) -> None:
+    from blumkin.browser.profiles import read_session, write_session
+
+    write_session(tmp_path, _with_switches(_SWITCH, "--x=1"))
+    assert read_session(tmp_path, pid_alive=lambda pid: True).args == (_SWITCH, "--x=1")  # type: ignore[union-attr]
+    write_session(tmp_path, _SESSION)
+    assert read_session(tmp_path, pid_alive=lambda pid: True).args == ()  # type: ignore[union-attr]
+
+
+def test_a_shared_profile_restart_note_explains_that_close_only_detaches(
+    _config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (_config_dir / "config.toml").write_text(
+        '[profiles.default]\nclient_id = "abc-123"\n\n'
+        '[browser.profiles.team]\naccount = "me@example.com"\n\n'
+        '[browser.tasks.expense-report]\nprofile = "team"\naccount = "me@example.com"\n'
+        f'allowed_hosts = ["example.com"]\nbrowser_args = ["{_SWITCH}"]\n'
+    )
+    create_profile(_config_dir, "team", shared=True)
+    monkeypatch.setattr(
+        "blumkin.browser.commands.read_session", lambda path, **_kw: _with_switches()
+    )
+    monkeypatch.setattr(
+        "blumkin.browser.commands.record_attached", lambda path, session, task: [task]
+    )
+    payload = _json(_run("browser", "launch", "expense-report"))
+    assert payload["shared_profile"] == "team"
+    assert "close --force" in payload["browser_args_note"]
+
+
+def test_a_private_profile_restart_note_has_no_shared_wording(
+    _config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (_config_dir / "config.toml").write_text(_SWITCH_TASK)
+    create_profile(_config_dir, "expense-report")
+    monkeypatch.setattr(
+        "blumkin.browser.commands.read_session", lambda path, **_kw: _with_switches()
+    )
+    payload = _json(_run("browser", "launch", "expense-report"))
+    assert payload["shared_profile"] is None
+    assert "close --force" not in payload["browser_args_note"]
+
+
+def test_open_failure_still_prints_the_restart_note(
+    _config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (_config_dir / "config.toml").write_text(_SWITCH_TASK)
+    create_profile(_config_dir, "expense-report")
+    monkeypatch.setattr(
+        "blumkin.browser.commands.read_session", lambda path, **_kw: _with_switches()
+    )
+
+    def refused(*_a: Any, **_k: Any) -> Any:
+        raise SignInTimeoutError("sign-in timed out")
+
+    monkeypatch.setattr("blumkin.cli.goto_task", refused)
+    result = CliRunner().invoke(main, ["browser", "launch", "expense-report", "--open"])
+    assert result.exit_code != EXIT_SUCCESS
+    assert "browser close expense-report" in result.output
+
+
+def test_open_failure_keeps_the_restart_note_in_the_json_error(
+    _config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (_config_dir / "config.toml").write_text(_SWITCH_TASK)
+    create_profile(_config_dir, "expense-report")
+    monkeypatch.setattr(
+        "blumkin.browser.commands.read_session", lambda path, **_kw: _with_switches()
+    )
+
+    def refused(*_a: Any, **_k: Any) -> Any:
+        raise SignInTimeoutError("sign-in timed out")
+
+    monkeypatch.setattr("blumkin.cli.goto_task", refused)
+    result = _run("browser", "launch", "expense-report", "--open")
+    assert result.exit_code != EXIT_SUCCESS
+    error = json.loads(result.output.strip().splitlines()[-1])
+    assert "browser close expense-report" in error["browser_args_note"]
+
+
+def test_an_unlisted_open_error_also_keeps_the_restart_note(
+    _config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (_config_dir / "config.toml").write_text(_SWITCH_TASK)
+    create_profile(_config_dir, "expense-report")
+    monkeypatch.setattr(
+        "blumkin.browser.commands.read_session", lambda path, **_kw: _with_switches()
+    )
+
+    def broken(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("devtools went away")  # not one of the errors the mapping lists
+
+    monkeypatch.setattr("blumkin.cli.goto_task", broken)
+    as_json = _run("browser", "launch", "expense-report", "--open")
+    assert as_json.exit_code != EXIT_SUCCESS
+    assert (
+        "browser close expense-report"
+        in json.loads(as_json.output.strip().splitlines()[-1])["browser_args_note"]
+    )
+    text = CliRunner().invoke(main, ["browser", "launch", "expense-report", "--open"])
+    assert "browser close expense-report" in text.output
