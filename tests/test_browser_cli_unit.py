@@ -51,6 +51,20 @@ def _config_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
+_SWITCH = "--host-resolver-rules=MAP example.com 1.1.1.1"
+_SWITCH_TASK = (
+    '[profiles.default]\nclient_id = "abc-123"\n\n'
+    '[browser.tasks.expense-report]\nallowed_hosts = ["example.com"]\n'
+    f'browser_args = ["{_SWITCH}"]\n'
+)
+
+
+def _with_switches(*args: str) -> BrowserSession:
+    return BrowserSession(
+        browser="chrome", pid=os.getpid(), port=40123, started_at="2026-01-01T00:00:00Z", args=args
+    )
+
+
 def _run(*args: str) -> Any:
     return CliRunner().invoke(main, ["--json", *args])
 
@@ -750,19 +764,6 @@ def test_status_verbose_says_when_a_foreign_page_is_shown_without_path_or_title(
 
 # --- `browser_args` on launch (issue #987)
 
-_SWITCH = "--host-resolver-rules=MAP example.com 1.1.1.1"
-_SWITCH_TASK = (
-    '[profiles.default]\nclient_id = "abc-123"\n\n'
-    '[browser.tasks.expense-report]\nallowed_hosts = ["example.com"]\n'
-    f'browser_args = ["{_SWITCH}"]\n'
-)
-
-
-def _with_switches(*args: str) -> BrowserSession:
-    return BrowserSession(
-        browser="chrome", pid=os.getpid(), port=40123, started_at="2026-01-01T00:00:00Z", args=args
-    )
-
 
 def test_launch_passes_the_task_switches_and_reports_them(
     _config_dir: Path, monkeypatch: pytest.MonkeyPatch
@@ -850,3 +851,55 @@ def test_the_switches_a_browser_started_with_are_kept_in_its_session_file(
     assert read_session(tmp_path, pid_alive=lambda pid: True).args == (_SWITCH, "--x=1")  # type: ignore[union-attr]
     write_session(tmp_path, _SESSION)
     assert read_session(tmp_path, pid_alive=lambda pid: True).args == ()  # type: ignore[union-attr]
+
+
+def test_a_shared_profile_restart_note_explains_that_close_only_detaches(
+    _config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (_config_dir / "config.toml").write_text(
+        '[profiles.default]\nclient_id = "abc-123"\n\n'
+        '[browser.profiles.team]\naccount = "me@example.com"\n\n'
+        '[browser.tasks.expense-report]\nprofile = "team"\naccount = "me@example.com"\n'
+        f'allowed_hosts = ["example.com"]\nbrowser_args = ["{_SWITCH}"]\n'
+    )
+    create_profile(_config_dir, "team", shared=True)
+    monkeypatch.setattr(
+        "blumkin.browser.commands.read_session", lambda path, **_kw: _with_switches()
+    )
+    monkeypatch.setattr(
+        "blumkin.browser.commands.record_attached", lambda path, session, task: [task]
+    )
+    payload = _json(_run("browser", "launch", "expense-report"))
+    assert payload["shared_profile"] == "team"
+    assert "close --force" in payload["browser_args_note"]
+
+
+def test_a_private_profile_restart_note_has_no_shared_wording(
+    _config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (_config_dir / "config.toml").write_text(_SWITCH_TASK)
+    create_profile(_config_dir, "expense-report")
+    monkeypatch.setattr(
+        "blumkin.browser.commands.read_session", lambda path, **_kw: _with_switches()
+    )
+    payload = _json(_run("browser", "launch", "expense-report"))
+    assert payload["shared_profile"] is None
+    assert "close --force" not in payload["browser_args_note"]
+
+
+def test_open_failure_still_prints_the_restart_note(
+    _config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (_config_dir / "config.toml").write_text(_SWITCH_TASK)
+    create_profile(_config_dir, "expense-report")
+    monkeypatch.setattr(
+        "blumkin.browser.commands.read_session", lambda path, **_kw: _with_switches()
+    )
+
+    def refused(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("sign-in timed out")
+
+    monkeypatch.setattr("blumkin.cli.goto_task", refused)
+    result = CliRunner().invoke(main, ["browser", "launch", "expense-report", "--open"])
+    assert result.exit_code != EXIT_SUCCESS
+    assert "browser close expense-report" in result.output

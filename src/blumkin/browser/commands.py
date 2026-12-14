@@ -306,6 +306,13 @@ def _launch_payload(
         "browser_args_note": (
             "the browser was already running with other browser_args than config.toml has now: "
             f"run `blumkin browser close {task}` and launch again to use the configured ones"
+            + (
+                " (the profile is shared: `close` only detaches this task while other tasks "
+                "stay attached, so close every task that uses it, or `close --force` to stop "
+                "the browser for all of them)"
+                if profile.shared is not None
+                else ""
+            )
             if already_running and tuple(session.args) != tuple(switches)
             else None
         ),

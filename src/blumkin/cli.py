@@ -3301,6 +3301,9 @@ def browser_launch(
                     f"retry with `blumkin browser goto {task}`",
                     err=True,
                 )
+                if payload.get("browser_args_note"):
+                    # The restart advice must not be lost because the page did not open.
+                    click.echo(f"note: {sanitize_terminal(payload['browser_args_note'])}", err=True)
             _browser_fail(exc, as_json=as_json, task=task)
     if as_json:
         emit_json(payload)
