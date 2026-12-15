@@ -394,8 +394,8 @@ def _chat_members_loader(chat_id: str, *, config: BlumkinConfig) -> MembersLoade
     """A reader of an existing chat's members for mentions (issue #985); the result is kept.
 
     Needs only Chat.Read, which listing chats already holds. A guest is in this list although
-    the directory search never returns them. A refusal, or a list too long to read whole, raises
-    ``MembersUnavailable`` so the mention keeps the directory's own error with the reason added.
+    the directory search never returns them. A failed read raises ``MembersUnavailable`` so the
+    mention keeps the directory's own error with the reason added.
     """
     cache: list[list[dict[str, Any]] | MembersUnavailable] = []
 
@@ -641,9 +641,12 @@ def _members_for_target(
         return None
 
     async def known() -> list[dict[str, Any]]:
+        # A mention needs the account's object id; a person held by sign-in name (the directory
+        # was not read) is left out rather than offered under an id that would fail at send.
         return [
             {"display_name": p["display_name"], "email": p.get("email"), "id": p["user"]}
             for p in people
+            if _OBJECT_ID.fullmatch(str(p["user"]))
         ]
 
     return known

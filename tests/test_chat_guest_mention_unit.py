@@ -164,3 +164,92 @@ def test_a_new_chat_by_user_id_can_mention_that_person(
     )
     assert [m["user_id"] for m in draft["draft"]["mentions"]] == [_GUEST_ID]
     assert draft["draft"]["creates_chat"] is True
+
+
+def test_a_new_chat_by_with_can_mention_that_person(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    person = {
+        "display_name": "Gus",
+        "email": "gus@partner.com",
+        "role": "guest",
+        "user": _GUEST_ID,
+    }
+    _use(monkeypatch, _client([]))
+    monkeypatch.setattr(
+        "blumkin.skills.chat._resolve_chat_target", AsyncMock(side_effect=LookupError("none"))
+    )
+    monkeypatch.setattr("blumkin.skills.chat._person_for_new_chat", AsyncMock(return_value=person))
+    draft = asyncio.run(
+        chat_draft(with_name="Gus", text="hi @[gus@partner.com]", config=_cfg(tmp_path))
+    )
+    assert [m["user_id"] for m in draft["draft"]["mentions"]] == [_GUEST_ID]
+
+
+def test_a_group_can_mention_a_member_it_will_hold(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    people = [
+        {"display_name": "Gus", "email": "gus@partner.com", "role": "guest", "user": _GUEST_ID},
+        {"display_name": "Ann", "email": "ann@x.com", "role": "owner", "user": "ann@x.com"},
+    ]
+    _use(monkeypatch, _client([]))
+    monkeypatch.setattr("blumkin.skills.chat._people_for_group", AsyncMock(return_value=people))
+    draft = asyncio.run(
+        chat_draft(with_name=["Gus", "Ann"], text="hi @[gus@partner.com]", config=_cfg(tmp_path))
+    )
+    assert [m["user_id"] for m in draft["draft"]["mentions"]] == [_GUEST_ID]
+
+
+def test_a_member_held_by_sign_in_name_is_not_offered_as_a_mention_target(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    people = [
+        {"display_name": "Gus", "email": "gus@partner.com", "role": "guest", "user": _GUEST_ID},
+        {"display_name": "Ann", "email": "ann@x.com", "role": "owner", "user": "ann@x.com"},
+    ]
+    _use(monkeypatch, _client([]))
+    monkeypatch.setattr("blumkin.skills.chat._people_for_group", AsyncMock(return_value=people))
+    with pytest.raises(LookupError):
+        asyncio.run(
+            chat_draft(with_name=["Gus", "Ann"], text="hi @[ann@x.com]", config=_cfg(tmp_path))
+        )
+
+
+def test_a_body_without_mentions_is_refused_before_any_chat_lookup(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    lookup = AsyncMock(side_effect=AssertionError("looked up"))
+    monkeypatch.setattr("blumkin.skills.chat._resolve_chat_target", lookup)
+    with pytest.raises(ValueError, match="non-empty"):
+        asyncio.run(chat_draft(chat_id="19:abc", text="   ", config=_cfg(tmp_path)))
+    lookup.assert_not_called()
+
+
+def test_a_body_with_mentions_is_composed_only_after_the_chat_is_found(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    order: list[str] = []
+
+    async def resolve(**kwargs: Any) -> Any:
+        order.append("target")
+        return (
+            {"chat_type": "group", "id": "19:abc", "members": [], "topic": None},
+            "19:abc",
+            False,
+            0,
+        )
+
+    real = __import__(
+        "blumkin.skills.chat", fromlist=["_compose_with_mentions"]
+    )._compose_with_mentions
+
+    async def compose(*args: Any, **kwargs: Any) -> Any:
+        order.append("compose")
+        return await real(*args, **kwargs)
+
+    _use(monkeypatch, _client([_member("Gus", email="gus@partner.com", user_id=_GUEST_ID)]))
+    monkeypatch.setattr("blumkin.skills.chat._resolve_chat_target", AsyncMock(side_effect=resolve))
+    monkeypatch.setattr("blumkin.skills.chat._compose_with_mentions", compose)
+    asyncio.run(chat_draft(chat_id="19:abc", text="hi @[gus@partner.com]", config=_cfg(tmp_path)))
+    assert order == ["target", "compose"]
