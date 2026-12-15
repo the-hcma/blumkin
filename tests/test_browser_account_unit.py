@@ -387,3 +387,55 @@ def test_sign_in_is_not_blocked_by_the_account_requirement(
     with pytest.raises((_Reached, actions.SignInNotAuthorizedError)) as excinfo:
         actions.sign_in_task(setup, "t", email="me@example.com")
     assert "signed in to me@example.com" not in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda a, s: a.clear_cache_task(s, "t"),
+        lambda a, s: a.reset_session_task(s, "t"),
+        lambda a, s: a.where_task(s, "t"),
+        lambda a, s: a._watched_requests(s, "t", 1.0),
+    ],
+    ids=["clear-cache", "reset-session", "where", "watch-requests"],
+)
+def test_the_commands_that_attach_directly_also_refuse_an_unsigned_profile(
+    call: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.browser import actions
+    from blumkin.config import BrowserSetup
+
+    _config(tmp_path, monkeypatch, 'require_browser_account = "me@example.com"')
+    profile = create_profile(tmp_path, "t")
+    _prefs(profile.path, None)
+
+    def must_not_attach(*args: object, **kwargs: object) -> object:
+        raise AssertionError("attached to an unsigned browser")
+
+    monkeypatch.setattr(actions, "attach", must_not_attach)
+    setup = BrowserSetup(browser=load_config().browser, config_dir=tmp_path)
+    with pytest.raises(Exception, match="signed in to me@example.com"):
+        call(actions, setup)
+
+
+def test_model_check_screenshot_and_recording_also_refuse_an_unsigned_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.browser import capture, model_commands, recording
+    from blumkin.config import BrowserSetup
+
+    _config(tmp_path, monkeypatch, 'require_browser_account = "me@example.com"')
+    profile = create_profile(tmp_path, "t")
+    _prefs(profile.path, None)
+
+    def must_not_attach(*args: object, **kwargs: object) -> object:
+        raise AssertionError("attached to an unsigned browser")
+
+    monkeypatch.setattr(capture, "attach", must_not_attach)
+    monkeypatch.setattr(model_commands, "attach_exploring", must_not_attach)
+    monkeypatch.setattr(recording, "attach", must_not_attach)
+    setup = BrowserSetup(browser=load_config().browser, config_dir=tmp_path)
+    with pytest.raises(Exception, match="signed in to me@example.com"):
+        capture._attach_for_capture(setup, "t")
+    with pytest.raises(Exception, match="signed in to me@example.com"):
+        recording.clip_recording(setup, "t", seconds=1.0, masks=(), fmt="gif")

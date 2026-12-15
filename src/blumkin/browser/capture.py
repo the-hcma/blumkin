@@ -44,6 +44,7 @@ from blumkin.browser.actions import (
     sign_in_hosts_for,
 )
 from blumkin.browser.aria_view import parse_within
+from blumkin.browser.browser_account import require_task_signed_in
 from blumkin.browser.cdp import DEFAULT_ACTION_TIMEOUT_S, BrowserActionError, attach
 from blumkin.browser.commands import TaskNotFoundError
 from blumkin.browser.profiles import load_profile
@@ -352,6 +353,7 @@ def _attach_for_capture(config: BrowserSetup, task: str) -> Any:
     profile = load_profile(config.config_dir, task)
     if profile is None:
         raise TaskNotFoundError(f"Expected an existing browser profile for task {task!r}, got none")
+    require_task_signed_in(config, task, profile)
     return attach(profile, open_page=False, timeout_s=DEFAULT_ACTION_TIMEOUT_S)
 
 

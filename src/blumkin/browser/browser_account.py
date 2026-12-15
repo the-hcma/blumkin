@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 from blumkin.browser.profiles import BrowserProfileError
 from blumkin.config import ACCOUNT_ADDRESS_SYNTAX
@@ -63,3 +64,15 @@ def require_browser_account(profile_dir: Path, task: str, required: str) -> None
         f"icon in its window, Sign in, {required}, MFA; signing in on the web page alone is not "
         "the browser's own sign-in), then run the command again"
     )
+
+
+def require_task_signed_in(config: Any, task: str, profile: Any) -> None:
+    """Apply the task's `require_browser_account`, if set, to the folder of `profile` (#1009).
+
+    Called by every command that attaches to the task's browser, right after the profile is
+    loaded and before anything is attached, on the very folder that is then attached. `launch`,
+    `status` and `sign-in` are the ones that never call it: they are how the browser is signed in.
+    """
+    declared = config.browser.tasks.get(task)
+    if declared is not None and declared.require_browser_account:
+        require_browser_account(profile.path, task, declared.require_browser_account)

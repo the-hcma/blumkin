@@ -29,7 +29,7 @@ from blumkin.browser.aria_view import (
     scope,
     window,
 )
-from blumkin.browser.browser_account import require_browser_account
+from blumkin.browser.browser_account import require_browser_account, require_task_signed_in
 from blumkin.browser.card import (
     NotATimeCardError,
     normalize_day_label,
@@ -2068,6 +2068,7 @@ def clear_cache_task(config: BrowserSetup, task: str) -> dict[str, Any]:
     profile = load_profile(config.config_dir, task)
     if profile is None:
         raise TaskNotFoundError(f"Expected an existing browser profile for task {task!r}, got none")
+    require_task_signed_in(config, task, profile)
     driver = attach(profile, strict=True, timeout_s=DEFAULT_ACTION_TIMEOUT_S)
     try:
         driver.clear_cache()
@@ -2090,6 +2091,7 @@ def reset_session_task(config: BrowserSetup, task: str) -> dict[str, Any]:
         raise TaskNotFoundError(f"Expected an existing browser profile for task {task!r}, got none")
     # Strict, since this deletes something: a process that cannot be confirmed as the browser
     # does not count as running. A blank page is fine to open (the tabs may all be closed).
+    require_task_signed_in(config, task, profile)
     driver = attach(profile, strict=True, timeout_s=DEFAULT_ACTION_TIMEOUT_S)
     try:
         cleared = driver.clear_session()
@@ -2114,6 +2116,7 @@ def where_task(config: BrowserSetup, task: str) -> dict[str, Any]:
     profile = load_profile(config.config_dir, task)
     if profile is None:
         raise TaskNotFoundError(f"Expected an existing browser profile for task {task!r}, got none")
+    require_task_signed_in(config, task, profile)
     page = attach(profile, open_page=False, register=False, timeout_s=DEFAULT_ACTION_TIMEOUT_S)
     try:
         url = page.url
@@ -3106,6 +3109,7 @@ def _watched_requests(config: BrowserSetup, task: str, seconds: float) -> dict[s
     profile = load_profile(config.config_dir, task)
     if profile is None:
         raise TaskNotFoundError(f"Expected an existing browser profile for task {task!r}, got none")
+    require_task_signed_in(config, task, profile)
     page = attach(profile, open_page=False, register=False, timeout_s=DEFAULT_ACTION_TIMEOUT_S)
     try:
         _require_allowed_url(page.url, task, hosts, "acting")

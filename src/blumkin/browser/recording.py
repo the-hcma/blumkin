@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from blumkin.browser.browser_account import require_task_signed_in
 from blumkin.browser.capture import (
     CAPTURE_NOTE,
     MASKS_MAX,
@@ -1143,6 +1144,7 @@ def start_recording(
     profile = load_profile(config.config_dir, task)
     if profile is None:
         raise TaskNotFoundError(f"Expected an existing browser profile for task {task!r}, got none")
+    require_task_signed_in(config, task, profile)
     directory = captures_dir(config.config_dir, task)
     prune_captures(directory, 24 * 3600.0)
     state: dict[str, Any] = {"pid": 0, "session": "", "started": now(), "task": task}
@@ -1350,6 +1352,7 @@ def clip_recording(
     profile = load_profile(config.config_dir, task)
     if profile is None:
         raise TaskNotFoundError(f"Expected an existing browser profile for task {task!r}, got none")
+    require_task_signed_in(config, task, profile)
     directory = captures_dir(config.config_dir, task)
     prune_captures(directory, 24 * 3600.0)
     started = now()

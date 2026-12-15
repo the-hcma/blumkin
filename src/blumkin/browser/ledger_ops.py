@@ -678,7 +678,9 @@ def _default_run_step(task: str, site: SiteModel | None = None) -> StepRunner:
         if step.expect_heading:
             try:
                 actions.heading_task(config, task, step.expect_heading, what=f"{action} step")
-            except (BrowserActionError, BrowserAttachError) as exc:
+            except (BrowserActionError, BrowserAttachError, BrowserAccountError) as exc:
+                # The action above was already made, so a browser that stopped being signed in
+                # since (BrowserAccountError) is a failed condition after it, never "not made".
                 raise StepConditionError(str(exc)) from exc
         return matched_key
 

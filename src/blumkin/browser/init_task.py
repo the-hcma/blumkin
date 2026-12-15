@@ -103,7 +103,7 @@ TEMPLATES: dict[str, TaskTemplate] = {
             "Oracle Fusion needs the browser itself signed in to your work account (the profile "
             "icon in its window, not only the web page), and a work or school account needs "
             'Edge: set `[browser] default = "edge"` and `require_browser_account = '
-            '"you@example.com"` under `[browser.tasks.{task}]` so every command refuses until '
+            '"you@example.com"` under `[browser.tasks.{task}]` so every command that drives the page refuses until '
             "it is (issue #873).",
             "Launch the browser and open the form: `blumkin browser launch {task} --open` (needs "
             "`--form-url` here or `form_url` in config.toml), then sign in by hand.",
@@ -189,7 +189,7 @@ TEMPLATES: dict[str, TaskTemplate] = {
             "Oracle Fusion needs the browser itself signed in to your work account (the profile "
             "icon in its window, not only the web page), and a work or school account needs "
             'Edge: set `[browser] default = "edge"` and `require_browser_account = '
-            '"you@example.com"` under `[browser.tasks.{task}]` so every command refuses until '
+            '"you@example.com"` under `[browser.tasks.{task}]` so every command that drives the page refuses until '
             "it is (issue #873).",
             "Launch the browser and open the card: `blumkin browser launch {task} --open` (needs "
             "`--form-url` here or `form_url` in config.toml). If the sign-in page offers an "

@@ -1795,3 +1795,32 @@ def test_a_browser_not_signed_in_refusal_does_not_mark_the_item_failed(tmp_path:
         flow_name="attach", model=_handoff_model(), run_step=lambda s, v: ran.append(s.action),
     )  # fmt: skip
     assert ran == ["click", "handoff", "fill"] and done.item.state is ItemState.FILLED
+
+
+def test_a_sign_in_lost_after_the_action_is_a_condition_failure_not_a_step_not_made(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The heading check after a made action must not make a resume repeat the action."""
+    from blumkin.browser import actions, ledger_ops
+    from blumkin.browser.browser_account import BrowserAccountError
+
+    monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "config.toml").write_text('[profiles.default]\nclient_id = "abc-123"\n')
+    made: list[str] = []
+
+    def lost(*_a: Any, **_k: Any) -> dict:
+        raise BrowserAccountError("signed in to me@example.com")
+
+    monkeypatch.setattr(actions, "heading_task", lost)
+    monkeypatch.setattr(actions, "click_task", lambda *a, **k: made.append("click") or {})
+    run = ledger_ops._default_run_step("expense-report")
+
+    with pytest.raises(ledger_ops.StepConditionError) as excinfo:
+        run(
+            FlowStep(
+                action="click", control="Save", expect=None, expect_heading="Saved", page=None
+            ),
+            {},
+        )
+    assert made == ["click"]  # the action was made, then the heading check was refused
+    assert not isinstance(excinfo.value, ledger_ops.StepNotMadeError)
