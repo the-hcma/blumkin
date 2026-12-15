@@ -2583,9 +2583,11 @@ def _policy_for(config: BrowserSetup, task: str) -> GuardPolicy:
         validate_dialog_landmarks(group, declared.extra_deny_names)
     validate_draft_controls(declared.draft_controls, declared.extra_deny_names)
     validate_control_patterns(declared.allowed_controls, declared.extra_deny_names)
+    validate_control_patterns(declared.allowed_links, declared.extra_deny_names)
     return GuardPolicy(
         allow_all_controls=declared.allow_all_controls,
         allowed_controls=frozenset(declared.allowed_controls),
+        allowed_links=frozenset(declared.allowed_links),
         open_controls=_declares_no_controls(declared),
         block_background_writes=declared.block_background_writes,
         dialog_confirm=frozenset(declared.dialog_confirm),
@@ -2599,13 +2601,15 @@ def _policy_for(config: BrowserSetup, task: str) -> GuardPolicy:
 def _declares_no_controls(declared: BrowserTaskPolicy) -> bool:
     """True for a task that says nothing about controls: it is in open mode (#768).
 
-    Any control setting at all, even an empty list or `false` (a list, the deny-list flag, a
-    dialog confirm, a draft control or dialog landmarks), means the task chose its controls, so
-    an existing task that declared some stays strict instead of being loosened by an upgrade.
+    Any control setting at all, even an empty list or `false` (a list, the link list, the
+    deny-list flag, a dialog confirm, a draft control or dialog landmarks), means the task chose
+    its controls, so an existing task that declared some stays strict instead of being loosened
+    by an upgrade.
     """
     return not (
         declared.control_keys_declared
         or declared.allowed_controls
+        or declared.allowed_links
         or declared.allow_all_controls
         or declared.dialog_confirm
         or declared.dialog_landmarks

@@ -28,6 +28,7 @@ import logging
 import re
 import time
 import unicodedata
+import urllib.parse
 from collections.abc import Callable, Iterable, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field, replace
@@ -144,6 +145,10 @@ class GuardPolicy:
     #: stay individually declared.
     allow_all_controls: bool = False
     allowed_controls: frozenset[str] = frozenset()
+    #: Names (or `*` patterns) of links the task may click even when the link runs script
+    #: (`javascript:openRecord(7)`): a record link in a list. Only a link, only its own name, and
+    #: every other refusal still applies; see `vet_control`.
+    allowed_links: frozenset[str] = frozenset()
     #: Open mode (a task that declares no control settings): any control may be clicked
     #: except the finalizing, destructive and gated names above on a button or menu item, and
     #: everything the element vetting refuses. Declaring `allowed_controls` is the strict mode.
@@ -170,6 +175,7 @@ class GuardedDriver:
 
     def __init__(self, raw: RawBrowserDriver, policy: GuardPolicy) -> None:
         validate_control_patterns(policy.allowed_controls, policy.extra_deny_names)
+        validate_control_patterns(policy.allowed_links, policy.extra_deny_names)
         self._allow_all = policy.allow_all_controls
         self._allowed = frozenset(
             _exact(name) for name in policy.allowed_controls if "*" not in name
@@ -177,6 +183,13 @@ class GuardedDriver:
         self._patterns = tuple(
             _pattern_regex(name) for name in sorted(policy.allowed_controls) if "*" in name
         )
+        self._link_names = frozenset(
+            _exact(name) for name in policy.allowed_links if "*" not in name
+        )
+        self._link_patterns = tuple(
+            _pattern_regex(name) for name in sorted(policy.allowed_links) if "*" in name
+        )
+        self._link_declarations = tuple(sorted(set(policy.allowed_links)))
         self._declared = tuple(sorted(set(policy.allowed_controls)))
         self._confirm_names = tuple(sorted(set(policy.dialog_confirm)))
         self._deny = _deny_stems((*DEFAULT_DENY_NAMES, *policy.extra_deny_names))
@@ -767,7 +780,7 @@ class GuardedDriver:
         with nothing in it, so the note says it is strict and how to leave that.
         """
         parts: list[str] = []
-        if not self._declared and not self._confirm_names:
+        if not self._declared and not self._confirm_names and not self._link_declarations:
             if self._allow_all:
                 parts.append(
                     "the task declares no controls; with allow_all_controls a button, a menu"
@@ -789,6 +802,9 @@ class GuardedDriver:
                 parts.append(
                     "dialog confirms: " + ", ".join(repr(name) for name in self._confirm_names)
                 )
+        if self._link_declarations:
+            links = ", ".join(repr(name) for name in self._link_declarations[:_HINT_NAMES])
+            parts.append(f"declared links: {links}; a `*` stands for any text")
         if not self._open:
             parts.append(
                 "the task has a control setting, so it is in strict mode; to leave it, remove "
@@ -821,12 +837,27 @@ class GuardedDriver:
             rule.fullmatch(folded) for rule in self._patterns
         ):
             return True
+        if (
+            not declared_only
+            and role in (None, "link")
+            and self._is_declared_link(folded)
+            and not _is_denied(name, self._destructive)
+        ):
+            return True
         if not self._allow_all or declared_only:
             return False
         # With no role yet, the role the control is found in decides, right after the lookup.
         if role is not None and role not in _DENY_LIST_ROLES:
             return False
         return not _is_denied(name, self._destructive)
+
+    def _is_declared_link(self, folded: str) -> bool:
+        """Whether the exact name is one of the task's `allowed_links` (exact or by pattern)."""
+        if folded in self._link_names:
+            return True
+        return len(folded) <= _MAX_PATTERN_NAME and any(
+            rule.fullmatch(folded) for rule in self._link_patterns
+        )
 
     def _vet_field_name(self, action: str, name: str) -> None:
         """Refuse a field whose own accessible name is a finalizing action."""
@@ -910,6 +941,21 @@ class GuardedDriver:
                 "the element is a button, and a button must be declared in allowed_controls "
                 "whatever role the page gives it",
             )
+        if (
+            name is not None
+            and _is_button_element(info)
+            and self._is_declared_link(_exact(name))
+            and not self._is_declared(name, role, declared_only=True)
+            and _exact(name) not in self._confirm
+            and _exact(name) not in self._draft
+        ):
+            # `allowed_links` declares links; a native button that wears a link role is still a
+            # button, and a button is declared in `allowed_controls`.
+            raise self._refuse(
+                action,
+                "the element is a button, and a button must be declared in allowed_controls "
+                "whatever role the page gives it",
+            )
         confirm = False
         if name is not None and _exact(name) in self._confirm:
             confirm = True
@@ -942,10 +988,19 @@ class GuardedDriver:
         draft = name is not None and _exact(name) in self._draft
         if draft:
             self._vet_draft_control(action, info)
+        script_link = (
+            name is not None
+            and info.tag == "a"
+            and role in (None, "link")
+            and self._is_declared_link(_exact(name))
+            # Declared in both lists, a destructive name still never gets the script pass.
+            and not _is_denied(name, self._destructive)
+        )
         reason = vet_control(
             info,
             dialog_confirm=confirm,
             draft_control=draft,
+            script_link_ok=script_link,
             in_form_ok=(
                 self._confirm_in_form
                 and info.dialog_landmark
@@ -1173,6 +1228,7 @@ def vet_control(
     dialog_confirm: bool = False,
     draft_control: bool = False,
     in_form_ok: bool = False,
+    script_link_ok: bool = False,
 ) -> str | None:
     """Why clicking this element could finalize a form, or None when nothing says it could.
 
@@ -1183,13 +1239,16 @@ def vet_control(
     form posts, so the safety net swallows a submit) also spares a dialog confirm whose popup
     sits in the page's own form; a form that submits by GET is never spared. Every other check (a
     formaction override, a script link, a submitting handler) still applies to all of them.
+    `script_link_ok` (a link the task declared in `allowed_links`) spares only a `javascript:`
+    link whose script does not mention `submit`: a record link in a list calls a script to open
+    the record. A `data:` or `vbscript:` link, and any other check, still refuse.
     """
     confirmed = dialog_confirm and info.in_dialog and (info.form_in_dialog or in_form_ok)
     if _is_submit_control(info) and not (confirmed or draft_control):
         return "it is a submit control"
     if info.has_formaction:
         return "it carries a formaction override"
-    if _runs_script(info.href):
+    if _runs_script(info.href) and not (script_link_ok and _is_navigation_script(info.href)):
         return "it is a link that runs script"
     if "submit" in info.inline_handler.casefold():
         return "its click handler submits a form"
@@ -1394,6 +1453,134 @@ def _pattern_regex(pattern: str) -> re.Pattern[str]:
     collapsed = re.sub(f"{_WILDCARD}+", _WILDCARD, _wild(pattern))
     parts = (re.escape(part) for part in collapsed.split(_WILDCARD))
     return re.compile(".*".join(parts), re.DOTALL)
+
+
+#: One argument of the call a declared link may run: a quoted string, a number, `true`, `false`
+#: or `null`. A string holds only letters, digits, underscores, spaces and `. , -`: no quote,
+#: backslash, slash, parenthesis, bracket, colon, `=` or `+`, so it can carry neither code (a
+#: function that runs a string, such as `setInterval('...')`, gets nothing to run), nor a
+#: `javascript:` address, nor a URL with a path (`$.post('/api/...')`). A bare name, a dotted name
+#: or an operator is not a literal.
+_LITERAL = r"""(?:'[\w .,-]*'|"[\w .,-]*"|-?\d+(?:\.\d+)?|true|false|null)"""
+
+#: The one shape of script a declared link may run: a call of a plain function, or of one name
+#: inside one namespace, with literal arguments (`openRecord('2026-12-14', 7)`, `app.open(3)`).
+#: Brackets, operators, string concatenation, escapes and longer chains do not fit.
+_NAVIGATION_CALL = re.compile(
+    r"(?i:javascript):\s*(?P<name>[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?)"
+    rf"\s*\(\s*(?:{_LITERAL}(?:\s*,\s*{_LITERAL})*\s*)?\);?",
+    re.ASCII,
+)
+
+#: Browser built-ins that open, run, fetch or close something. A declared link calls a function
+#: the page wrote to open a record, never one of these (named whole, so `openRecord` is fine).
+_BUILTIN_CALLS = frozenset(
+    {
+        "alert",
+        "assign",
+        "blur",
+        "close",
+        "confirm",
+        "eval",
+        "execscript",
+        "fetch",
+        "focus",
+        "import",
+        "open",
+        "postmessage",
+        "print",
+        "prompt",
+        "reload",
+        "replace",
+        "setimmediate",
+        "setinterval",
+        "settimeout",
+    }
+)
+
+#: Words that reach a page's own forms or fire a click from script. A function whose name has
+#: one as a word (`submitForm`, `document.save`, `app.click`) is not a record link whatever
+#: else it says. Names are split into words (`openRecord` is `open`, `record`), so `showTopic`
+#: and `openPlatform` are not caught by `top` and `form`.
+_SCRIPT_CONTROL_WORDS = frozenset(
+    {
+        "ajax",
+        "beacon",
+        "click",
+        "console",
+        "del",
+        "delete",
+        "dispatch",
+        "document",
+        "elements",
+        "eval",
+        "fetch",
+        "form",
+        "forms",
+        "frames",
+        "function",
+        "history",
+        "location",
+        "navigation",
+        "navigator",
+        "opener",
+        "parent",
+        "patch",
+        "post",
+        "put",
+        "request",
+        "requestsubmit",
+        "self",
+        "send",
+        "socket",
+        "storage",
+        "submit",
+        "this",
+        "timeout",
+        "top",
+        "trigger",
+        "window",
+        "worker",
+        "xhr",
+    }
+)
+
+#: Longest address read as a navigation call; a record link is short, and a longer one is not
+#: matched at all (so a page cannot hand the pattern a very long run of spaces).
+_MAX_NAVIGATION_HREF = 300
+
+_NAME_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
+
+
+def _is_navigation_script(href: str) -> bool:
+    """A `javascript:` link that only calls a function, in words that reach no form.
+
+    The address is percent-decoded first (a browser does that before it runs the script, so
+    `%73ubmit` is `submit`), until it stops changing. Only the call shape in `_NAVIGATION_CALL`
+    is accepted (literal arguments only, in the charset of `_LITERAL`), the name may be none of
+    `_BUILTIN_CALLS` and hold none of `_SCRIPT_CONTROL_WORDS` as a word, and the address never
+    says `submit` anywhere: anything else is a script the guard cannot read. The guard reads
+    the address only: the function behind the name, one the page wrote to open a record, is
+    trusted not to submit.
+    """
+    if len(href) > _MAX_NAVIGATION_HREF:
+        return False
+    decoded = href.strip()
+    for _ in range(5):
+        again = urllib.parse.unquote(decoded)
+        if again == decoded:
+            break
+        decoded = again
+    else:
+        return False
+    call = _NAVIGATION_CALL.fullmatch(decoded)
+    if call is None or "submit" in decoded.casefold():
+        return False
+    name = call.group("name")
+    if name.casefold() in _BUILTIN_CALLS:
+        return False
+    words = {word.casefold() for word in _NAME_WORD.findall(name.replace("_", " "))}
+    return not words & _SCRIPT_CONTROL_WORDS
 
 
 def _runs_script(href: str) -> bool:

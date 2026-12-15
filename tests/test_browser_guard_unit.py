@@ -311,11 +311,13 @@ def _guard(
     draft: tuple[str, ...] = (),
     landmarks: tuple[str, ...] | tuple[tuple[str, ...], ...] = (),
     in_form: bool = False,
+    links: tuple[str, ...] = (),
 ) -> tuple[_Raw, GuardedDriver]:
     raw = _Raw()
     policy = GuardPolicy(
         allow_all_controls=allow_all,
         allowed_controls=frozenset(allowed),
+        allowed_links=frozenset(links),
         open_controls=open_,
         dialog_confirm=frozenset(confirm),
         dialog_confirm_in_form=in_form,
@@ -2820,3 +2822,257 @@ def test_a_frame_that_never_attaches_says_so_after_the_whole_wait() -> None:
     raw.matching_roles = never  # type: ignore[method-assign]
     with pytest.raises(NoSuchFrameError):
         driver.click("Add filter", "button", 30.0, wrong_role_fast=True, frame=target)
+
+
+# --------------------------------------------------------------------------- allowed_links (#990)
+
+_RECORD_HREF = "javascript:openRecord('2026-12-14')"
+
+
+def test_a_declared_record_link_that_runs_script_is_clicked() -> None:
+    raw, driver = _guard("Back", links=("Time Period 2026-12-14",))
+    raw.controls["Time Period 2026-12-14"] = ControlInfo(
+        tag="a", input_type="", in_form=False, href=_RECORD_HREF
+    )
+    driver.click("Time Period 2026-12-14", "link")
+    assert raw.calls == [("click", "link", "Time Period 2026-12-14")]
+
+
+def test_a_link_pattern_reaches_every_row_and_nothing_else() -> None:
+    raw, driver = _guard("Back", links=("Time Period *",))
+    for name in ("Time Period 2026-12-14", "Time Period 2026-12-21"):
+        raw.controls[name] = ControlInfo(tag="a", input_type="", in_form=False, href=_RECORD_HREF)
+    raw.controls["Other row"] = ControlInfo(
+        tag="a", input_type="", in_form=False, href=_RECORD_HREF
+    )
+    driver.click("Time Period 2026-12-14", "link")
+    driver.click("Time Period 2026-12-21", "link")
+    with pytest.raises(SubmitBlockedError):
+        driver.click("Other row", "link")
+    assert len(raw.calls) == 2
+
+
+def test_a_script_link_that_is_not_declared_stays_refused() -> None:
+    raw, driver = _guard("Back", links=("Time Period *",))
+    raw.controls["Open"] = ControlInfo(tag="a", input_type="", in_form=False, href=_RECORD_HREF)
+    with pytest.raises(SubmitBlockedError):
+        driver.click("Open", "link")
+    assert raw.calls == []
+
+
+def test_allowed_controls_alone_still_refuse_a_script_link() -> None:
+    raw, driver = _guard("Time Period 2026-12-14")
+    raw.controls["Time Period 2026-12-14"] = ControlInfo(
+        tag="a", input_type="", in_form=False, href=_RECORD_HREF
+    )
+    with pytest.raises(SubmitBlockedError, match="script"):
+        driver.click("Time Period 2026-12-14", "link")
+
+
+@pytest.mark.parametrize(
+    "href",
+    [
+        "javascript:document.forms[0].submit()",
+        "javascript:doSubmit()",
+        "data:text/html,<form></form>",
+        "vbscript:x",
+    ],
+)
+def test_a_declared_link_still_cannot_submit_or_use_another_scheme(href: str) -> None:
+    raw, driver = _guard("Back", links=("Time Period *",))
+    raw.controls["Time Period 1"] = ControlInfo(tag="a", input_type="", in_form=False, href=href)
+    with pytest.raises(SubmitBlockedError, match="script"):
+        driver.click("Time Period 1", "link")
+    assert raw.calls == []
+
+
+def test_a_declared_link_with_a_submitting_handler_or_formaction_is_refused() -> None:
+    raw, driver = _guard("Back", links=("Time Period *",))
+    raw.controls["Time Period 1"] = ControlInfo(
+        tag="a",
+        input_type="",
+        in_form=False,
+        href=_RECORD_HREF,
+        inline_handler="this.form.submit()",
+    )
+    raw.controls["Time Period 2"] = ControlInfo(
+        tag="a", input_type="", in_form=False, href=_RECORD_HREF, has_formaction=True
+    )
+    for name in ("Time Period 1", "Time Period 2"):
+        with pytest.raises(SubmitBlockedError):
+            driver.click(name, "link")
+    assert raw.calls == []
+
+
+def test_a_declared_link_pattern_cannot_name_a_finalizing_action() -> None:
+    with pytest.raises(SubmitBlockedError):
+        _guard("Back", links=("Submit *",))
+
+
+def test_a_link_declaration_does_not_open_a_button() -> None:
+    raw, driver = _guard("Back", links=("Actions for *",))
+    raw.controls["Actions for 2026-12-14"] = ControlInfo(
+        tag="button", input_type="button", in_form=False
+    )
+    with pytest.raises(SubmitBlockedError):
+        driver.click("Actions for 2026-12-14", "button")
+    assert raw.calls == []
+
+
+def test_a_finalizing_link_name_is_refused_even_when_declared_exactly() -> None:
+    raw, driver = _guard("Back", links=("Submit report",))
+    raw.controls["Submit report"] = ControlInfo(
+        tag="a", input_type="", in_form=False, href=_RECORD_HREF
+    )
+    with pytest.raises(SubmitBlockedError):
+        driver.click("Submit report", "link")
+    assert raw.calls == []
+
+
+@pytest.mark.parametrize(
+    "href",
+    [
+        "javascript:document.forms[0].%73ubmit()",
+        "javascript:document.forms[0].%2573ubmit()",
+        "javascript:go('sub'+'mit')",
+        "javascript:open\\u0073ubmit()",
+        "javascript:a();b()",
+        "javascript:window['sub'+'mit']()",
+        "javascript:document.forms.report.save.click()",
+        "javascript:document.forms.report.elements.btn.click()",
+        "javascript:a.b.c()",
+        "javascript:setInterval('document.forms[0][String.fromCharCode(115,117,98)]()')",
+        "javascript:open('javascript:document.forms[0].x()','_self')",
+        "javascript:open('/record/3')",
+        "javascript:window.open(3)",
+        "javascript:openRecord(TRUE)",
+        "javascript:openRecord(Null)",
+        "javascript:openRecord(False)",
+        "javascript:axios.delete('record')",
+        "javascript:superagent.del('record')",
+        "javascript:navigation.back()",
+        "javascript:$.post('/api/report/finalize')",
+        "javascript:axios.post('api')",
+        "javascript:jQuery.ajax('api')",
+        "javascript:app.fetch('api')",
+        "javascript:app.send(3)",
+        "javascript:openRecord('/record/3')",
+        "javascript:navigator.sendBeacon('/api/report/finalize')",
+        "javascript:history.go(3)",
+        "javascript:console.log(3)",
+        "javascript:app.localStorage(3)",
+        "javascript:openRecord('a\tb')",
+        "javascript:openRecord('a\nb')",
+        "javascript:setinterval('go', 3)",
+        "javascript:app.eval('save')",
+        "javascript:fetch('/api/record/3')",
+        "javascript:setTimeout('go', 3)",
+        "javascript:openRecord('a(b)')",
+        "javascript:openRecord('a:b')",
+        "javascript:openRecord('a=b')",
+        "javascript:openRecord(x)",
+        "javascript:go(a.b)",
+        "javascript:go(save)",
+        "javascript:go(1+1)",
+        "javascript:submitForm(3)",
+        "javascript:app.submit_form(3)",
+        "javascript:openRecord('submit')",
+        "javascript:go('a\\'b')",
+        "javascript:app.click()",
+        "javascript:document.save()",
+        "javascript:this.save()",
+        "javascript:",
+    ],
+)
+def test_a_declared_link_script_must_be_a_plain_call_that_never_says_submit(href: str) -> None:
+    raw, driver = _guard("Back", links=("Time Period *",))
+    raw.controls["Time Period 1"] = ControlInfo(tag="a", input_type="", in_form=False, href=href)
+    with pytest.raises(SubmitBlockedError, match="script"):
+        driver.click("Time Period 1", "link")
+    assert raw.calls == []
+
+
+@pytest.mark.parametrize(
+    "href",
+    [
+        "javascript:openRecord('2026-12-14')",
+        "javascript:app.open(7, 'a b')",
+        "javascript:void(0)",
+        "javascript:openRecord(3);",
+        "javascript:showTopic(3)",
+        "javascript: openRecord(7)",
+        "javascript:openRecord (7)",
+        "javascript:openPlatform(1)",
+        "javascript:openRecord('Information', true, null, -4, 2.5)",
+        "javascript:postcodeLookup(3)",
+        "javascript:openRecord('2026-12-14')",
+        "javascript:openRecord( 'a' , 'b' )",
+        "  JavaScript:open_record(3)",
+    ],
+)
+def test_a_plain_call_is_accepted_on_a_declared_link(href: str) -> None:
+    raw, driver = _guard("Back", links=("Time Period *",))
+    raw.controls["Time Period 1"] = ControlInfo(tag="a", input_type="", in_form=False, href=href)
+    driver.click("Time Period 1", "link")
+    assert raw.calls == [("click", "link", "Time Period 1")]
+
+
+def test_a_native_button_with_a_link_role_is_not_declared_by_allowed_links() -> None:
+    raw, driver = _guard("Back", links=("Time Period *",))
+    raw.controls["Time Period 1"] = ControlInfo(tag="button", input_type="button", in_form=False)
+    with pytest.raises(SubmitBlockedError, match="must be declared in allowed_controls"):
+        driver.click("Time Period 1", "link")
+    assert raw.calls == []
+
+
+def test_a_refusal_for_a_task_that_declares_only_links_lists_them() -> None:
+    raw, driver = _guard(links=("Time Period *",))
+    with pytest.raises(SubmitBlockedError) as excinfo:
+        driver.click("Elsewhere", "link")
+    text = str(excinfo.value)
+    assert "declared links: 'Time Period *'" in text
+    assert "declares no controls" not in text
+
+
+def test_a_declared_link_named_with_a_destructive_word_is_refused() -> None:
+    raw, driver = _guard("Back", links=("Remove *",))
+    raw.controls["Remove row 3"] = ControlInfo(
+        tag="a", input_type="", in_form=False, href=_RECORD_HREF
+    )
+    with pytest.raises(SubmitBlockedError):
+        driver.click("Remove row 3", "link")
+    assert raw.calls == []
+
+
+def test_a_destructive_link_declared_in_both_lists_gets_no_script_pass() -> None:
+    raw, driver = _guard("Time Period *", links=("Time Period *",))
+    raw.controls["Time Period Remove 3"] = ControlInfo(
+        tag="a", input_type="", in_form=False, href=_RECORD_HREF
+    )
+    with pytest.raises(SubmitBlockedError, match="script"):
+        driver.click("Time Period Remove 3", "link")
+    assert raw.calls == []
+
+
+def test_a_very_long_address_is_refused_quickly_not_matched() -> None:
+    import time
+
+    raw, driver = _guard("Back", links=("Time Period *",))
+    href = "javascript:openRecord(" + " " * 100_000 + "!"
+    raw.controls["Time Period 1"] = ControlInfo(tag="a", input_type="", in_form=False, href=href)
+    started = time.monotonic()
+    with pytest.raises(SubmitBlockedError, match="script"):
+        driver.click("Time Period 1", "link")
+    assert time.monotonic() - started < 1.0
+
+
+def test_whitespace_runs_inside_the_length_cap_do_not_blow_up() -> None:
+    import time
+
+    raw, driver = _guard("Back", links=("Time Period *",))
+    href = "javascript:openRecord(" + " " * 250 + "!"
+    raw.controls["Time Period 1"] = ControlInfo(tag="a", input_type="", in_form=False, href=href)
+    started = time.monotonic()
+    with pytest.raises(SubmitBlockedError, match="script"):
+        driver.click("Time Period 1", "link")
+    assert time.monotonic() - started < 1.0

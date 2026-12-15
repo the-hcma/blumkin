@@ -127,6 +127,7 @@ _POLICY_KEYS = (
     "allow_all_controls",
     "allowed_controls",
     "allowed_hosts",
+    "allowed_links",
     "block_background_writes",
     "browser_args",
     "dialog_confirm",

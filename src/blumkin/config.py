@@ -223,6 +223,10 @@ class BrowserTaskPolicy:
     account: str = ""
     #: Exact accessible names of the controls the task may click.
     allowed_controls: tuple[str, ...] = ()
+    #: Names (or `*` patterns) of links the task may click even when the link runs script, such
+    #: as a record link in a list (`Time Period *`). Only a link of that name; submit controls,
+    #: a script that names `submit` and every finalizing name stay refused (#990).
+    allowed_links: tuple[str, ...] = ()
     #: Host names the task's pages may be on (`erp.example.com`, or `*.example.com` for any
     #: subdomain). Optional: with none declared, any page may be opened, read and clicked in
     #: (what a click may do is limited by the control checks, not by host). Declaring them
@@ -873,6 +877,7 @@ _TASK_POLICY_KEYS = frozenset(
         "allow_all_controls",
         "allowed_controls",
         "allowed_hosts",
+        "allowed_links",
         "block_background_writes",
         "browser_args",
         "dialog_confirm",
@@ -1258,6 +1263,7 @@ def _browser_task_policies(raw: Any) -> dict[str, BrowserTaskPolicy]:
             allowed_controls=_string_list(
                 table.get("allowed_controls"), f"{prefix}.allowed_controls"
             ),
+            allowed_links=_string_list(table.get("allowed_links"), f"{prefix}.allowed_links"),
             dialog_confirm=_string_list(table.get("dialog_confirm"), f"{prefix}.dialog_confirm"),
             dialog_confirm_in_form=confirm_in_form,
             dialog_landmarks=_string_groups(
@@ -1279,6 +1285,7 @@ def _browser_task_policies(raw: Any) -> dict[str, BrowserTaskPolicy]:
 _CONTROL_KEYS = (
     "allow_all_controls",
     "allowed_controls",
+    "allowed_links",
     "dialog_confirm",
     "dialog_confirm_in_form",
     "dialog_landmarks",
