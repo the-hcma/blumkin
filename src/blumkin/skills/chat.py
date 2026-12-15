@@ -491,6 +491,12 @@ async def chat_draft(
             target_id, partial, skipped = None, False, 0
             new_chat = person
     warnings = [*warnings, *_membership_problems(chat, mentions)]
+    if new_chat is not None and new_chat.get("role_guessed"):
+        warnings.append(
+            f"the directory did not say whether {new_chat['display_name']} is a guest, so the "
+            f"{new_chat['role']} role was guessed from their user principal name; if "
+            "`chat send` is refused, start the chat once in Teams and use `chat find`"
+        )
     draft_id = f"chat-send-{uuid.uuid4().hex}"
     content: dict[str, Any] = {
         "body_type": kind,
@@ -1684,6 +1690,7 @@ async def _person_by_object_id(user_id: str, *, config: BlumkinConfig) -> dict[s
         "display_name": name,
         "email": getattr(found, "mail", None) or upn or None,
         "role": "guest" if is_guest else "owner",
+        "role_guessed": not user_type,
         "user": str(found.id),
     }
 

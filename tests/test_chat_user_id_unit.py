@@ -143,6 +143,15 @@ def test_a_hidden_user_type_falls_back_to_the_ext_upn(
     _use(monkeypatch, _client(hidden))
     draft = asyncio.run(chat_draft(user_id=_OID, text="hi", config=_cfg(tmp_path)))
     assert draft["draft"]["new_chat"]["role"] == "guest"
+    assert any("guessed" in w for w in draft["warnings"])
+
+
+def test_a_known_user_type_is_not_flagged_as_a_guess(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _use(monkeypatch, _client(_guest()))
+    draft = asyncio.run(chat_draft(user_id=_OID, text="hi", config=_cfg(tmp_path)))
+    assert not any("guessed" in w for w in draft["warnings"])
 
 
 def test_a_refused_directory_read_names_the_scope(
