@@ -3052,3 +3052,27 @@ def test_a_destructive_link_declared_in_both_lists_gets_no_script_pass() -> None
     with pytest.raises(SubmitBlockedError, match="script"):
         driver.click("Time Period Remove 3", "link")
     assert raw.calls == []
+
+
+def test_a_very_long_address_is_refused_quickly_not_matched() -> None:
+    import time
+
+    raw, driver = _guard("Back", links=("Time Period *",))
+    href = "javascript:openRecord(" + " " * 100_000 + "!"
+    raw.controls["Time Period 1"] = ControlInfo(tag="a", input_type="", in_form=False, href=href)
+    started = time.monotonic()
+    with pytest.raises(SubmitBlockedError, match="script"):
+        driver.click("Time Period 1", "link")
+    assert time.monotonic() - started < 1.0
+
+
+def test_whitespace_runs_inside_the_length_cap_do_not_blow_up() -> None:
+    import time
+
+    raw, driver = _guard("Back", links=("Time Period *",))
+    href = "javascript:openRecord(" + " " * 250 + "!"
+    raw.controls["Time Period 1"] = ControlInfo(tag="a", input_type="", in_form=False, href=href)
+    started = time.monotonic()
+    with pytest.raises(SubmitBlockedError, match="script"):
+        driver.click("Time Period 1", "link")
+    assert time.monotonic() - started < 1.0

@@ -1468,7 +1468,7 @@ _LITERAL = r"""(?:'[\w .,-]*'|"[\w .,-]*"|-?\d+(?:\.\d+)?|true|false|null)"""
 #: Brackets, operators, string concatenation, escapes and longer chains do not fit.
 _NAVIGATION_CALL = re.compile(
     r"(?i:javascript):\s*(?P<name>[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?)"
-    rf"\s*\(\s*(?:{_LITERAL}(?:\s*,\s*{_LITERAL})*)?\s*\);?",
+    rf"\s*\(\s*(?:{_LITERAL}(?:\s*,\s*{_LITERAL})*\s*)?\);?",
     re.ASCII,
 )
 
@@ -1545,6 +1545,10 @@ _SCRIPT_CONTROL_WORDS = frozenset(
     }
 )
 
+#: Longest address read as a navigation call; a record link is short, and a longer one is not
+#: matched at all (so a page cannot hand the pattern a very long run of spaces).
+_MAX_NAVIGATION_HREF = 300
+
 _NAME_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
 
 
@@ -1559,6 +1563,8 @@ def _is_navigation_script(href: str) -> bool:
     the address only: the function behind the name, one the page wrote to open a record, is
     trusted not to submit.
     """
+    if len(href) > _MAX_NAVIGATION_HREF:
+        return False
     decoded = href.strip()
     for _ in range(5):
         again = urllib.parse.unquote(decoded)
