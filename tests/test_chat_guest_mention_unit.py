@@ -113,7 +113,7 @@ def test_unreadable_members_keep_the_directory_error_and_add_the_reason(
     )
     _use(monkeypatch, client)
     _chat(monkeypatch)
-    with pytest.raises(LookupError, match="no people match"):
+    with pytest.raises(LookupError, match="no people match.*could not be read"):
         asyncio.run(
             chat_draft(chat_id="19:abc", text="hi @[gus@partner.com]", config=_cfg(tmp_path))
         )
