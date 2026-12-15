@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from blumkin.browser.browser_account import BrowserAccountError
 from blumkin.browser.cdp import (
     FIELD_ROLES,
     BrowserActionError,
@@ -312,6 +313,11 @@ def apply_item(
                     f"not marked failed. Put the page right, then resume with "
                     f"--from-step {number}"
                 ) from stopped
+            except BrowserAccountError:
+                # Refused before the step attached: nothing of it was made, so the way on is this
+                # same step once the browser is signed in; the item is not marked failed (#1009).
+                _remember_stop(config_dir, task, instance, kind, item, flow_name, number)
+                raise
             except StepConditionError as failed:
                 # The step itself was made: the item stays as it is and the way on is named, so
                 # a plain re-run from step 1 does not repeat what already happened. The place is
@@ -324,7 +330,9 @@ def apply_item(
                 ) from failed
             except HandoffRequired as pause:
                 return paused_at(number, pause.instruction)
-    except StepConditionError:
+    except StepConditionError, BrowserAccountError:
+        # A refusal before anything was attached (the browser is not signed in, #1009) made no
+        # change and says so: the item is not marked failed, and the run is repeated as it was.
         raise
     except Exception:
         record_item(

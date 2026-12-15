@@ -357,3 +357,33 @@ def test_fill_and_explore_also_refuse_an_unsigned_profile(
         explore_click(setup, "t", "Go", page_id=None, role="button")
     with pytest.raises(Exception, match="signed in to me@example.com"):
         explore_observe(setup, "t", "page-1")
+
+
+def test_sign_in_is_not_blocked_by_the_account_requirement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`browser sign-in`'s account picker is how an unsigned profile gets signed in."""
+    from blumkin.browser import actions
+    from blumkin.config import BrowserSetup
+
+    _config(
+        tmp_path,
+        monkeypatch,
+        'require_browser_account = "me@example.com"\nsign_in_account = true',
+    )
+    profile = create_profile(tmp_path, "t")
+    _prefs(profile.path, None)
+
+    class _Reached(Exception):
+        pass
+
+    def fake_attach(*args: object, **kwargs: object) -> object:
+        raise _Reached
+
+    monkeypatch.setattr(actions, "attach_guarded", fake_attach)
+    setup = BrowserSetup(browser=load_config().browser, config_dir=tmp_path)
+    # With the requirement unmet, sign-in still gets as far as attaching to the browser (a plain
+    # command would have been refused before it), because the picker is how the user signs in.
+    with pytest.raises((_Reached, actions.SignInNotAuthorizedError)) as excinfo:
+        actions.sign_in_task(setup, "t", email="me@example.com")
+    assert "signed in to me@example.com" not in str(excinfo.value)
