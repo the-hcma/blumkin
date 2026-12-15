@@ -760,6 +760,19 @@ def test_click_expect_heading_failure_says_the_click_was_made_and_never_clicks_a
     assert raw.calls == [("click", "button", "Add line")]
 
 
+def test_a_heading_miss_says_the_click_may_have_worked_and_how_to_check(raw: _Raw) -> None:
+    raw.headings = ("Create Expense Item",)
+
+    result = _run("browser", "click", "expense-report", "Add line", "--expect-heading", "Report")
+
+    assert result.exit_code != EXIT_SUCCESS
+    # A page that did not move on can still hide a click that took effect (#1008): the miss
+    # must not read as "it failed", and must say how to find out before anyone clicks again.
+    assert "may still have taken effect" in result.output
+    assert "reload" in result.output
+    assert raw.calls == [("click", "button", "Add line")]
+
+
 def test_a_heading_miss_names_the_dialog_that_opened_over_the_page(raw: _Raw) -> None:
     raw.headings = ("Create Expense Item", "Delete Duplicate Expenses", "Potential duplicates")
 

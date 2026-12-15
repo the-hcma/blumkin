@@ -3005,7 +3005,10 @@ def _settled_report(
                 f"{waited:g} seconds of the {what}, got "
                 f"{'a withheld heading' if report.get('heading_withheld') else first or 'none'!r} "
                 f"on {shown or 'a page'}{also}; "
-                f"the {what} WAS made, so read the page instead of repeating it"
+                f"the {what} WAS made, so read the page instead of repeating it: a page that "
+                f"did not move on may still have taken effect, so check the result itself "
+                f"(for a save, the item count on the report) after a reload (`goto`) before "
+                f"any further click"
             )
     return report
 
