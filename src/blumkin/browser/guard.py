@@ -1454,11 +1454,12 @@ def _pattern_regex(pattern: str) -> re.Pattern[str]:
 
 
 #: One argument of the call a declared link may run: a quoted string, a number, `true`, `false`
-#: or `null`. A string holds only letters, digits, underscores, spaces and `. , / -`: no quote,
-#: backslash, parenthesis, bracket, colon, `=` or `+`, so it can carry neither code (a function
-#: that runs a string, such as `setInterval('...')`, gets nothing to run) nor a `javascript:`
-#: address (`open('javascript:...')`). A bare name, a dotted name or an operator is not a literal.
-_LITERAL = r"""(?:'[\w .,/-]*'|"[\w .,/-]*"|-?\d+(?:\.\d+)?|true|false|null)"""
+#: or `null`. A string holds only letters, digits, underscores, spaces and `. , -`: no quote,
+#: backslash, slash, parenthesis, bracket, colon, `=` or `+`, so it can carry neither code (a
+#: function that runs a string, such as `setInterval('...')`, gets nothing to run), nor a
+#: `javascript:` address, nor a URL path (`$.post('/api/...')`). A bare name, a dotted name or an
+#: operator is not a literal.
+_LITERAL = r"""(?:'[\w .,-]*'|"[\w .,-]*"|-?\d+(?:\.\d+)?|true|false|null)"""
 
 #: The one shape of script a declared link may run: a call of a plain function, or of one name
 #: inside one namespace, with literal arguments (`openRecord('2026-12-14', 7)`, `app.open(3)`).
@@ -1501,6 +1502,7 @@ _BUILTIN_CALLS = frozenset(
 #: and `openPlatform` are not caught by `top` and `form`.
 _SCRIPT_CONTROL_WORDS = frozenset(
     {
+        "ajax",
         "beacon",
         "click",
         "console",
@@ -1508,6 +1510,7 @@ _SCRIPT_CONTROL_WORDS = frozenset(
         "document",
         "elements",
         "eval",
+        "fetch",
         "form",
         "forms",
         "frames",
@@ -1517,8 +1520,13 @@ _SCRIPT_CONTROL_WORDS = frozenset(
         "navigator",
         "opener",
         "parent",
+        "patch",
+        "post",
+        "put",
+        "request",
         "requestsubmit",
         "self",
+        "send",
         "socket",
         "storage",
         "submit",
