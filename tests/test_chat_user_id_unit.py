@@ -211,3 +211,11 @@ def test_a_404_is_no_such_user_and_a_userless_select_retry_is_made(
     client.users.by_user_id.return_value.get = AsyncMock(side_effect=missing)
     with pytest.raises(LookupError, match="no directory user"):
         asyncio.run(chat_draft(user_id=_OID, text="hi", config=_cfg(tmp_path)))
+
+
+def test_no_target_at_all_names_all_three_options(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _use(monkeypatch, _client(_guest()))
+    with pytest.raises(ValueError, match="--user-id"):
+        asyncio.run(chat_draft(user_id="  ", text="hi", config=_cfg(tmp_path)))

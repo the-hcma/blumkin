@@ -446,6 +446,8 @@ async def chat_draft(
     uid = (user_id or "").strip()
     if uid and (names or (chat_id or "").strip() or (topic or "").strip()):
         raise ValueError("--user-id cannot be combined with --with, --chat-id or --topic")
+    if not uid and not names and not (chat_id or "").strip():
+        raise ValueError("exactly one of --with, --chat-id or --user-id is required")
     if uid:
         _check_object_id(uid, config=cfg)  # before any mention lookup in the body
     group = len(names) > 1
