@@ -1453,10 +1453,12 @@ def _pattern_regex(pattern: str) -> re.Pattern[str]:
     return re.compile(".*".join(parts), re.DOTALL)
 
 
-#: One argument of the call a declared link may run: a quoted string (no escapes, no mixing
-#: of quotes), a number, `true`, `false` or `null`. A bare name, a dotted name or an operator
-#: is not a literal.
-_LITERAL = r"""(?:'[^'"\\]*'|"[^'"\\]*"|-?\d+(?:\.\d+)?|true|false|null)"""
+#: One argument of the call a declared link may run: a quoted string, a number, `true`, `false`
+#: or `null`. A string holds only letters, digits, spaces and `. , / -`: no quote, backslash,
+#: parenthesis, bracket, colon, `=` or `+`, so it can carry neither code (a function that runs
+#: a string, such as `setInterval('...')`, gets nothing to run) nor a `javascript:` address
+#: (`open('javascript:...')`). A bare name, a dotted name or an operator is not a literal.
+_LITERAL = r"""(?:'[\w\s.,/-]*'|"[\w\s.,/-]*"|-?\d+(?:\.\d+)?|true|false|null)"""
 
 #: The one shape of script a declared link may run: a call of a plain function, or of one name
 #: inside one namespace, with literal arguments (`openRecord('2026-12-14', 7)`, `app.open(3)`).
@@ -1465,6 +1467,32 @@ _NAVIGATION_CALL = re.compile(
     r"javascript:(?P<name>[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?)"
     rf"\(\s*(?:{_LITERAL}(?:\s*,\s*{_LITERAL})*)?\s*\);?",
     re.ASCII | re.IGNORECASE,
+)
+
+#: Browser built-ins that open, run, fetch or close something. A declared link calls a function
+#: the page wrote to open a record, never one of these (named whole, so `openRecord` is fine).
+_BUILTIN_CALLS = frozenset(
+    {
+        "alert",
+        "assign",
+        "blur",
+        "close",
+        "confirm",
+        "eval",
+        "execscript",
+        "fetch",
+        "focus",
+        "import",
+        "open",
+        "postmessage",
+        "print",
+        "prompt",
+        "reload",
+        "replace",
+        "setimmediate",
+        "setinterval",
+        "settimeout",
+    }
 )
 
 #: Words that reach a page's own forms or fire a click from script. A function whose name has
@@ -1504,9 +1532,11 @@ def _is_navigation_script(href: str) -> bool:
 
     The address is percent-decoded first (a browser does that before it runs the script, so
     `%73ubmit` is `submit`), until it stops changing. Only the call shape in `_NAVIGATION_CALL`
-    is accepted (literal arguments only), the name may hold none of `_SCRIPT_CONTROL_WORDS` as a
-    word, and the address never says `submit` anywhere: anything else is a script the guard
-    cannot read. The function behind the name is trusted not to submit.
+    is accepted (literal arguments only, in the charset of `_LITERAL`), the name may be none of
+    `_BUILTIN_CALLS` and hold none of `_SCRIPT_CONTROL_WORDS` as a word, and the address never
+    says `submit` anywhere: anything else is a script the guard cannot read. The guard reads
+    the address only: the function behind the name, one the page wrote to open a record, is
+    trusted not to submit.
     """
     decoded = href.strip()
     for _ in range(5):
@@ -1519,7 +1549,10 @@ def _is_navigation_script(href: str) -> bool:
     call = _NAVIGATION_CALL.fullmatch(decoded)
     if call is None or "submit" in decoded.casefold():
         return False
-    words = {word.casefold() for word in _NAME_WORD.findall(call.group("name").replace("_", " "))}
+    name = call.group("name")
+    if name.casefold() in _BUILTIN_CALLS:
+        return False
+    words = {word.casefold() for word in _NAME_WORD.findall(name.replace("_", " "))}
     return not words & _SCRIPT_CONTROL_WORDS
 
 
