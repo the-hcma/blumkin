@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.24.0](https://github.com/the-hcma/blumkin/compare/blumkin-v1.23.0...blumkin-v1.24.0) (2026-12-15)
+
+
+### Features
+
+* **auth:** open the Google consent page through login_browser and do… ([#1006](https://github.com/the-hcma/blumkin/issues/1006)) ([276b0b6](https://github.com/the-hcma/blumkin/commit/276b0b63df48a400f2949a104b7bba424ee6e9e3))
+* **chat:** mention a guest who is a member of the chat ([#985](https://github.com/the-hcma/blumkin/issues/985)) ([#1005](https://github.com/the-hcma/blumkin/issues/1005)) ([0985698](https://github.com/the-hcma/blumkin/commit/0985698a24852f2abadadbdbc8c373e4fd7ed8fe))
+
 ## [1.23.0](https://github.com/the-hcma/blumkin/compare/blumkin-v1.22.1...blumkin-v1.23.0) (2026-12-15)
 
 
