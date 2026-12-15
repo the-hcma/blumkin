@@ -1,9 +1,11 @@
 """The account a task's browser profile is signed in to, read from the profile itself (#1009).
 
 Oracle Fusion saved unreliably in a profile whose browser (Edge or Chrome) was not signed in to
-the work account, although the web page was (issue #873). The browser records its own sign-in in
-`Default/Preferences` under `account_info`; this reads only the addresses from there, never a
-token or any other field, and never writes. Nothing is read while it is not needed.
+the work account, although the web page was (issue #873). The browser records the accounts it is
+signed in to in `Default/Preferences` under `account_info`; this reads only the addresses from
+there, never a token or any other field, and never writes. Nothing is read while it is not
+needed. Seen on Edge: signing in on a website alone left `account_info` empty. Chrome may also
+list a Google account that was signed in on the web only, so for Chrome a match is weaker.
 """
 
 from __future__ import annotations
@@ -53,6 +55,6 @@ def require_browser_account(profile_dir: Path, task: str, required: str) -> None
     raise BrowserAccountError(
         f"Expected the browser profile of task {task!r} to be signed in to {required} "
         f"(require_browser_account), got {signed}: sign the browser in first (the profile "
-        f"icon in its window, Sign in, {required}, MFA; the Microsoft web login page does not "
-        "count), then run the command again"
+        f"icon in its window, Sign in, {required}, MFA; signing in on the web page alone is not "
+        "the browser's own sign-in), then run the command again"
     )
