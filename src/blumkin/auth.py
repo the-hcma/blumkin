@@ -292,7 +292,8 @@ def _launch_login_browser(argv: list[str]) -> bool:
 def sign_in_page(config: BlumkinConfig) -> Iterator[None]:
     """While the interactive login runs, print the sign-in address and honor `login_browser`.
 
-    MSAL opens the page with ``webbrowser.open``. The address is printed with the account it
+    azure-identity opens the page with ``webbrowser.open``, looked up on the module when it runs
+    (a browser chosen some other way would not be caught). The address is printed with the account it
     expects, so it can be pasted into the right browser profile (issue #992). With
     ``login_browser`` set the page is opened by that command instead (no shell, the address one
     argument); a command that fails or is missing falls back to the system default.
