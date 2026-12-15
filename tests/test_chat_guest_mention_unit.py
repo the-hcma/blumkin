@@ -342,5 +342,5 @@ def test_an_outside_contact_is_not_a_guest_of_another_address(
             return_value={"ambiguous": False, "matches": [contact], "person": contact, "query": {}}
         ),
     )
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="not a directory account"):
         asyncio.run(chat_draft(chat_id="19:abc", text="hi @[Gus]", config=_cfg(tmp_path)))
