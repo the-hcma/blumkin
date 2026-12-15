@@ -173,6 +173,7 @@ provider = "microsoft"
 tags = ["@work", "work", "microsoft", "m365"]
 token_storage = "auto"         # auto | keyring | file
 keychain_unlock = "gui"        # gui | cli | off - macOS locked keychain (default "gui")
+# login_browser = ["open", "-na", "Microsoft Edge", "--args", "--profile-directory=Profile 1", "{url}"]   # optional, see Sign-in browser
 token_reverify_after = "24h"   # 30m, 24h, 7d, 1w; 0 / "never" disables agent-mode
 onepassword_account = "<1Password desktop account name>"   # optional, for `secret` (see 1Password secrets)
 onepassword_users_account_id = "<26-character account id>"   # optional, for `onepassword users`
@@ -220,6 +221,10 @@ Microsoft token cache files (under `profiles/<name>/`):
 - `auth_record.json`
 
 `BLUMKIN_CONFIG_DIR` overrides the config **directory** (not a profile) — useful for an isolated setup or tests. Never commit anything under the config dir.
+
+### Sign-in browser
+
+`auth login` opens the sign-in page in the system default browser, which may be signed in to the wrong tenant when you use one browser profile per tenant. It always prints the sign-in address to stderr with the account it expects (`Sign-in page (sign in as you@example.com): https://...`), so you can paste it into the right profile. To have blumkin open it there itself, set `login_browser` in the `[profiles.<name>]` table to a command: a program, its arguments and exactly one element that is just `"{url}"` (for example `["open", "-na", "Microsoft Edge", "--args", "--profile-directory=Profile 1", "{url}"]` on macOS; Chromium browsers take the profile's directory name, not its display name). It is run without a shell, so the address is a single argument. A command that fails or is missing falls back to the default browser with a note. The same applies to the consent step after a scope change, since that is `auth login` again.
 
 ### Keychain unlock (macOS)
 

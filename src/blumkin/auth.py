@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import atexit
+import contextlib
 import json
 import os
+import subprocess
 import sys
-from collections.abc import Iterable
+import webbrowser
+from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime
 from typing import Any
 
@@ -264,6 +267,43 @@ def client_id_available(cfg: BlumkinConfig) -> bool:
     return bool(_resolved_client_id(cfg))
 
 
+@contextlib.contextmanager
+def sign_in_page(config: BlumkinConfig) -> Iterator[None]:
+    """While the interactive login runs, print the sign-in address and honor `login_browser`.
+
+    MSAL opens the page with ``webbrowser.open``. The address is printed with the account it
+    expects, so it can be pasted into the right browser profile (issue #992). With
+    ``login_browser`` set the page is opened by that command instead (no shell, the address one
+    argument); a command that fails or is missing falls back to the system default.
+    """
+    argv: tuple[str, ...] = tuple(getattr(config, "login_browser", None) or ())
+    original = webbrowser.open
+    account = getattr(config, "email", "") or "the account for this profile"
+
+    def open_page(url: str, *args: Any, **kwargs: Any) -> bool:
+        print(f"Sign-in page (sign in as {account}): {url}", file=sys.stderr)
+        if argv:
+            try:
+                done = subprocess.run(
+                    [url if item == "{url}" else item for item in argv],
+                    check=False,
+                    timeout=20,
+                    capture_output=True,
+                )
+            except OSError, subprocess.SubprocessError:
+                done = None
+            if done is not None and done.returncode == 0:
+                return True
+            print("login_browser did not open the page; using the default browser", file=sys.stderr)
+        return bool(original(url, *args, **kwargs))
+
+    webbrowser.open = open_page
+    try:
+        yield
+    finally:
+        webbrowser.open = original
+
+
 def create_credential(
     config: BlumkinConfig | None = None,
     *,
@@ -340,7 +380,8 @@ def create_credential(
             )
         )
 
-    record = credential.authenticate(scopes=scopes)
+    with sign_in_page(cfg):
+        record = credential.authenticate(scopes=scopes)
     secret_store.invalidate_agent_cache(cfg)
     _save_auth_record(cfg, record)
     save_token_cache(cfg)
