@@ -2583,9 +2583,11 @@ def _policy_for(config: BrowserSetup, task: str) -> GuardPolicy:
         validate_dialog_landmarks(group, declared.extra_deny_names)
     validate_draft_controls(declared.draft_controls, declared.extra_deny_names)
     validate_control_patterns(declared.allowed_controls, declared.extra_deny_names)
+    validate_control_patterns(declared.allowed_links, declared.extra_deny_names)
     return GuardPolicy(
         allow_all_controls=declared.allow_all_controls,
         allowed_controls=frozenset(declared.allowed_controls),
+        allowed_links=frozenset(declared.allowed_links),
         open_controls=_declares_no_controls(declared),
         block_background_writes=declared.block_background_writes,
         dialog_confirm=frozenset(declared.dialog_confirm),

@@ -118,6 +118,19 @@ def test_task_policies_are_parsed_from_browser_tasks_tables(
     assert policy.extra_deny_names == ("release",)
 
 
+def test_allowed_links_are_parsed_and_count_as_a_control_setting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _config(
+        tmp_path,
+        monkeypatch,
+        '[browser.tasks.time-sheet]\nallowed_links = ["Time Period *"]\n\n',
+    )
+    policy = load_config().browser.tasks["time-sheet"]
+    assert policy.allowed_links == ("Time Period *",)
+    assert policy.control_keys_declared  # the task chose its controls: never open mode
+
+
 def test_a_task_policy_defaults_to_nothing_allowed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

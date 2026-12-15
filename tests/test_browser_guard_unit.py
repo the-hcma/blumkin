@@ -311,11 +311,13 @@ def _guard(
     draft: tuple[str, ...] = (),
     landmarks: tuple[str, ...] | tuple[tuple[str, ...], ...] = (),
     in_form: bool = False,
+    links: tuple[str, ...] = (),
 ) -> tuple[_Raw, GuardedDriver]:
     raw = _Raw()
     policy = GuardPolicy(
         allow_all_controls=allow_all,
         allowed_controls=frozenset(allowed),
+        allowed_links=frozenset(links),
         open_controls=open_,
         dialog_confirm=frozenset(confirm),
         dialog_confirm_in_form=in_form,
@@ -2820,3 +2822,108 @@ def test_a_frame_that_never_attaches_says_so_after_the_whole_wait() -> None:
     raw.matching_roles = never  # type: ignore[method-assign]
     with pytest.raises(NoSuchFrameError):
         driver.click("Add filter", "button", 30.0, wrong_role_fast=True, frame=target)
+
+
+# --------------------------------------------------------------------------- allowed_links (#990)
+
+_RECORD_HREF = "javascript:openRecord('2026-12-14')"
+
+
+def test_a_declared_record_link_that_runs_script_is_clicked() -> None:
+    raw, driver = _guard("Back", links=("Time Period 2026-12-14",))
+    raw.controls["Time Period 2026-12-14"] = ControlInfo(
+        tag="a", input_type="", in_form=False, href=_RECORD_HREF
+    )
+    driver.click("Time Period 2026-12-14", "link")
+    assert raw.calls == [("click", "link", "Time Period 2026-12-14")]
+
+
+def test_a_link_pattern_reaches_every_row_and_nothing_else() -> None:
+    raw, driver = _guard("Back", links=("Time Period *",))
+    for name in ("Time Period 2026-12-14", "Time Period 2026-12-21"):
+        raw.controls[name] = ControlInfo(tag="a", input_type="", in_form=False, href=_RECORD_HREF)
+    raw.controls["Other row"] = ControlInfo(
+        tag="a", input_type="", in_form=False, href=_RECORD_HREF
+    )
+    driver.click("Time Period 2026-12-14", "link")
+    driver.click("Time Period 2026-12-21", "link")
+    with pytest.raises(SubmitBlockedError):
+        driver.click("Other row", "link")
+    assert len(raw.calls) == 2
+
+
+def test_a_script_link_that_is_not_declared_stays_refused() -> None:
+    raw, driver = _guard("Back", links=("Time Period *",))
+    raw.controls["Open"] = ControlInfo(tag="a", input_type="", in_form=False, href=_RECORD_HREF)
+    with pytest.raises(SubmitBlockedError):
+        driver.click("Open", "link")
+    assert raw.calls == []
+
+
+def test_allowed_controls_alone_still_refuse_a_script_link() -> None:
+    raw, driver = _guard("Time Period 2026-12-14")
+    raw.controls["Time Period 2026-12-14"] = ControlInfo(
+        tag="a", input_type="", in_form=False, href=_RECORD_HREF
+    )
+    with pytest.raises(SubmitBlockedError, match="script"):
+        driver.click("Time Period 2026-12-14", "link")
+
+
+@pytest.mark.parametrize(
+    "href",
+    [
+        "javascript:document.forms[0].submit()",
+        "javascript:doSubmit()",
+        "data:text/html,<form></form>",
+        "vbscript:x",
+    ],
+)
+def test_a_declared_link_still_cannot_submit_or_use_another_scheme(href: str) -> None:
+    raw, driver = _guard("Back", links=("Time Period *",))
+    raw.controls["Time Period 1"] = ControlInfo(tag="a", input_type="", in_form=False, href=href)
+    with pytest.raises(SubmitBlockedError, match="script"):
+        driver.click("Time Period 1", "link")
+    assert raw.calls == []
+
+
+def test_a_declared_link_with_a_submitting_handler_or_formaction_is_refused() -> None:
+    raw, driver = _guard("Back", links=("Time Period *",))
+    raw.controls["Time Period 1"] = ControlInfo(
+        tag="a",
+        input_type="",
+        in_form=False,
+        href=_RECORD_HREF,
+        inline_handler="this.form.submit()",
+    )
+    raw.controls["Time Period 2"] = ControlInfo(
+        tag="a", input_type="", in_form=False, href=_RECORD_HREF, has_formaction=True
+    )
+    for name in ("Time Period 1", "Time Period 2"):
+        with pytest.raises(SubmitBlockedError):
+            driver.click(name, "link")
+    assert raw.calls == []
+
+
+def test_a_declared_link_pattern_cannot_name_a_finalizing_action() -> None:
+    with pytest.raises(SubmitBlockedError):
+        _guard("Back", links=("Submit *",))
+
+
+def test_a_link_declaration_does_not_open_a_button() -> None:
+    raw, driver = _guard("Back", links=("Actions for *",))
+    raw.controls["Actions for 2026-12-14"] = ControlInfo(
+        tag="button", input_type="button", in_form=False
+    )
+    with pytest.raises(SubmitBlockedError):
+        driver.click("Actions for 2026-12-14", "button")
+    assert raw.calls == []
+
+
+def test_a_finalizing_link_name_is_refused_even_when_declared_exactly() -> None:
+    raw, driver = _guard("Back", links=("Submit report",))
+    raw.controls["Submit report"] = ControlInfo(
+        tag="a", input_type="", in_form=False, href=_RECORD_HREF
+    )
+    with pytest.raises(SubmitBlockedError):
+        driver.click("Submit report", "link")
+    assert raw.calls == []
