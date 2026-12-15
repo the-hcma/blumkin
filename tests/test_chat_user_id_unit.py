@@ -109,7 +109,7 @@ def test_without_the_directory_toggle_it_says_how_to_fix_it(
 
 @pytest.mark.parametrize(
     "extra",
-    [{"with_name": "Gus"}, {"chat_id": "19:abc"}, {"with_name": ["A", "B"]}],
+    [{"with_name": "Gus"}, {"chat_id": "19:abc"}, {"with_name": ["A", "B"]}, {"topic": "T"}],
 )
 def test_user_id_is_exclusive_with_the_other_targets(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, extra: dict[str, Any]
@@ -179,3 +179,35 @@ def test_run_skill_hands_the_user_id_to_the_provider(
     cfg.docs_scopes = False
     asyncio.run(run_skill("chat.draft", {"user_id": _OID, "text": "hi"}, config=cfg))
     assert seen["user_id"] == _OID
+
+
+def test_a_malformed_id_is_refused_before_a_mention_is_looked_up(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _use(monkeypatch, _client(_guest()))
+    people = AsyncMock()
+    monkeypatch.setattr("blumkin.skills.chat.people_resolve", people)
+    with pytest.raises(ValueError, match="object id"):
+        asyncio.run(chat_draft(user_id="nope", text="hi @[Sam]", config=_cfg(tmp_path)))
+    people.assert_not_called()
+
+
+def test_a_404_is_no_such_user_and_a_userless_select_retry_is_made(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from msgraph.generated.models.o_data_errors.o_data_error import ODataError
+
+    refused = ODataError()
+    refused.response_status_code = 400
+    client = _client(None)
+    client.users.by_user_id.return_value.get = AsyncMock(
+        side_effect=[refused, SimpleNamespace(id=_OID, display_name="Gus", mail=None)]
+    )
+    _use(monkeypatch, client)
+    draft = asyncio.run(chat_draft(user_id=_OID, text="hi", config=_cfg(tmp_path)))
+    assert draft["draft"]["new_chat"]["user"] == _OID
+    missing = ODataError()
+    missing.response_status_code = 404
+    client.users.by_user_id.return_value.get = AsyncMock(side_effect=missing)
+    with pytest.raises(LookupError, match="no directory user"):
+        asyncio.run(chat_draft(user_id=_OID, text="hi", config=_cfg(tmp_path)))
