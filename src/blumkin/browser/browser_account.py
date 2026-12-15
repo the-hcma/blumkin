@@ -4,8 +4,9 @@ Oracle Fusion saved unreliably in a profile whose browser (Edge or Chrome) was n
 the work account, although the web page was (issue #873). The browser records the accounts it is
 signed in to in `Default/Preferences` under `account_info`; this reads only the addresses from
 there, never a token or any other field, and never writes. The file is read on every `launch`
-and `status` (to show the accounts) and by the `require_browser_account` checks. Seen on Edge: signing in on a website alone left `account_info` empty. Chrome may also
-list a Google account that was signed in on the web only, so for Chrome a match is weaker.
+and `status` (to show the accounts) and by the `require_browser_account` checks. Seen on Edge:
+signing in on a website alone left `account_info` empty. Chrome may also list a Google account
+that was signed in on the web only, so for Chrome a match is weaker.
 """
 
 from __future__ import annotations
