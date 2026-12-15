@@ -100,6 +100,10 @@ TEMPLATES: dict[str, TaskTemplate] = {
             "(the attachments dialog, the location search) can be clicked inside the report "
             "form; read the safety limits in docs/browser-tasks.md and remove the line if your "
             "form submits through its own script.",
+            "Oracle Fusion needs the browser itself signed in to your work account (the profile "
+            "icon in its window, not only the web page): set `require_browser_account = "
+            '"you@example.com"` under `[browser.tasks.{task}]` so `launch --open` and `goto` '
+            "refuse until it is (issue #873).",
             "Launch the browser and open the form: `blumkin browser launch {task} --open` (needs "
             "`--form-url` here or `form_url` in config.toml), then sign in by hand.",
             "Record each page and dialog the flow passes through, one at a time: stay on the "
@@ -181,6 +185,10 @@ TEMPLATES: dict[str, TaskTemplate] = {
             "finalizing name, and `Submit` and `Clear Time Card` stay refused.",
             "Put the values that are yours (the project, task and time reporting code, the "
             "period and its anchor day, the default hours) in your task definition, not here.",
+            "Oracle Fusion needs the browser itself signed in to your work account (the profile "
+            "icon in its window, not only the web page): set `require_browser_account = "
+            '"you@example.com"` under `[browser.tasks.{task}]` so `launch --open` and `goto` '
+            "refuse until it is (issue #873).",
             "Launch the browser and open the card: `blumkin browser launch {task} --open` (needs "
             "`--form-url` here or `form_url` in config.toml). If the sign-in page offers an "
             "account chooser, `blumkin browser sign-in {task}` clicks your work account's tile "

@@ -29,6 +29,7 @@ from blumkin.browser.aria_view import (
     scope,
     window,
 )
+from blumkin.browser.browser_account import require_browser_account
 from blumkin.browser.card import (
     NotATimeCardError,
     normalize_day_label,
@@ -704,6 +705,10 @@ def goto_task(
         raise HostBlockedError(
             f"Expected a page on an allowed_hosts host of task {task!r}, got {host!r}"
         )
+    if declared is not None and declared.require_browser_account:
+        owner = load_profile(config.config_dir, task)
+        if owner is not None:
+            require_browser_account(owner.path, task, declared.require_browser_account)
     sign_in_hosts = (*SIGN_IN_HOSTS, *(declared.sign_in_hosts if declared else ()))
 
     def act(driver: GuardedDriver) -> dict[str, Any]:

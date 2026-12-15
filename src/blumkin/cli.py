@@ -107,6 +107,7 @@ from blumkin.browser.actions import (
     where_task,
 )
 from blumkin.browser.aria_view import parse_within
+from blumkin.browser.browser_account import BrowserAccountError, browser_accounts
 from blumkin.browser.capture import (
     SCREENSHOT_MAX_WIDTH,
     clean_captures,
@@ -199,6 +200,7 @@ from blumkin.browser.profiles import (
     ProfileBrowserRunningError,
     ProfileBusyError,
     ProfileInUseError,
+    load_profile,
 )
 from blumkin.browser.receipt_rehome import (
     AlreadyFiledError,
@@ -1119,6 +1121,12 @@ def _browser_fail(
     elif isinstance(exc, RehomeError):
         slug, code = "usage_error", EXIT_USAGE
         hint = "Use the `ref` that `receipts rehome --private` printed, with its --instance."
+    elif isinstance(exc, BrowserAccountError):
+        slug, code = "browser_not_signed_in", EXIT_OTHER
+        hint = (
+            "Sign the browser itself in (profile icon, Sign in, MFA) and run the command again; "
+            f"`blumkin browser status {task or 'TASK'}` shows the accounts it is signed in to."
+        )
     elif isinstance(exc, SignInNotAuthorizedError):
         slug, code = "sign_in_not_authorized", EXIT_OTHER
         hint = (
@@ -1303,6 +1311,10 @@ def _browser_profile_lines(payload: dict[str, Any]) -> list[str]:
         if entry.get("attached"):
             state += f", attached: {', '.join(entry['attached'])}"
         lines.append(f"{entry['task']}: {state}")
+        if entry.get("browser_accounts"):
+            lines.append(
+                "  browser signed in to: " + sanitize_terminal(", ".join(entry["browser_accounts"]))
+            )
         if entry.get("note"):
             lines.append(f"  note: {entry['note']}")
     return lines
@@ -3362,6 +3374,11 @@ def browser_launch(
         lines.append(
             f"note: {payload['fallback_from']} is not installed; using {payload['browser']}"
         )
+    accounts = payload.get("browser_accounts") or []
+    lines.append(
+        "browser signed in to: "
+        + (sanitize_terminal(", ".join(accounts)) if accounts else "no account (not signed in)")
+    )
     if payload.get("browser_args"):
         lines.append(f"browser switches: {sanitize_terminal(' '.join(payload['browser_args']))}")
     if payload.get("browser_args_note"):
@@ -7683,6 +7700,20 @@ def doctor(ctx: click.Context, as_json_flag: bool) -> None:
             f"login_browser program {cfg.login_browser[0]!r} was not found, so sign-in falls back "
             "to the system default browser - fix the path in config.toml or remove the setting"
         )
+    for task_name, policy in sorted(cfg.browser.tasks.items()):
+        if not policy.require_browser_account:
+            continue
+        owner = load_profile(config_dir(), task_name)
+        if owner is None:
+            continue
+        found = browser_accounts(owner.path)
+        if policy.require_browser_account.casefold() not in {a.casefold() for a in found}:
+            warnings.append(
+                f"browser task {task_name!r} requires its browser profile to be signed in to "
+                f"{policy.require_browser_account} (require_browser_account) but it is signed "
+                f"in to {', '.join(found) or 'no account'}: open the task's browser, use the "
+                "profile icon to sign in, then run the task again"
+            )
     if macos_keychain_missing(cfg):
         warnings.append(
             "macOS Keychain support (`keyring`) is missing or unreachable — tokens are "

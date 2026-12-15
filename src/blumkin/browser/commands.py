@@ -14,6 +14,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+from blumkin.browser.browser_account import browser_accounts
 from blumkin.browser.cdp import BrowserNotRunningError, count_page_targets, page_titles
 from blumkin.browser.discovery import resolve_browser
 from blumkin.browser.indicator import task_colour
@@ -316,6 +317,7 @@ def _launch_payload(
             if already_running and tuple(session.args) != tuple(switches)
             else None
         ),
+        "browser_accounts": list(browser_accounts(profile.path)),
         "colour": task_colour(task),
         "endpoint": session.endpoint,
         "fallback_from": fallback_from,
@@ -357,6 +359,7 @@ def _profile_entry(
         )
     return {
         "attached": attached_tasks(profile.path, session) if session and profile.shared else [],
+        "browser_accounts": list(browser_accounts(profile.path)),
         "shared_profile": profile.shared,
         "browser": session.browser if session else None,
         "colour": task_colour(profile.task),
