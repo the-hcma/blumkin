@@ -140,3 +140,30 @@ def test_a_browser_that_stays_running_counts_as_launched_and_is_not_killed(
     with sign_in_page(_cfg(login_browser=("edge", "{url}"))):
         assert webbrowser.open(_URL) is True
     assert default == [] and killed == []
+
+
+def test_create_credential_runs_the_interactive_login_inside_the_sign_in_page(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import MagicMock, patch
+
+    from blumkin.auth import create_credential
+
+    monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "profiles" / "default").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "config.toml").write_text(
+        '[profiles.default]\nclient_id = "c"\ntenant_id = "contoso.com"\n'
+        'login_browser = ["edge", "{url}"]\n'
+    )
+    (tmp_path / "profiles" / "default" / "msal_token_cache.json").write_text("{}")
+    seen: list[bool] = []
+    cred = MagicMock()
+    cred.authenticate.side_effect = lambda **_: seen.append(webbrowser.open.__name__ == "open_page")
+    with (
+        patch("blumkin.auth.InteractiveBrowserCredential", return_value=cred),
+        patch("blumkin.auth._save_auth_record"),
+        patch("blumkin.auth.save_token_cache"),
+    ):
+        create_credential(allow_interactive=True)
+    assert seen == [True]
+    assert webbrowser.open.__name__ != "open_page"

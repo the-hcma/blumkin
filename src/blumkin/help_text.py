@@ -132,9 +132,9 @@ Example:
 \b
   blumkin auth login
 
-Opens the system browser for delegated (public-client) sign-in (or the command in the
-profile's `login_browser`, so the page lands in the right browser profile) and prints the
-sign-in address with the account it expects, to paste into the right profile. Then it writes the
+Opens the system browser for delegated (public-client) sign-in (on a Microsoft profile, or
+the command in its `login_browser`, so the page lands in the right browser profile) and prints
+the sign-in address with the account it expects, to paste into the right profile. Then it writes the
 token cache and auth record under the active config dir. Run it once per machine,
 or again after a scope change: turning on a scope flag in config.toml needs only another
 `auth login` (no `auth logout`), which asks for every scope the profile now lists and then
