@@ -769,9 +769,8 @@ def test_a_heading_miss_says_the_click_may_have_worked_and_how_to_check(raw: _Ra
     # A page that did not move on can still hide a click that took effect (#1008): the miss
     # must not read as "it failed", and must say how to find out before anyone clicks again.
     assert "may still have taken effect" in result.output
-    assert "Read it first for a dialog or an error" in result.output
-    assert "reload" in result.output
-    assert "fields and attachments" in result.output
+    assert "for a dialog or an error first" in result.output
+    assert "only when there is none, reload it" in result.output
     assert raw.calls == [("click", "button", "Add line")]
 
 
