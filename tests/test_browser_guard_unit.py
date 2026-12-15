@@ -3000,6 +3000,8 @@ def test_a_declared_link_script_must_be_a_plain_call_that_never_says_submit(href
         "javascript:void(0)",
         "javascript:openRecord(3);",
         "javascript:showTopic(3)",
+        "javascript: openRecord(7)",
+        "javascript:openRecord (7)",
         "javascript:openPlatform(1)",
         "javascript:openRecord('Information', true, null, -4, 2.5)",
         "javascript:postcodeLookup(3)",
@@ -3039,4 +3041,14 @@ def test_a_declared_link_named_with_a_destructive_word_is_refused() -> None:
     )
     with pytest.raises(SubmitBlockedError):
         driver.click("Remove row 3", "link")
+    assert raw.calls == []
+
+
+def test_a_destructive_link_declared_in_both_lists_gets_no_script_pass() -> None:
+    raw, driver = _guard("Time Period *", links=("Time Period *",))
+    raw.controls["Time Period Remove 3"] = ControlInfo(
+        tag="a", input_type="", in_form=False, href=_RECORD_HREF
+    )
+    with pytest.raises(SubmitBlockedError, match="script"):
+        driver.click("Time Period Remove 3", "link")
     assert raw.calls == []

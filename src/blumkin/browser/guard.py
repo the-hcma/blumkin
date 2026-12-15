@@ -993,6 +993,8 @@ class GuardedDriver:
             and info.tag == "a"
             and role in (None, "link")
             and self._is_declared_link(_exact(name))
+            # Declared in both lists, a destructive name still never gets the script pass.
+            and not _is_denied(name, self._destructive)
         )
         reason = vet_control(
             info,
@@ -1465,8 +1467,8 @@ _LITERAL = r"""(?:'[\w .,-]*'|"[\w .,-]*"|-?\d+(?:\.\d+)?|true|false|null)"""
 #: inside one namespace, with literal arguments (`openRecord('2026-12-14', 7)`, `app.open(3)`).
 #: Brackets, operators, string concatenation, escapes and longer chains do not fit.
 _NAVIGATION_CALL = re.compile(
-    r"(?i:javascript):(?P<name>[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?)"
-    rf"\(\s*(?:{_LITERAL}(?:\s*,\s*{_LITERAL})*)?\s*\);?",
+    r"(?i:javascript):\s*(?P<name>[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?)"
+    rf"\s*\(\s*(?:{_LITERAL}(?:\s*,\s*{_LITERAL})*)?\s*\);?",
     re.ASCII,
 )
 
