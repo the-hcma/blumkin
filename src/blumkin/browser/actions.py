@@ -2601,13 +2601,15 @@ def _policy_for(config: BrowserSetup, task: str) -> GuardPolicy:
 def _declares_no_controls(declared: BrowserTaskPolicy) -> bool:
     """True for a task that says nothing about controls: it is in open mode (#768).
 
-    Any control setting at all, even an empty list or `false` (a list, the deny-list flag, a
-    dialog confirm, a draft control or dialog landmarks), means the task chose its controls, so
-    an existing task that declared some stays strict instead of being loosened by an upgrade.
+    Any control setting at all, even an empty list or `false` (a list, the link list, the
+    deny-list flag, a dialog confirm, a draft control or dialog landmarks), means the task chose
+    its controls, so an existing task that declared some stays strict instead of being loosened
+    by an upgrade.
     """
     return not (
         declared.control_keys_declared
         or declared.allowed_controls
+        or declared.allowed_links
         or declared.allow_all_controls
         or declared.dialog_confirm
         or declared.dialog_landmarks

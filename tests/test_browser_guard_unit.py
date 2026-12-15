@@ -2938,6 +2938,12 @@ def test_a_finalizing_link_name_is_refused_even_when_declared_exactly() -> None:
         "javascript:open\\u0073ubmit()",
         "javascript:a();b()",
         "javascript:window['sub'+'mit']()",
+        "javascript:document.forms.report.save.click()",
+        "javascript:document.forms.report.elements.btn.click()",
+        "javascript:a.b.c()",
+        "javascript:app.click()",
+        "javascript:document.save()",
+        "javascript:this.save()",
         "javascript:",
     ],
 )
