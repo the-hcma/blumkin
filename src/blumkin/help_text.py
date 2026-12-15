@@ -132,14 +132,16 @@ Example:
 \b
   blumkin auth login
 
-Opens the system browser for delegated (public-client) sign-in (on a Microsoft profile, or
-the command in its `login_browser`, so the page lands in the right browser profile) and prints
-the sign-in address with the account it expects, to paste into the right profile. Then it writes the
+Opens the system browser for delegated (public-client) sign-in, then writes the
 token cache and auth record under the active config dir. Run it once per machine,
 or again after a scope change: turning on a scope flag in config.toml needs only another
 `auth login` (no `auth logout`), which asks for every scope the profile now lists and then
 checks that the stored grant covers all of them. In non-interactive shells set
 BLUMKIN_NONINTERACTIVE=1 and use `auth refresh` instead.
+
+Microsoft profiles also print the sign-in address with the account it expects, to paste into
+the right browser profile, and a `login_browser` command in config.toml opens the page there
+instead of the default browser. A Google profile prints its own address and ignores `login_browser`.
 
 Google: if the stored grant is missing a scope this build needs, this
 automatically re-opens the consent screen (a warning names the gap first) -
