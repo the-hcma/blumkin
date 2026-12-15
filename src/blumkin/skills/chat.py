@@ -459,6 +459,8 @@ async def chat_draft(
         text, body_type, config=cfg, mass_targets=None
     )
     new_chat: dict[str, Any] | None = None
+    partial_lookup = False
+    found_partial = False
     new_group: dict[str, Any] | None = None
     if group:
         people = await _people_for_group(names, config=cfg)
@@ -476,10 +478,12 @@ async def chat_draft(
             if uid:
                 # The id is matched exactly against each chat's member ids, and only a
                 # one-on-one chat is reused (a group that includes them is not their chat).
+                me = await create_graph_client(cfg).me.get()
+                if str(getattr(me, "id", "") or "").lower() == uid.lower():
+                    raise ValueError("--user-id is your own account; name the other person")
                 found = await chat_find(with_name=uid, config=cfg)
+                found_partial = bool(found["partial"])
                 direct = [i for i in found["items"] if "oneonone" in str(i["chat_type"]).lower()]
-                if found["partial"] and not direct:
-                    raise ValueError(partial_message(uid, found))
                 if len(direct) > 1:
                     ids = ", ".join(str(i["id"]) for i in direct)
                     raise ValueError(f"{len(direct)} one-on-one chats match; pass --chat-id: {ids}")
@@ -492,6 +496,7 @@ async def chat_draft(
                     chat_id=chat_id, with_name=single, config=cfg
                 )
         except LookupError as no_chat:
+            partial_lookup = bool(uid and found_partial)
             if uid:
                 person = await _person_by_object_id(uid, config=cfg)
             else:
@@ -502,6 +507,11 @@ async def chat_draft(
             target_id, partial, skipped = None, False, 0
             new_chat = person
     warnings = [*warnings, *_membership_problems(chat, mentions)]
+    if new_chat is not None and partial_lookup:
+        warnings.append(
+            "some chats could not be read, so one with this person may already exist; sending "
+            "reuses it (Teams returns the existing one-on-one chat when it is created again)"
+        )
     if new_chat is not None and new_chat.get("role_guessed"):
         warnings.append(
             f"the directory did not say whether {new_chat['display_name']} is a guest, so the "
@@ -678,7 +688,7 @@ async def chat_find(
 ) -> dict[str, Any]:
     needle = with_name.strip().lower()
     if not needle:
-        raise ValueError("--with requires a non-empty display name")
+        raise ValueError("--with requires a non-empty display name, email or object id")
     cfg = config or load_config()
     client = create_graph_client(cfg)
     chats = await _collect_pages(

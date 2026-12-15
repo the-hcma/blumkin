@@ -39,6 +39,7 @@ def _client(chats: dict[str, tuple[str, list[Any]]]) -> MagicMock:
         return api
 
     client.me.chats.by_chat_id.side_effect = by_chat_id
+    client.me.get = AsyncMock(return_value=SimpleNamespace(id="me-id"))
     return client
 
 
@@ -111,3 +112,50 @@ def test_user_id_never_reuses_a_group_chat(monkeypatch: pytest.MonkeyPatch, tmp_
     _use(monkeypatch, client)
     draft = asyncio.run(chat_draft(user_id=_OID, text="hi", config=_cfg(tmp_path)))
     assert draft["draft"]["creates_chat"] is True
+
+
+def test_user_id_refuses_your_own_account(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    client = _client({})
+    client.me.get = AsyncMock(return_value=SimpleNamespace(id=_OID))
+    _use(monkeypatch, client)
+    with pytest.raises(ValueError, match="your own account"):
+        asyncio.run(chat_draft(user_id=_OID, text="hi", config=_cfg(tmp_path)))
+
+
+def test_two_one_on_one_chats_for_an_id_are_refused_with_their_ids(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    chats = {
+        "dm1": ("oneOnOne", [_member("Gus", user_id=_OID)]),
+        "dm2": ("oneOnOne", [_member("Gus", user_id=_OID)]),
+    }
+    _use(monkeypatch, _client(chats))
+    with pytest.raises(ValueError, match="dm1") as err:
+        asyncio.run(chat_draft(user_id=_OID, text="hi", config=_cfg(tmp_path)))
+    assert "dm2" in str(err.value)
+
+
+def test_an_unreadable_chat_does_not_block_the_draft_but_adds_a_warning(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    client = _client({"dm": ("oneOnOne", [_member("Other", user_id=_OTHER)])})
+
+    def refuse(cid: str) -> MagicMock:
+        api = MagicMock()
+        api.members.get = AsyncMock(side_effect=RuntimeError("forbidden"))
+        return api
+
+    client.me.chats.by_chat_id.side_effect = refuse
+    client.users.by_user_id.return_value.get = AsyncMock(
+        return_value=SimpleNamespace(
+            id=_OID, user_type="Guest", display_name="Gus", mail=None, user_principal_name=None
+        )
+    )
+    monkeypatch.setattr(
+        "blumkin.skills.chat.chat_find",
+        AsyncMock(return_value={"items": [], "partial": True, "skipped": 1}),
+    )
+    _use(monkeypatch, client)
+    draft = asyncio.run(chat_draft(user_id=_OID, text="hi", config=_cfg(tmp_path)))
+    assert draft["draft"]["creates_chat"] is True
+    assert any("could not be read" in w for w in draft["warnings"])

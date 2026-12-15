@@ -10207,11 +10207,19 @@ def chat_edit_draft_cmd(
 
 
 @chat.command("find", epilog=help_text.CHAT_FIND_EPILOG)
-@click.option("--with", "with_name", required=True, help="Display-name substring to match members.")
+@click.option(
+    "--with",
+    "with_name",
+    required=True,
+    help=(
+        "Display-name substring to match members; on Microsoft Teams an exact email or "
+        "object id also matches."
+    ),
+)
 @click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
 @click.pass_context
 def chat_find_cmd(ctx: click.Context, with_name: str, as_json_flag: bool) -> None:
-    """List chats whose members match a display-name substring.
+    """List chats whose members match a display-name substring, an exact email or object id.
 
     Use it to get a --chat-id when a name matches more than one chat.
     """
