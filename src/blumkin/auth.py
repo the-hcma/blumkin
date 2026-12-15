@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+import uuid
 import webbrowser
 from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime
@@ -301,15 +302,24 @@ def google_login_browser(config: BlumkinConfig) -> str | None:
     account = getattr(config, "email", "") or "the account for this profile"
     default_open = webbrowser.open
 
+    falling_back = False
+
     class _LoginBrowser(webbrowser.BaseBrowser):
         def open(self, url: str, new: int = 0, autoraise: bool = True) -> bool:
+            nonlocal falling_back
+            if falling_back:  # the default lookup reached this controller again: decline
+                return False
             print(f"Sign-in page (sign in as {account}): {url}", file=sys.stderr)
             if _launch_login_browser([url if item == "{url}" else item for item in argv]):
                 return True
             print("login_browser did not open the page; using the default browser", file=sys.stderr)
-            return bool(default_open(url, new, autoraise))
+            falling_back = True
+            try:
+                return bool(default_open(url, new, autoraise))
+            finally:
+                falling_back = False
 
-    name = "blumkin-login-browser"
+    name = f"blumkin-login-browser-{uuid.uuid4().hex}"  # one per call: attempts never share it
     webbrowser.register(name, None, _LoginBrowser(name), preferred=False)
     return name
 

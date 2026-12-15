@@ -268,3 +268,29 @@ def test_the_google_consent_flow_is_given_the_login_browser(
     ):
         google_auth._consent_once(cfg2, force_consent=False)
     assert flow.run_local_server.call_args.kwargs["browser"] is None
+
+
+def test_google_fallback_does_not_recurse_when_no_default_browser_works(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from blumkin.auth import google_login_browser
+
+    def boom(*a: Any, **k: Any) -> Any:
+        raise FileNotFoundError("nope")
+
+    monkeypatch.setattr(subprocess, "Popen", boom)
+    monkeypatch.setattr(webbrowser, "_tryorder", [], raising=False)
+    name = google_login_browser(_cfg(login_browser=("nope", "{url}")))
+    assert name
+    browser = webbrowser.get(name)
+    # The default lookup walks the registry, which holds this controller: it must decline.
+    monkeypatch.setattr(webbrowser, "open", lambda url, new=0, autoraise=True: browser.open(url))
+    assert browser.open(_URL) is False
+
+
+def test_two_google_attempts_get_their_own_browser_names() -> None:
+    from blumkin.auth import google_login_browser
+
+    a = google_login_browser(_cfg(login_browser=("a", "{url}")))
+    b = google_login_browser(_cfg(login_browser=("b", "{url}")))
+    assert a and b and a != b
