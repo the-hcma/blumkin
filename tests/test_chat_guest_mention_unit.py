@@ -253,3 +253,20 @@ def test_a_body_with_mentions_is_composed_only_after_the_chat_is_found(
     monkeypatch.setattr("blumkin.skills.chat._compose_with_mentions", compose)
     asyncio.run(chat_draft(chat_id="19:abc", text="hi @[gus@partner.com]", config=_cfg(tmp_path)))
     assert order == ["target", "compose"]
+
+
+def test_an_expired_sign_in_while_reading_the_members_stays_an_auth_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from msgraph.generated.models.o_data_errors.o_data_error import ODataError
+
+    expired = ODataError()
+    expired.response_status_code = 401
+    client = _client([])
+    client.me.chats.by_chat_id.return_value.members.get = AsyncMock(side_effect=expired)
+    _use(monkeypatch, client)
+    _chat(monkeypatch)
+    with pytest.raises(ODataError):
+        asyncio.run(
+            chat_draft(chat_id="19:abc", text="hi @[gus@partner.com]", config=_cfg(tmp_path))
+        )
