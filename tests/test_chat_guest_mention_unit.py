@@ -1,0 +1,166 @@
+"""@-mention a guest who is in the chat, through the chat's own member list (issue #985)."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from blumkin.config import BlumkinConfig, MessagePolicyConfig
+from blumkin.skills.chat import chat_draft
+
+_GUEST_ID = "11111111-2222-3333-4444-555555555555"
+_GUEST_UPN = "gus_partner.com#EXT#@contoso.onmicrosoft.com"
+
+
+def _cfg(tmp_path: Path) -> BlumkinConfig:
+    return cast(
+        BlumkinConfig,
+        SimpleNamespace(
+            client_id="x",
+            compose_state_path=tmp_path / "compose_state.json",
+            message_policy=MessagePolicyConfig(),
+            preferences=SimpleNamespace(confirm_cooldown_seconds=20),
+            wo1162425_scopes=True,
+            directory_scopes=True,
+        ),
+    )
+
+
+def _member(name: str, *, email: str | None, user_id: str) -> Any:
+    return SimpleNamespace(display_name=name, email=email, user_id=user_id)
+
+
+def _client(members: list[Any]) -> MagicMock:
+    client = MagicMock()
+    client.me.get = AsyncMock(return_value=SimpleNamespace(id="me-id"))
+    api = MagicMock()
+    api.members.get = AsyncMock(return_value=SimpleNamespace(value=members, odata_next_link=None))
+    client.me.chats.by_chat_id.return_value = api
+    return client
+
+
+def _use(
+    monkeypatch: pytest.MonkeyPatch, client: MagicMock, *, directory_finds: bool = False
+) -> None:
+    monkeypatch.setattr("blumkin.skills.chat.create_graph_client", lambda _cfg: client)
+    monkeypatch.setattr("blumkin.mentions.create_graph_client", lambda _cfg: client, raising=False)
+
+    async def people(**kwargs: Any) -> dict[str, Any]:
+        raise LookupError("no people match")
+
+    monkeypatch.setattr("blumkin.mentions.people_resolve", AsyncMock(side_effect=people))
+
+
+def _chat(monkeypatch: pytest.MonkeyPatch, chat_id: str = "19:abc") -> None:
+    async def resolve(**kwargs: Any) -> Any:
+        return (
+            {"chat_type": "group", "id": chat_id, "members": [], "topic": None},
+            chat_id,
+            False,
+            0,
+        )
+
+    monkeypatch.setattr("blumkin.skills.chat._resolve_chat_target", AsyncMock(side_effect=resolve))
+
+
+def test_a_guest_in_the_chat_is_mentioned_by_exact_email(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _use(
+        monkeypatch, _client([_member("Gus (Partner)", email="gus@partner.com", user_id=_GUEST_ID)])
+    )
+    _chat(monkeypatch)
+    draft = asyncio.run(
+        chat_draft(
+            chat_id="19:abc", text="hi @[gus@partner.com]", body_type="text", config=_cfg(tmp_path)
+        )
+    )
+    assert [m["user_id"] for m in draft["draft"]["mentions"]] == [_GUEST_ID]
+    assert draft["notifies"]["people"]
+
+
+def test_a_guest_is_mentioned_by_the_name_the_chat_shows(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _use(monkeypatch, _client([_member("Gus (Partner)", email=None, user_id=_GUEST_ID)]))
+    _chat(monkeypatch)
+    draft = asyncio.run(
+        chat_draft(chat_id="19:abc", text="hi @[Gus (Partner)]", config=_cfg(tmp_path))
+    )
+    assert [m["user_id"] for m in draft["draft"]["mentions"]] == [_GUEST_ID]
+
+
+def test_a_near_miss_is_not_mentioned(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _use(
+        monkeypatch, _client([_member("Gus (Partner)", email="gus@partner.com", user_id=_GUEST_ID)])
+    )
+    _chat(monkeypatch)
+    with pytest.raises(LookupError):
+        asyncio.run(chat_draft(chat_id="19:abc", text="hi @[Gus]", config=_cfg(tmp_path)))
+
+
+def test_unreadable_members_keep_the_directory_error_and_add_the_reason(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    client = _client([])
+    client.me.chats.by_chat_id.return_value.members.get = AsyncMock(
+        side_effect=RuntimeError("boom")
+    )
+    _use(monkeypatch, client)
+    _chat(monkeypatch)
+    with pytest.raises(LookupError, match="no people match"):
+        asyncio.run(
+            chat_draft(chat_id="19:abc", text="hi @[gus@partner.com]", config=_cfg(tmp_path))
+        )
+
+
+def test_the_members_are_read_once_for_several_mentions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    client = _client(
+        [
+            _member("Gus", email="gus@partner.com", user_id=_GUEST_ID),
+            _member("Ann", email="ann@partner.com", user_id="99999999-2222-3333-4444-555555555555"),
+        ]
+    )
+    _use(monkeypatch, client)
+    _chat(monkeypatch)
+    draft = asyncio.run(
+        chat_draft(
+            chat_id="19:abc",
+            text="@[gus@partner.com] and @[ann@partner.com]",
+            config=_cfg(tmp_path),
+        )
+    )
+    assert len(draft["draft"]["mentions"]) == 2
+    assert client.me.chats.by_chat_id.return_value.members.get.await_count == 1
+
+
+def test_a_new_chat_by_user_id_can_mention_that_person(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    client = _client([])
+    client.users.by_user_id.return_value.get = AsyncMock(
+        return_value=SimpleNamespace(
+            id=_GUEST_ID,
+            user_type="Guest",
+            display_name="Gus",
+            mail="gus@partner.com",
+            user_principal_name=_GUEST_UPN,
+        )
+    )
+    _use(monkeypatch, client)
+    monkeypatch.setattr(
+        "blumkin.skills.chat.chat_find",
+        AsyncMock(return_value={"items": [], "partial": False, "skipped": 0}),
+    )
+    draft = asyncio.run(
+        chat_draft(user_id=_GUEST_ID, text="hi @[gus@partner.com]", config=_cfg(tmp_path))
+    )
+    assert [m["user_id"] for m in draft["draft"]["mentions"]] == [_GUEST_ID]
+    assert draft["draft"]["creates_chat"] is True
