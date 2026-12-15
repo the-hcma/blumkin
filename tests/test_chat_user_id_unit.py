@@ -219,3 +219,11 @@ def test_no_target_at_all_names_all_three_options(
     _use(monkeypatch, _client(_guest()))
     with pytest.raises(ValueError, match="--user-id"):
         asyncio.run(chat_draft(user_id="  ", text="hi", config=_cfg(tmp_path)))
+
+
+def test_a_google_profile_refuses_user_id(tmp_path: Path) -> None:
+    from blumkin.providers.google_provider import GoogleWorkspaceProvider
+
+    provider = GoogleWorkspaceProvider(_cfg(tmp_path))
+    with pytest.raises(ValueError, match="Microsoft Teams only"):
+        asyncio.run(provider.chat_draft(text="hi", user_id=_OID))
