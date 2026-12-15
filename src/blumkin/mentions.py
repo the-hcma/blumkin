@@ -219,7 +219,8 @@ async def _from_members(
     directory account): a guest on the team may still be that person. ``refusal`` is raised when
     the members cannot be read (with the reason added, so a typo is not reported as a scope
     problem) or hold no exact match. When the directory found an outside ``contact``, the member
-    is that person only if its email is one of the contact's addresses: a guest who merely
+    is that person only if its email (or the address its guest sign-in name stands for) is one of
+    the contact's addresses: a guest who merely
     shares the name is a different identity, so the mention is refused and the exact email asked
     for.
     """
