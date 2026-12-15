@@ -28,6 +28,7 @@ import logging
 import re
 import time
 import unicodedata
+import urllib.parse
 from collections.abc import Callable, Iterable, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field, replace
@@ -188,6 +189,7 @@ class GuardedDriver:
         self._link_patterns = tuple(
             _pattern_regex(name) for name in sorted(policy.allowed_links) if "*" in name
         )
+        self._link_declarations = tuple(sorted(set(policy.allowed_links)))
         self._declared = tuple(sorted(set(policy.allowed_controls)))
         self._confirm_names = tuple(sorted(set(policy.dialog_confirm)))
         self._deny = _deny_stems((*DEFAULT_DENY_NAMES, *policy.extra_deny_names))
@@ -778,7 +780,7 @@ class GuardedDriver:
         with nothing in it, so the note says it is strict and how to leave that.
         """
         parts: list[str] = []
-        if not self._declared and not self._confirm_names:
+        if not self._declared and not self._confirm_names and not self._link_declarations:
             if self._allow_all:
                 parts.append(
                     "the task declares no controls; with allow_all_controls a button, a menu"
@@ -800,6 +802,9 @@ class GuardedDriver:
                 parts.append(
                     "dialog confirms: " + ", ".join(repr(name) for name in self._confirm_names)
                 )
+        if self._link_declarations:
+            links = ", ".join(repr(name) for name in self._link_declarations[:_HINT_NAMES])
+            parts.append(f"declared links: {links}; a `*` stands for any text")
         if not self._open:
             parts.append(
                 "the task has a control setting, so it is in strict mode; to leave it, remove "
@@ -931,6 +936,21 @@ class GuardedDriver:
             and _exact(name) not in self._draft
             and not self._is_declared(name, role, declared_only=True)
         ):
+            raise self._refuse(
+                action,
+                "the element is a button, and a button must be declared in allowed_controls "
+                "whatever role the page gives it",
+            )
+        if (
+            name is not None
+            and _is_button_element(info)
+            and self._is_declared_link(_exact(name))
+            and not self._is_declared(name, role, declared_only=True)
+            and _exact(name) not in self._confirm
+            and _exact(name) not in self._draft
+        ):
+            # `allowed_links` declares links; a native button that wears a link role is still a
+            # button, and a button is declared in `allowed_controls`.
             raise self._refuse(
                 action,
                 "the element is a button, and a button must be declared in allowed_controls "
@@ -1433,11 +1453,32 @@ def _pattern_regex(pattern: str) -> re.Pattern[str]:
     return re.compile(".*".join(parts), re.DOTALL)
 
 
+#: The one shape of script a declared link may run: a call of a plain function with literal
+#: arguments (`openRecord('2026-12-14', 7)`, `app.open(3)`). Brackets, operators, string
+#: concatenation and escapes (the ways to hide a `submit`) do not fit.
+_NAVIGATION_CALL = re.compile(
+    r"javascript:[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\((?:[\w\s'\",.:/-]*)\);?",
+    re.ASCII | re.IGNORECASE,
+)
+
+
 def _is_navigation_script(href: str) -> bool:
-    """A `javascript:` link whose script does not mention submitting (the only script a declared
-    link may run): never `data:` or `vbscript:`, and never a script that names `submit`."""
-    cleaned = "".join(href.split()).casefold()
-    return cleaned.startswith("javascript:") and "submit" not in cleaned
+    """A `javascript:` link that only calls a function, whose text never says `submit`.
+
+    The address is percent-decoded first (a browser does that before it runs the script, so
+    `%73ubmit` is `submit`), until it stops changing. Only the call shape in `_NAVIGATION_CALL`
+    is accepted: anything else (`data:`, `vbscript:`, a longer script) is a script the guard
+    cannot read. The function behind the name is trusted not to submit.
+    """
+    decoded = href.strip()
+    for _ in range(5):
+        again = urllib.parse.unquote(decoded)
+        if again == decoded:
+            break
+        decoded = again
+    else:
+        return False
+    return bool(_NAVIGATION_CALL.fullmatch(decoded)) and "submit" not in decoded.casefold()
 
 
 def _runs_script(href: str) -> bool:

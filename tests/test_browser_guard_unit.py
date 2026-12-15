@@ -2927,3 +2927,57 @@ def test_a_finalizing_link_name_is_refused_even_when_declared_exactly() -> None:
     with pytest.raises(SubmitBlockedError):
         driver.click("Submit report", "link")
     assert raw.calls == []
+
+
+@pytest.mark.parametrize(
+    "href",
+    [
+        "javascript:document.forms[0].%73ubmit()",
+        "javascript:document.forms[0].%2573ubmit()",
+        "javascript:go('sub'+'mit')",
+        "javascript:open\\u0073ubmit()",
+        "javascript:a();b()",
+        "javascript:window['sub'+'mit']()",
+        "javascript:",
+    ],
+)
+def test_a_declared_link_script_must_be_a_plain_call_that_never_says_submit(href: str) -> None:
+    raw, driver = _guard("Back", links=("Time Period *",))
+    raw.controls["Time Period 1"] = ControlInfo(tag="a", input_type="", in_form=False, href=href)
+    with pytest.raises(SubmitBlockedError, match="script"):
+        driver.click("Time Period 1", "link")
+    assert raw.calls == []
+
+
+@pytest.mark.parametrize(
+    "href",
+    [
+        "javascript:openRecord('2026-12-14')",
+        "javascript:app.open(7, 'a b')",
+        "javascript:void(0)",
+        "javascript:openRecord(3);",
+        "  JavaScript:open_record(3)",
+    ],
+)
+def test_a_plain_call_is_accepted_on_a_declared_link(href: str) -> None:
+    raw, driver = _guard("Back", links=("Time Period *",))
+    raw.controls["Time Period 1"] = ControlInfo(tag="a", input_type="", in_form=False, href=href)
+    driver.click("Time Period 1", "link")
+    assert raw.calls == [("click", "link", "Time Period 1")]
+
+
+def test_a_native_button_with_a_link_role_is_not_declared_by_allowed_links() -> None:
+    raw, driver = _guard("Back", links=("Time Period *",))
+    raw.controls["Time Period 1"] = ControlInfo(tag="button", input_type="button", in_form=False)
+    with pytest.raises(SubmitBlockedError, match="must be declared in allowed_controls"):
+        driver.click("Time Period 1", "link")
+    assert raw.calls == []
+
+
+def test_a_refusal_for_a_task_that_declares_only_links_lists_them() -> None:
+    raw, driver = _guard(links=("Time Period *",))
+    with pytest.raises(SubmitBlockedError) as excinfo:
+        driver.click("Elsewhere", "link")
+    text = str(excinfo.value)
+    assert "declared links: 'Time Period *'" in text
+    assert "declares no controls" not in text
