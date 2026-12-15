@@ -361,3 +361,23 @@ def test_a_microsoft_profile_lets_every_listed_value_through_to_the_provider(val
             )
         )
     assert provider.calendar_create.await_args.kwargs["show_as"] == value
+
+
+def test_a_microsoft_update_refuses_an_unknown_value_before_the_guard() -> None:
+    from blumkin.skills.dispatch import run_skill
+
+    provider = MagicMock()
+    with (
+        patch("blumkin.skills.dispatch.check_booking", new=AsyncMock()) as guard,
+        pytest.raises(ValueError, match="--show-as must be one of"),
+    ):
+        asyncio.run(
+            run_skill(
+                "calendar.update",
+                {"event_id": "e", "start": "2026-12-26T09:00", "show_as": "away", "yes": True},
+                config=_microsoft_cfg(),
+                provider=provider,
+            )
+        )
+    guard.assert_not_called()
+    assert not provider.method_calls
