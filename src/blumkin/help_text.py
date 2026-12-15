@@ -373,9 +373,10 @@ An update that arrives more than about a second after the click is not waited fo
 `--expect-heading` for a page that changes late.
 `--expect-heading TEXT` also waits up to 15 seconds for a heading containing TEXT (any case) and
 fails when none shows: the click WAS made, so read the page, and do not click again. A click
-that took effect can still leave the page looking unchanged: read the page for a dialog or an
-error first (a reload discards unsaved edits), and only when there is none reload it and check
-the result the click was meant to produce before any further click. The error
+that took effect can still leave the page looking unchanged: check the result the click was
+meant to produce without leaving the page (read it for a dialog, an error or the new state). A
+reload discards unsaved edits, so reload only when the result cannot be told from here and
+losing the form is acceptable, and click again only once the result is known. The error
 also names up to three other visible headings, so a dialog that opened over the page shows.
 Clicks one control the task declared in `[browser.tasks.TASK] allowed_controls` in
 config.toml (exact accessible names). Without `--role` the control is found by name
