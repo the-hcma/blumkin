@@ -459,6 +459,8 @@ async def chat_draft(
         text, body_type, config=cfg, mass_targets=None
     )
     new_chat: dict[str, Any] | None = None
+    partial_lookup = False
+    found_partial = False
     new_group: dict[str, Any] | None = None
     if group:
         people = await _people_for_group(names, config=cfg)
@@ -474,13 +476,34 @@ async def chat_draft(
         single = names[0] if names else None
         try:
             if uid:
-                # Chats are matched by display name, which two people can share, so an id
-                # never reuses one by name; creating a one-on-one chat returns the existing one.
-                raise LookupError(f"no chat chosen for object id {uid!r}")
-            chat, target_id, partial, skipped = await _resolve_chat_target(
-                chat_id=chat_id, with_name=single, config=cfg
-            )
+                # The id is matched exactly against each chat's member ids, and only a
+                # one-on-one chat is reused (a group that includes them is not their chat).
+                me = await create_graph_client(cfg).me.get()
+                if str(getattr(me, "id", "") or "").lower() == uid.lower():
+                    raise ValueError("--user-id is your own account; name the other person")
+                try:
+                    found = await chat_find(with_name=uid, config=cfg, exact_only=True)
+                except Exception as exc:
+                    if _is_reauth_error(exc):
+                        raise
+                    # Every chat unreadable (or the list refused): the chat is created, and
+                    # Teams returns the existing one-on-one chat if there is one.
+                    found = {"items": [], "partial": True, "skipped": 0}
+                found_partial = bool(found["partial"])
+                direct = [i for i in found["items"] if "oneonone" in str(i["chat_type"]).lower()]
+                if len(direct) > 1:
+                    ids = ", ".join(str(i["id"]) for i in direct)
+                    raise ValueError(f"{len(direct)} one-on-one chats match; pass --chat-id: {ids}")
+                if not direct:
+                    raise LookupError(f"no one-on-one chat with {uid!r}")
+                chat, target_id = direct[0], str(direct[0]["id"])
+                partial, skipped = bool(found["partial"]), int(found["skipped"])
+            else:
+                chat, target_id, partial, skipped = await _resolve_chat_target(
+                    chat_id=chat_id, with_name=single, config=cfg
+                )
         except LookupError as no_chat:
+            partial_lookup = bool(uid and found_partial)
             if uid:
                 person = await _person_by_object_id(uid, config=cfg)
             else:
@@ -491,6 +514,11 @@ async def chat_draft(
             target_id, partial, skipped = None, False, 0
             new_chat = person
     warnings = [*warnings, *_membership_problems(chat, mentions)]
+    if new_chat is not None and partial_lookup:
+        warnings.append(
+            "some chats could not be read, so one with this person may already exist; sending "
+            "reuses it (Teams returns the existing one-on-one chat when it is created again)"
+        )
     if new_chat is not None and new_chat.get("role_guessed"):
         warnings.append(
             f"the directory did not say whether {new_chat['display_name']} is a guest, so the "
@@ -664,10 +692,12 @@ async def chat_find(
     *,
     with_name: str,
     config: BlumkinConfig | None = None,
+    exact_only: bool = False,
 ) -> dict[str, Any]:
+    """Chats whose members match ``with_name`` (``exact_only``: by exact email or id only)."""
     needle = with_name.strip().lower()
     if not needle:
-        raise ValueError("--with requires a non-empty display name")
+        raise ValueError("--with requires a non-empty display name, email or object id")
     cfg = config or load_config()
     client = create_graph_client(cfg)
     chats = await _collect_pages(
@@ -697,7 +727,20 @@ async def chat_find(
         member_names = [
             str(name) for member in members if (name := getattr(member, "display_name", None))
         ]
-        if not any(_name_matches(needle, name) for name in member_names):
+        # An exact email or object id also finds a member (a guest's chat name may differ from
+        # the name the directory gives).
+        by_key = any(
+            needle
+            in {
+                str(key).lower()
+                for key in (getattr(m, "email", None), getattr(m, "user_id", None))
+                if key
+            }
+            for m in members
+        )
+        if not by_key and (
+            exact_only or not any(_name_matches(needle, name) for name in member_names)
+        ):
             return None
         return {
             "chat_type": str(chat.chat_type) if chat.chat_type is not None else None,

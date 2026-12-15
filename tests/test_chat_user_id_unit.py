@@ -77,17 +77,6 @@ def test_user_id_is_exclusive_with_the_other_targets(
         asyncio.run(chat_draft(user_id=_OID, text="hi", config=_cfg(tmp_path), **extra))
 
 
-def test_an_id_never_reuses_a_chat_found_by_name(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    _use(monkeypatch, _client(_guest()))
-    found = AsyncMock()
-    monkeypatch.setattr("blumkin.skills.chat.chat_find", found)
-    draft = asyncio.run(chat_draft(user_id=_OID, text="hi", config=_cfg(tmp_path)))
-    assert draft["draft"]["creates_chat"] is True
-    found.assert_not_called()
-
-
 def test_a_hidden_user_type_falls_back_to_the_ext_upn(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
