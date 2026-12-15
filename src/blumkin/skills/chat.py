@@ -467,17 +467,18 @@ async def chat_draft(
         }
         target_id, partial, skipped = None, False, 0
     else:
-        person_by_id = await _person_by_object_id(uid, config=cfg) if uid else None
         single = names[0] if names else None
-        if person_by_id is not None:
-            single = str(person_by_id.get("email") or person_by_id["display_name"])
         try:
+            if uid:
+                # Chats are matched by display name, which two people can share, so an id
+                # never reuses one by name; creating a one-on-one chat returns the existing one.
+                raise LookupError(f"no chat chosen for object id {uid!r}")
             chat, target_id, partial, skipped = await _resolve_chat_target(
                 chat_id=chat_id, with_name=single, config=cfg
             )
         except LookupError as no_chat:
-            if person_by_id is not None:
-                person = person_by_id
+            if uid:
+                person = await _person_by_object_id(uid, config=cfg)
             else:
                 person = await _person_for_new_chat(
                     single, config=cfg, chat_id=chat_id, cause=no_chat
@@ -1641,24 +1642,31 @@ async def _person_by_object_id(user_id: str, *, config: BlumkinConfig) -> dict[s
         found = await client.users.by_user_id(user_id).get(
             request_configuration=request_config(
                 UserItemRequestBuilder.UserItemRequestBuilderGetQueryParameters(
-                    select=["id", "userType", "displayName", "mail"]
+                    select=["id", "userType", "displayName", "mail", "userPrincipalName"]
                 )
             )
         )
     except ODataError as err:
-        if getattr(err, "response_status_code", None) in (400, 403, 404):
+        status = getattr(err, "response_status_code", None)
+        if status == 403:
             raise LookupError(
-                f"no directory user {user_id!r} (or the directory refused the lookup)"
+                f"the directory refused the lookup of {user_id!r}: User.ReadBasic.All may not "
+                "be consented; check `blumkin doctor`, then wipe the token cache and re-login"
             ) from err
+        if status in (400, 404):
+            raise LookupError(f"no directory user {user_id!r}") from err
         raise
     if found is None or not getattr(found, "id", None):
         raise LookupError(f"no directory user {user_id!r}")
+    # userType may be hidden under User.ReadBasic.All; the `#EXT#` UPN then says guest.
     user_type = str(getattr(found, "user_type", None) or "").lower()
+    upn = str(getattr(found, "user_principal_name", None) or "")
+    is_guest = user_type == "guest" if user_type else "#EXT#" in upn.upper()
     name = getattr(found, "display_name", None) or getattr(found, "mail", None) or user_id
     return {
         "display_name": name,
         "email": getattr(found, "mail", None),
-        "role": "guest" if user_type == "guest" else "owner",
+        "role": "guest" if is_guest else "owner",
         "user": str(found.id),
     }
 

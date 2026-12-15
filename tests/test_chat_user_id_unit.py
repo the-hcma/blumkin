@@ -119,18 +119,63 @@ def test_user_id_is_exclusive_with_the_other_targets(
         asyncio.run(chat_draft(user_id=_OID, text="hi", config=_cfg(tmp_path), **extra))
 
 
-def test_an_existing_one_on_one_chat_with_that_person_is_reused(
+def test_an_id_never_reuses_a_chat_found_by_name(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _use(monkeypatch, _client(_guest()))
-    found = AsyncMock(
-        return_value={
-            "items": [{"id": "19:old", "chat_type": "oneOnOne", "members": ["Gus"]}],
-            "partial": False,
-            "skipped": 0,
-        }
-    )
+    found = AsyncMock()
     monkeypatch.setattr("blumkin.skills.chat.chat_find", found)
     draft = asyncio.run(chat_draft(user_id=_OID, text="hi", config=_cfg(tmp_path)))
-    assert draft["draft"]["chat_id"] == "19:old"
-    assert "creates_chat" not in draft["draft"]
+    assert draft["draft"]["creates_chat"] is True
+    found.assert_not_called()
+
+
+def test_a_hidden_user_type_falls_back_to_the_ext_upn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    hidden = SimpleNamespace(
+        id=_OID,
+        user_type=None,
+        display_name="Gus",
+        mail=None,
+        user_principal_name="gus_partner.com#EXT#@contoso.onmicrosoft.com",
+    )
+    _use(monkeypatch, _client(hidden))
+    draft = asyncio.run(chat_draft(user_id=_OID, text="hi", config=_cfg(tmp_path)))
+    assert draft["draft"]["new_chat"]["role"] == "guest"
+
+
+def test_a_refused_directory_read_names_the_scope(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from msgraph.generated.models.o_data_errors.o_data_error import ODataError
+
+    client = _client(None)
+    err = ODataError()
+    err.response_status_code = 403
+    client.users.by_user_id.return_value.get = AsyncMock(side_effect=err)
+    _use(monkeypatch, client)
+    with pytest.raises(LookupError, match="User.ReadBasic.All"):
+        asyncio.run(chat_draft(user_id=_OID, text="hi", config=_cfg(tmp_path)))
+
+
+def test_run_skill_hands_the_user_id_to_the_provider(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from blumkin.providers.kind import ProviderKind
+    from blumkin.skills.dispatch import run_skill
+
+    seen: dict[str, Any] = {}
+
+    async def fake_draft(**kwargs: Any) -> dict[str, Any]:
+        seen.update(kwargs)
+        return {"draft": {}}
+
+    monkeypatch.setattr("blumkin.providers.microsoft.chat_draft", fake_draft)
+    cfg = cast(Any, _cfg(tmp_path))
+    cfg.provider = ProviderKind.MICROSOFT
+    cfg.account_type = "organizational"
+    cfg.channel_scopes = cfg.channel_write_scopes = cfg.channel_edit_scopes = False
+    cfg.docs_scopes = False
+    asyncio.run(run_skill("chat.draft", {"user_id": _OID, "text": "hi"}, config=cfg))
+    assert seen["user_id"] == _OID

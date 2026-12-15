@@ -1608,7 +1608,7 @@ SKILLS: list[SkillSpec] = [
                 "name": "--chat-id",
                 "required": False,
                 "type": "string",
-                "note": "exactly one of --with or --chat-id",
+                "note": "exactly one of --with, --chat-id or --user-id",
             },
             {"name": "--text", "required": True, "type": "string"},
             {
