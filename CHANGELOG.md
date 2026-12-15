@@ -1,5 +1,24 @@
 # Changelog
 
+## [1.23.0](https://github.com/the-hcma/blumkin/compare/blumkin-v1.22.1...blumkin-v1.23.0) (2026-12-15)
+
+
+### Features
+
+* **auth:** print the sign-in URL and add a login_browser setting ([#992](https://github.com/the-hcma/blumkin/issues/992)) ([#1001](https://github.com/the-hcma/blumkin/issues/1001)) ([775a13c](https://github.com/the-hcma/blumkin/commit/775a13c845f199b3f73fe2a18a2c8a179b5ca4fc))
+* **browser:** allowed_links lets a task click declared record links … ([#999](https://github.com/the-hcma/blumkin/issues/999)) ([3fe51c8](https://github.com/the-hcma/blumkin/commit/3fe51c8a9e28f6b6e55a718cb3edb488e7e96340))
+* **browser:** per-task browser_args for launch, with a deny list ([#987](https://github.com/the-hcma/blumkin/issues/987)) ([#994](https://github.com/the-hcma/blumkin/issues/994)) ([c8e5794](https://github.com/the-hcma/blumkin/commit/c8e5794b27b992abb6093bdabf04e01edaacfe56))
+* **calendar:** --show-as on calendar create and update ([#989](https://github.com/the-hcma/blumkin/issues/989)) ([#998](https://github.com/the-hcma/blumkin/issues/998)) ([5945e11](https://github.com/the-hcma/blumkin/commit/5945e1141339ea336b403cd562de2c665860ef7c))
+* **chat:** chat draft --user-id starts a chat by directory object id… ([#1000](https://github.com/the-hcma/blumkin/issues/1000)) ([c47060d](https://github.com/the-hcma/blumkin/commit/c47060d4bf5ccbfb7ee7dd9eb71a980af5b82795))
+* **chat:** chat find matches a member by email or object id; --user-… ([#1004](https://github.com/the-hcma/blumkin/issues/1004)) ([ae1e8a7](https://github.com/the-hcma/blumkin/commit/ae1e8a70d0c346ef9f9ad4090286b387dee3b504))
+* **policy:** refuse a Teams text body with several bare links ([#986](https://github.com/the-hcma/blumkin/issues/986)) ([#988](https://github.com/the-hcma/blumkin/issues/988)) ([c50d571](https://github.com/the-hcma/blumkin/commit/c50d57177e428c93cc9321403a16739d4ed60acf))
+* **policy:** refuse bare URLs in html/markdown bodies; channel edit-… ([#997](https://github.com/the-hcma/blumkin/issues/997)) ([4c46fbb](https://github.com/the-hcma/blumkin/commit/4c46fbbfb1763c5404ab89d33d6544f3306bf169))
+
+
+### Bug Fixes
+
+* **auth:** say a scope was not consented instead of blaming the refre… ([#996](https://github.com/the-hcma/blumkin/issues/996)) ([98d592a](https://github.com/the-hcma/blumkin/commit/98d592ae5cce1fa0000fad1d94458fde259add3c))
+
 ## [1.22.1](https://github.com/the-hcma/blumkin/compare/blumkin-v1.22.0...blumkin-v1.22.1) (2026-12-14)
 
 
