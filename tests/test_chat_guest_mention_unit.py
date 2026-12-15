@@ -307,3 +307,40 @@ def test_two_people_with_one_name_stay_ambiguous_even_when_one_is_held_by_sign_i
     monkeypatch.setattr("blumkin.skills.chat._people_for_group", AsyncMock(return_value=people))
     with pytest.raises(ValueError, match="matches 2 members"):
         asyncio.run(chat_draft(with_name=["Gus", "Gus2"], text="hi @[Gus]", config=_cfg(tmp_path)))
+
+
+def test_an_outside_contact_is_the_guest_whose_sign_in_name_stands_for_its_address(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _use(
+        monkeypatch,
+        _client([_member("Gus", email=_GUEST_UPN, user_id=_GUEST_ID)]),
+    )
+    _chat(monkeypatch)
+    contact = {"display_name": "Gus", "email": "gus@partner.com"}
+    monkeypatch.setattr(
+        "blumkin.mentions.people_resolve",
+        AsyncMock(
+            return_value={"ambiguous": False, "matches": [contact], "person": contact, "query": {}}
+        ),
+    )
+    draft = asyncio.run(
+        chat_draft(chat_id="19:abc", text="hi @[gus@partner.com]", config=_cfg(tmp_path))
+    )
+    assert [m["user_id"] for m in draft["draft"]["mentions"]] == [_GUEST_ID]
+
+
+def test_an_outside_contact_is_not_a_guest_of_another_address(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _use(monkeypatch, _client([_member("Gus", email=_GUEST_UPN, user_id=_GUEST_ID)]))
+    _chat(monkeypatch)
+    contact = {"display_name": "Gus", "email": "gus@elsewhere.com"}
+    monkeypatch.setattr(
+        "blumkin.mentions.people_resolve",
+        AsyncMock(
+            return_value={"ambiguous": False, "matches": [contact], "person": contact, "query": {}}
+        ),
+    )
+    with pytest.raises(ValueError):
+        asyncio.run(chat_draft(chat_id="19:abc", text="hi @[Gus]", config=_cfg(tmp_path)))

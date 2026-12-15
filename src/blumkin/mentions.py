@@ -241,7 +241,8 @@ async def _from_members(
             )
             if address
         }
-        if str(member.get("email") or "").casefold() not in known:
+        held = str(member.get("email") or "")
+        if not known & {held.casefold(), *(a.casefold() for a in _guest_mail(held))}:
             raise refusal
     return member
 
