@@ -481,7 +481,14 @@ async def chat_draft(
                 me = await create_graph_client(cfg).me.get()
                 if str(getattr(me, "id", "") or "").lower() == uid.lower():
                     raise ValueError("--user-id is your own account; name the other person")
-                found = await chat_find(with_name=uid, config=cfg)
+                try:
+                    found = await chat_find(with_name=uid, config=cfg, exact_only=True)
+                except Exception as exc:
+                    if _is_reauth_error(exc):
+                        raise
+                    # Every chat unreadable (or the list refused): the chat is created, and
+                    # Teams returns the existing one-on-one chat if there is one.
+                    found = {"items": [], "partial": True, "skipped": 0}
                 found_partial = bool(found["partial"])
                 direct = [i for i in found["items"] if "oneonone" in str(i["chat_type"]).lower()]
                 if len(direct) > 1:
@@ -685,7 +692,9 @@ async def chat_find(
     *,
     with_name: str,
     config: BlumkinConfig | None = None,
+    exact_only: bool = False,
 ) -> dict[str, Any]:
+    """Chats whose members match ``with_name`` (``exact_only``: by exact email or id only)."""
     needle = with_name.strip().lower()
     if not needle:
         raise ValueError("--with requires a non-empty display name, email or object id")
@@ -729,7 +738,9 @@ async def chat_find(
             }
             for m in members
         )
-        if not by_key and not any(_name_matches(needle, name) for name in member_names):
+        if not by_key and (
+            exact_only or not any(_name_matches(needle, name) for name in member_names)
+        ):
             return None
         return {
             "chat_type": str(chat.chat_type) if chat.chat_type is not None else None,
