@@ -15,6 +15,7 @@ from msgraph.generated.models.body_type import BodyType
 from msgraph.generated.models.day_of_week import DayOfWeek
 from msgraph.generated.models.email_address import EmailAddress
 from msgraph.generated.models.event import Event
+from msgraph.generated.models.free_busy_status import FreeBusyStatus
 from msgraph.generated.models.item_body import ItemBody
 from msgraph.generated.models.location import Location
 from msgraph.generated.models.o_data_errors.o_data_error import ODataError
@@ -76,6 +77,8 @@ class Recurrence:
     until: date | None = None
 
 
+#: What ``--show-as`` accepts (Graph ``showAs``); Google maps only ``free`` and ``busy``.
+SHOW_AS_VALUES = ("free", "tentative", "busy", "oof", "working-elsewhere")
 _DEFAULT_DURATION = "30m"
 _DURATION_RE = re.compile(
     r"^(\d+)\s*(m|min|mins|h|hr|hrs|hour|hours|d|day|days|w|week|weeks)$", re.I
@@ -89,6 +92,14 @@ _GRAPH_DAY_OF_WEEK = {
     "TH": DayOfWeek.Thursday,
     "TU": DayOfWeek.Tuesday,
     "WE": DayOfWeek.Wednesday,
+}
+# --show-as value -> Graph FreeBusyStatus.
+_GRAPH_SHOW_AS = {
+    "busy": FreeBusyStatus.Busy,
+    "free": FreeBusyStatus.Free,
+    "oof": FreeBusyStatus.Oof,
+    "tentative": FreeBusyStatus.Tentative,
+    "working-elsewhere": FreeBusyStatus.WorkingElsewhere,
 }
 # Google caps a reminder lead time at four weeks; keep both providers to that bound.
 _MAX_REMINDER_MINUTES = 40320
@@ -215,6 +226,7 @@ async def calendar_create(
     location: str | None = None,
     recurrence: Recurrence | None = None,
     remind_email: str | None = None,
+    show_as: str | None = None,
     teams: bool = True,
     tz_name: str | None = None,
     config: BlumkinConfig | None = None,
@@ -227,6 +239,7 @@ async def calendar_create(
     """
     if not subject.strip():
         raise ValueError("--subject is required")
+    status = normalize_show_as(show_as)
     cfg = config or load_config()
     tz = ZoneInfo(tz_name or cfg.default_tz)
     body_content, graph_body_type = resolve_event_body(body, body_file, body_type)
@@ -253,6 +266,7 @@ async def calendar_create(
         is_all_day=all_day or None,
         location=Location(display_name=location) if location else None,
         recurrence=_graph_recurrence(recurrence, start) if recurrence is not None else None,
+        show_as=_GRAPH_SHOW_AS[status] if status else None,
         start=_to_graph_dtz(start),
         subject=subject.strip(),
     )
@@ -311,6 +325,7 @@ async def calendar_update(
     duration: str | None = None,
     end_raw: str | None = None,
     location: str | None = None,
+    show_as: str | None = None,
     start_raw: str | None = None,
     subject: str | None = None,
     teams: bool | None = None,
@@ -329,6 +344,7 @@ async def calendar_update(
         raise ValueError("--event-id is required")
     if end_raw is not None and duration is not None:
         raise ValueError("pass only one of --end or --duration")
+    status = normalize_show_as(show_as)
     cfg = config or load_config()
     tz = ZoneInfo(tz_name or cfg.default_tz)
     graph_body_type = BodyType.Text
@@ -376,6 +392,9 @@ async def calendar_update(
     if body_content is not None:
         patch.body = ItemBody(content=body_content, content_type=graph_body_type)
         touched = True
+    if status is not None:
+        patch.show_as = _GRAPH_SHOW_AS[status]
+        touched = True
     if with_emails is not None:
         patch.attendees = [
             Attendee(email_address=EmailAddress(address=email), type=AttendeeType.Required)
@@ -402,7 +421,7 @@ async def calendar_update(
     if not touched:
         raise ValueError(
             "nothing to update; pass at least one of --subject / --start / --duration / "
-            "--end / --location / --body / --with / --all-day / --teams"
+            "--end / --location / --body / --with / --all-day / --teams / --show-as"
         )
 
     try:
@@ -503,6 +522,31 @@ def format_update_human(payload: dict[str, Any]) -> list[str]:
     lines.append(f"  id={event.get('id')}")
     lines.extend(_booking_lines(payload))
     return lines
+
+
+def google_transparency(show_as: str | None) -> str | None:
+    """Google's ``transparency`` for ``--show-as``; a value it has no equivalent for is refused."""
+    status = normalize_show_as(show_as)
+    if status is None:
+        return None
+    if status == "free":
+        return "transparent"
+    if status == "busy":
+        return "opaque"
+    raise ValueError(
+        f"--show-as {status} is not available on Google Calendar, which has only free and busy; "
+        "use --show-as free or --show-as busy"
+    )
+
+
+def normalize_show_as(value: str | None) -> str | None:
+    """The canonical ``--show-as`` value, or ``None`` when it was not passed (issue #989)."""
+    if value is None:
+        return None
+    text = value.strip().lower().replace("_", "-")
+    if text not in SHOW_AS_VALUES:
+        raise ValueError(f"--show-as must be one of {', '.join(SHOW_AS_VALUES)}, got {value!r}")
+    return text
 
 
 def parse_duration(raw: str) -> timedelta:

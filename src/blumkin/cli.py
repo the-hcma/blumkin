@@ -303,6 +303,7 @@ from blumkin.skills.calendar import (
     format_view_human,
 )
 from blumkin.skills.calendar_writes import (
+    SHOW_AS_VALUES,
     format_cancel_human,
     format_create_human,
     format_remove_cancelled_human,
@@ -8918,6 +8919,14 @@ def calendar_remove_cancelled_cmd(
     help="Override one booking check by name (repeatable); only when the person says the "
     "slot is meant.",
 )
+@click.option(
+    "--show-as",
+    "show_as",
+    default=None,
+    type=click.Choice(SHOW_AS_VALUES, case_sensitive=False),
+    help="How the event shows on the calendar: free, tentative, busy, oof or working-elsewhere "
+    "(Google has only free and busy). Default: the provider's (busy).",
+)
 @click.option("--tz", "tz_flag", default=None, help="IANA timezone (default from config).")
 @click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
 @click.pass_context
@@ -8940,6 +8949,7 @@ def calendar_create_cmd(
     count: int | None,
     days: str | None,
     allow: tuple[str, ...],
+    show_as: str | None,
     tz_flag: str | None,
     as_json_flag: bool,
 ) -> None:
@@ -8974,6 +8984,7 @@ def calendar_create_cmd(
             "count": count,
             "days": days,
             "allow": list(allow),
+            "show_as": show_as,
             "tz": _tz_name(ctx, tz_flag),
         },
         human=format_create_human,
@@ -9032,6 +9043,14 @@ def calendar_create_cmd(
     "slot is meant.",
 )
 @click.option("--yes", "yes", is_flag=True, help="Confirm notify-others action.")
+@click.option(
+    "--show-as",
+    "show_as",
+    default=None,
+    type=click.Choice(SHOW_AS_VALUES, case_sensitive=False),
+    help="New status for how the event shows on the calendar: free, tentative, busy, oof or "
+    "working-elsewhere (Google has only free and busy). Omit to leave it as it is.",
+)
 @click.option("--tz", "tz_flag", default=None, help="IANA timezone (default from config).")
 @click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
 @click.pass_context
@@ -9051,6 +9070,7 @@ def calendar_update_cmd(
     with_emails: tuple[str, ...],
     teams: bool | None,
     allow: tuple[str, ...],
+    show_as: str | None,
     yes: bool,
     tz_flag: str | None,
     as_json_flag: bool,
@@ -9077,6 +9097,7 @@ def calendar_update_cmd(
             "with": list(with_emails) if with_emails else None,
             "no_teams": None if teams is None else not teams,
             "allow": list(allow),
+            "show_as": show_as,
             "tz": _tz_name(ctx, tz_flag),
             "yes": yes,
         },

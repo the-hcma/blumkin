@@ -40,7 +40,12 @@ from blumkin.skills import (
 )
 from blumkin.skills.calendar import parse_local_datetime
 from blumkin.skills.calendar_leave import leave_view
-from blumkin.skills.calendar_writes import parse_duration, parse_recurrence
+from blumkin.skills.calendar_writes import (
+    google_transparency,
+    normalize_show_as,
+    parse_duration,
+    parse_recurrence,
+)
 from blumkin.skills.docs_read import docs_read
 from blumkin.skills.errors import (
     ConsentRequiredError,
@@ -526,6 +531,7 @@ def _coerce(value: Any, *, arg: dict[str, Any], tz_name: str | None, config: Blu
 
 
 def _pp_calendar_create(kwargs: dict[str, Any], raw: dict[str, Any], config: BlumkinConfig) -> None:
+    _pp_show_as(kwargs, raw, config)
     repeat = raw.get("repeat")
     count, days, until = raw.get("count"), raw.get("days"), raw.get("until")
     raw_interval = raw.get("interval")
@@ -566,6 +572,16 @@ def _pp_auto_reply(kwargs: dict[str, Any], raw: dict[str, Any], config: BlumkinC
         )
 
 
+def _pp_show_as(kwargs: dict[str, Any], raw: dict[str, Any], config: BlumkinConfig) -> None:
+    """Refuse a ``--show-as`` the provider cannot honor before the booking guard reads anything."""
+    if kwargs.get("show_as") is None:
+        return
+    if config.provider is ProviderKind.GOOGLE:
+        google_transparency(kwargs["show_as"])
+    else:
+        normalize_show_as(kwargs["show_as"])
+
+
 def _pp_tasks_delete(
     kwargs: dict[str, Any], arguments: dict[str, Any], _config: BlumkinConfig
 ) -> None:
@@ -580,6 +596,7 @@ _PREPROCESSORS: dict[str, Callable[[dict[str, Any], dict[str, Any], BlumkinConfi
     "calendar.create": _pp_calendar_create,
     "calendar.decline": _pp_rsvp,
     "calendar.tentative": _pp_rsvp,
+    "calendar.update": _pp_show_as,
     "mail.auto-reply": _pp_auto_reply,
     "tasks.delete": _pp_tasks_delete,
 }

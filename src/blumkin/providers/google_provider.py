@@ -155,6 +155,7 @@ class GoogleWorkspaceProvider:
         location: str | None = None,
         recurrence: Recurrence | None = None,
         remind_email: str | None = None,
+        show_as: str | None = None,
         teams: bool = True,
         tz_name: str | None = None,
     ) -> dict[str, Any]:
@@ -170,6 +171,7 @@ class GoogleWorkspaceProvider:
             location=location,
             recurrence=recurrence,
             remind_email=remind_email,
+            show_as=show_as,
             tz_name=tz_name,
             config=self._config,
         )
@@ -262,6 +264,7 @@ class GoogleWorkspaceProvider:
         duration: str | None = None,
         end_raw: str | None = None,
         location: str | None = None,
+        show_as: str | None = None,
         start_raw: str | None = None,
         subject: str | None = None,
         teams: bool | None = None,
@@ -278,6 +281,7 @@ class GoogleWorkspaceProvider:
             duration=duration,
             end_raw=end_raw,
             location=location,
+            show_as=show_as,
             start_raw=start_raw,
             subject=subject,
             teams=teams,

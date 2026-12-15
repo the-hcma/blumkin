@@ -502,6 +502,17 @@ SKILLS: list[SkillSpec] = [
                 ),
             },
             {
+                "name": "--show-as",
+                "required": False,
+                "type": "enum",
+                "values": ["free", "tentative", "busy", "oof", "working-elsewhere"],
+                "note": (
+                    "how the event shows on the calendar; an all-day PTO event shared with a "
+                    "team list should be free. Google has only free and busy and refuses the "
+                    "rest"
+                ),
+            },
+            {
                 "name": "--repeat",
                 "required": False,
                 "type": "enum",
@@ -741,6 +752,17 @@ SKILLS: list[SkillSpec] = [
                 "note": (
                     "override one booking check by name (weekend, holiday, hours, busy, "
                     "exclusion); only when the person says the slot is meant, never on your own"
+                ),
+            },
+            {
+                "name": "--show-as",
+                "required": False,
+                "type": "enum",
+                "values": ["free", "tentative", "busy", "oof", "working-elsewhere"],
+                "note": (
+                    "how the event shows on the calendar; an all-day PTO event shared with a "
+                    "team list should be free. Google has only free and busy and refuses the "
+                    "rest"
                 ),
             },
             {

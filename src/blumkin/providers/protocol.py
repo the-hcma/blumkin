@@ -88,6 +88,7 @@ class WorkspaceProvider(Protocol):
         location: str | None = None,
         recurrence: Recurrence | None = None,
         remind_email: str | None = None,
+        show_as: str | None = None,
         teams: bool = True,
         tz_name: str | None = None,
     ) -> dict[str, Any]: ...
@@ -148,6 +149,7 @@ class WorkspaceProvider(Protocol):
         duration: str | None = None,
         end_raw: str | None = None,
         location: str | None = None,
+        show_as: str | None = None,
         start_raw: str | None = None,
         subject: str | None = None,
         teams: bool | None = None,
