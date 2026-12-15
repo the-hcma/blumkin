@@ -141,7 +141,8 @@ BLUMKIN_NONINTERACTIVE=1 and use `auth refresh` instead.
 
 Microsoft profiles also print the sign-in address with the account it expects, to paste into
 the right browser profile, and a `login_browser` command in config.toml opens the page there
-instead of the default browser. A Google profile prints its own address and never uses `login_browser`.
+instead of the default browser. A Google profile prints its own address and never uses
+`login_browser`.
 
 Google: if the stored grant is missing a scope this build needs, this
 automatically re-opens the consent screen (a warning names the gap first) -
