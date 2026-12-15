@@ -796,7 +796,7 @@ def test_doctor_warns_when_the_login_browser_program_is_not_found(
 
 def test_doctor_is_quiet_when_the_login_browser_program_exists(tmp_path: Path, monkeypatch) -> None:
     (tmp_path / "config.toml").write_text(
-        _CONFIG + f'login_browser = ["{sys.executable}", "{{url}}"]\n'
+        _CONFIG + "login_browser = [" + json.dumps(sys.executable) + ', "{url}"]\n'
     )
     monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
     monkeypatch.setattr(cli, "macos_keychain_missing", lambda cfg: False)

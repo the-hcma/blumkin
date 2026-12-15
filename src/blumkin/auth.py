@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import webbrowser
 from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime
@@ -288,6 +289,9 @@ def _launch_login_browser(argv: list[str]) -> bool:
         return True
 
 
+_GOOGLE_LOGIN_BROWSER_LOCK = threading.Lock()
+
+
 @contextlib.contextmanager
 def google_login_browser(config: BlumkinConfig) -> Iterator[str | None]:
     """Offer the `login_browser` command to Google's consent flow, for the duration of the block.
@@ -309,7 +313,8 @@ def google_login_browser(config: BlumkinConfig) -> Iterator[str | None]:
 
     class _LoginBrowser(webbrowser.BaseBrowser):
         def open(self, url: str, new: int = 0, autoraise: bool = True) -> bool:
-            print(f"Sign-in page (sign in as {account}): {url}", file=sys.stderr)
+            # The consent prompt already shows the address as a short link: name the account only.
+            print(f"Sign in as {account} in the browser that opens.", file=sys.stderr)
             if _launch_login_browser([url if item == "{url}" else item for item in argv]):
                 return True
             print("login_browser did not open the page; using the default browser", file=sys.stderr)
@@ -320,11 +325,15 @@ def google_login_browser(config: BlumkinConfig) -> Iterator[str | None]:
     def get(using: str | None = None) -> Any:
         return browser if using == name else original_get(using)
 
-    webbrowser.get = get
-    try:
-        yield name
-    finally:
-        webbrowser.get = original_get
+    with (
+        _GOOGLE_LOGIN_BROWSER_LOCK
+    ):  # consent attempts never overlap, so the swap is undone in order
+        original_get = webbrowser.get
+        webbrowser.get = get
+        try:
+            yield name
+        finally:
+            webbrowser.get = original_get
 
 
 @contextlib.contextmanager
