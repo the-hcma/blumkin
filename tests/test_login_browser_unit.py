@@ -195,3 +195,76 @@ def test_a_stale_record_prompt_inside_get_token_also_goes_through_the_sign_in_pa
     ):
         create_credential(allow_interactive=True)
     assert wrapped == [True]
+
+
+def test_google_gets_no_browser_when_login_browser_is_unset() -> None:
+    from blumkin.auth import google_login_browser
+
+    assert google_login_browser(_cfg(login_browser=())) is None
+
+
+def test_google_opens_the_consent_page_through_login_browser(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from blumkin.auth import google_login_browser
+
+    calls: list[list[str]] = []
+
+    class Proc:
+        def __init__(self, argv: list[str], **kwargs: Any) -> None:
+            calls.append(argv)
+
+        def wait(self, timeout: float) -> int:
+            return 0
+
+    monkeypatch.setattr(subprocess, "Popen", Proc)
+    name = google_login_browser(_cfg(login_browser=("edge", "--profile=P", "{url}")))
+    assert name
+    assert webbrowser.get(name).open(_URL, new=1, autoraise=True) is True
+    assert calls == [["edge", "--profile=P", _URL]]
+
+
+def test_google_falls_back_to_the_default_when_login_browser_fails(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from blumkin.auth import google_login_browser
+
+    def boom(*a: Any, **k: Any) -> Any:
+        raise FileNotFoundError("nope")
+
+    monkeypatch.setattr(subprocess, "Popen", boom)
+    default: list[str] = []
+    monkeypatch.setattr(webbrowser, "open", lambda url, *a, **k: default.append(url) or True)
+    name = google_login_browser(_cfg(login_browser=("nope", "{url}")))
+    assert name
+    assert webbrowser.get(name).open(_URL, new=1, autoraise=True) is True
+    assert default == [_URL]
+    assert "login_browser" in capsys.readouterr().err
+
+
+def test_the_google_consent_flow_is_given_the_login_browser(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    from unittest.mock import MagicMock, patch
+
+    from google.oauth2.credentials import Credentials
+
+    from blumkin.providers import google_auth
+
+    flow = MagicMock()
+    flow.run_local_server.return_value = Credentials(token="t")
+    cfg = _cfg(login_browser=("edge", "{url}"))
+    with (
+        patch.object(google_auth, "_client_config", return_value={}),
+        patch.object(google_auth.InstalledAppFlow, "from_client_config", return_value=flow),
+    ):
+        google_auth._consent_once(cfg, force_consent=False)
+    assert flow.run_local_server.call_args.kwargs["browser"]
+    flow.reset_mock()
+    cfg2 = _cfg(login_browser=())
+    with (
+        patch.object(google_auth, "_client_config", return_value={}),
+        patch.object(google_auth.InstalledAppFlow, "from_client_config", return_value=flow),
+    ):
+        google_auth._consent_once(cfg2, force_consent=False)
+    assert flow.run_local_server.call_args.kwargs["browser"] is None

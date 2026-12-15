@@ -19,6 +19,7 @@ from blumkin.auth import (
     AuthTransientError,
     MissingScopeError,
     format_scope_gap,
+    google_login_browser,
     interactive_auth_allowed,
 )
 from blumkin.config import BlumkinConfig, google_oauth_installed_client, load_config
@@ -487,6 +488,7 @@ def _consent_once(cfg: BlumkinConfig, *, force_consent: bool) -> Credentials:
         port=0,
         authorization_url_params=url_params,
         authorization_prompt_message=_authorization_prompt_message(),
+        browser=google_login_browser(cfg),
     )
     if not isinstance(creds, Credentials):
         raise TypeError("expected google.oauth2.credentials.Credentials from InstalledAppFlow")

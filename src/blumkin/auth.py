@@ -288,6 +288,32 @@ def _launch_login_browser(argv: list[str]) -> bool:
         return True
 
 
+def google_login_browser(config: BlumkinConfig) -> str | None:
+    """Register the `login_browser` command as a `webbrowser` browser for Google's consent flow.
+
+    Returns the name to hand to ``run_local_server(browser=...)``, or None when the setting is
+    unset (the system default is used). The address is printed with the expected account, and a
+    command that fails or is missing falls back to the system default, as for Microsoft.
+    """
+    argv: tuple[str, ...] = config.login_browser
+    if not argv:
+        return None
+    account = getattr(config, "email", "") or "the account for this profile"
+    default_open = webbrowser.open
+
+    class _LoginBrowser(webbrowser.BaseBrowser):
+        def open(self, url: str, new: int = 0, autoraise: bool = True) -> bool:
+            print(f"Sign-in page (sign in as {account}): {url}", file=sys.stderr)
+            if _launch_login_browser([url if item == "{url}" else item for item in argv]):
+                return True
+            print("login_browser did not open the page; using the default browser", file=sys.stderr)
+            return bool(default_open(url, new, autoraise))
+
+    name = "blumkin-login-browser"
+    webbrowser.register(name, None, _LoginBrowser(name), preferred=False)
+    return name
+
+
 @contextlib.contextmanager
 def sign_in_page(config: BlumkinConfig) -> Iterator[None]:
     """While the interactive login runs, print the sign-in address and honor `login_browser`.

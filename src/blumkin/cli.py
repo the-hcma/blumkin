@@ -7678,6 +7678,11 @@ def doctor(ctx: click.Context, as_json_flag: bool) -> None:
     # non-interactive agent shell; it only means secrets fall back to the file, which
     # `doctor` should surface, not block on (issue #308).
     warnings: list[str] = []
+    if cfg.login_browser and shutil.which(cfg.login_browser[0]) is None:
+        warnings.append(
+            f"login_browser program {cfg.login_browser[0]!r} was not found, so sign-in falls back "
+            "to the system default browser - fix the path in config.toml or remove the setting"
+        )
     if macos_keychain_missing(cfg):
         warnings.append(
             "macOS Keychain support (`keyring`) is missing or unreachable — tokens are "
