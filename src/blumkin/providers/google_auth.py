@@ -19,6 +19,7 @@ from blumkin.auth import (
     AuthTransientError,
     MissingScopeError,
     format_scope_gap,
+    google_login_browser,
     interactive_auth_allowed,
 )
 from blumkin.config import BlumkinConfig, google_oauth_installed_client, load_config
@@ -483,11 +484,13 @@ def _consent_once(cfg: BlumkinConfig, *, force_consent: bool) -> Credentials:
     """Run the browser consent flow exactly once; let a partial-grant Warning propagate."""
     flow = InstalledAppFlow.from_client_config(_client_config(cfg), scopes=sorted(GOOGLE_SCOPES))
     url_params = {"prompt": "consent"} if force_consent else None
-    creds = flow.run_local_server(
-        port=0,
-        authorization_url_params=url_params,
-        authorization_prompt_message=_authorization_prompt_message(),
-    )
+    with google_login_browser(cfg) as browser:
+        creds = flow.run_local_server(
+            port=0,
+            authorization_url_params=url_params,
+            authorization_prompt_message=_authorization_prompt_message(),
+            browser=browser,
+        )
     if not isinstance(creds, Credentials):
         raise TypeError("expected google.oauth2.credentials.Credentials from InstalledAppFlow")
     return creds

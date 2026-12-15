@@ -950,6 +950,7 @@ def test_get_credentials_runs_browser_when_scopes_are_incomplete(tmp_path: Path)
         port=0,
         authorization_url_params={"prompt": "consent"},
         authorization_prompt_message=ANY,
+        browser=None,
     )
     # The consent prompt keeps the library's `{url}` placeholder so the long
     # authorization URL can render as an OSC 8 hyperlink on a TTY (#233).

@@ -778,3 +778,28 @@ def test_doctor_lists_the_optional_extras(tmp_path: Path, monkeypatch) -> None:
         as_text.stdout
     )
     assert "extra: xlsx installed - unlocks spreadsheets" in as_text.stdout
+
+
+def test_doctor_warns_when_the_login_browser_program_is_not_found(
+    tmp_path: Path, monkeypatch
+) -> None:
+    (tmp_path / "config.toml").write_text(
+        _CONFIG + 'login_browser = ["no-such-browser-program", "{url}"]\n'
+    )
+    monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(cli, "macos_keychain_missing", lambda cfg: False)
+    with patch("blumkin.cli._workspace", return_value=_provider()):
+        result = CliRunner().invoke(main, ["doctor", "--json"])
+    payload = json.loads(result.stdout)
+    assert any("login_browser" in w and "no-such-browser-program" in w for w in payload["warnings"])
+
+
+def test_doctor_is_quiet_when_the_login_browser_program_exists(tmp_path: Path, monkeypatch) -> None:
+    (tmp_path / "config.toml").write_text(
+        _CONFIG + "login_browser = [" + json.dumps(sys.executable) + ', "{url}"]\n'
+    )
+    monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(cli, "macos_keychain_missing", lambda cfg: False)
+    with patch("blumkin.cli._workspace", return_value=_provider()):
+        result = CliRunner().invoke(main, ["doctor", "--json"])
+    assert json.loads(result.stdout)["warnings"] == []

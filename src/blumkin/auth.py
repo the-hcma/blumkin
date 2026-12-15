@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import webbrowser
 from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime
@@ -286,6 +287,53 @@ def _launch_login_browser(argv: list[str]) -> bool:
         return proc.wait(timeout=5) == 0
     except subprocess.TimeoutExpired:
         return True
+
+
+_GOOGLE_LOGIN_BROWSER_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def google_login_browser(config: BlumkinConfig) -> Iterator[str | None]:
+    """Offer the `login_browser` command to Google's consent flow, for the duration of the block.
+
+    Yields the name to hand to ``run_local_server(browser=...)``, or None when the setting is
+    unset (the system default is used). ``webbrowser.get`` is swapped for the block only, so
+    nothing stays in the module's global browser registry (no leftovers, no fallback loop). The
+    address is printed with the expected account, and a command that fails or is missing falls
+    back to the system default, as for Microsoft.
+    """
+    argv: tuple[str, ...] = config.login_browser
+    if not argv:
+        yield None
+        return
+    account = getattr(config, "email", "") or "the account for this profile"
+    default_open = webbrowser.open
+    original_get = webbrowser.get
+    name = "blumkin-login-browser"
+
+    class _LoginBrowser(webbrowser.BaseBrowser):
+        def open(self, url: str, new: int = 0, autoraise: bool = True) -> bool:
+            # The consent prompt already shows the address as a short link: name the account only.
+            print(f"Sign in as {account} in the browser that opens.", file=sys.stderr)
+            if _launch_login_browser([url if item == "{url}" else item for item in argv]):
+                return True
+            print("login_browser did not open the page; using the default browser", file=sys.stderr)
+            return bool(default_open(url, new, autoraise))
+
+    browser = _LoginBrowser(name)
+
+    def get(using: str | None = None) -> Any:
+        return browser if using == name else original_get(using)
+
+    with (
+        _GOOGLE_LOGIN_BROWSER_LOCK
+    ):  # consent attempts never overlap, so the swap is undone in order
+        original_get = webbrowser.get
+        webbrowser.get = get
+        try:
+            yield name
+        finally:
+            webbrowser.get = original_get
 
 
 @contextlib.contextmanager
