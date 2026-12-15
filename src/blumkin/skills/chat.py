@@ -642,11 +642,14 @@ def _members_for_target(
 
     async def known() -> list[dict[str, Any]]:
         # A mention needs the account's object id; a person held by sign-in name (the directory
-        # was not read) is left out rather than offered under an id that would fail at send.
+        # was not read) has none: they still count for ambiguity but are never the one chosen.
         return [
-            {"display_name": p["display_name"], "email": p.get("email"), "id": p["user"]}
+            {
+                "display_name": p["display_name"],
+                "email": p.get("email"),
+                "id": p["user"] if _OBJECT_ID.fullmatch(str(p["user"])) else None,
+            }
             for p in people
-            if _OBJECT_ID.fullmatch(str(p["user"]))
         ]
 
     return known

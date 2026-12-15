@@ -270,3 +270,40 @@ def test_an_expired_sign_in_while_reading_the_members_stays_an_auth_error(
         asyncio.run(
             chat_draft(chat_id="19:abc", text="hi @[gus@partner.com]", config=_cfg(tmp_path))
         )
+
+
+def test_a_guest_with_no_mail_is_mentioned_by_the_address_their_sign_in_name_stands_for(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    client = _client([])
+    client.users.by_user_id.return_value.get = AsyncMock(
+        return_value=SimpleNamespace(
+            id=_GUEST_ID,
+            user_type="Guest",
+            display_name="Gus",
+            mail=None,
+            user_principal_name=_GUEST_UPN,
+        )
+    )
+    _use(monkeypatch, client)
+    monkeypatch.setattr(
+        "blumkin.skills.chat.chat_find",
+        AsyncMock(return_value={"items": [], "partial": False, "skipped": 0}),
+    )
+    draft = asyncio.run(
+        chat_draft(user_id=_GUEST_ID, text="hi @[gus@partner.com]", config=_cfg(tmp_path))
+    )
+    assert [m["user_id"] for m in draft["draft"]["mentions"]] == [_GUEST_ID]
+
+
+def test_two_people_with_one_name_stay_ambiguous_even_when_one_is_held_by_sign_in_name(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    people = [
+        {"display_name": "Gus", "email": "gus@a.com", "role": "guest", "user": _GUEST_ID},
+        {"display_name": "Gus", "email": "gus@b.com", "role": "owner", "user": "gus@b.com"},
+    ]
+    _use(monkeypatch, _client([]))
+    monkeypatch.setattr("blumkin.skills.chat._people_for_group", AsyncMock(return_value=people))
+    with pytest.raises((ValueError, LookupError)):
+        asyncio.run(chat_draft(with_name=["Gus", "Gus2"], text="hi @[Gus]", config=_cfg(tmp_path)))

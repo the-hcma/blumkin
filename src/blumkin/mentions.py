@@ -262,19 +262,24 @@ def _member_mention(name: str, members: list[dict[str, Any]]) -> dict[str, Any] 
     that match fail closed with their addresses listed. A member with no account id is skipped.
     """
     wanted = {name.casefold(), *_guest_mail(name)}
+    # A guest's address may be held as their sign-in name, which stands for a mail address.
     matches = [
         member
         for member in members
-        if member.get("id")
-        and (
-            str(member.get("display_name") or "").casefold() in wanted
-            or str(member.get("email") or "").casefold() in wanted
-        )
+        if str(member.get("display_name") or "").casefold() in wanted
+        or str(member.get("email") or "").casefold() in wanted
+        or wanted & {a.casefold() for a in _guest_mail(str(member.get("email") or ""))}
     ]
     if not matches:
         return None
-    # A shared channel lists one row per membership path, so one account can appear twice.
-    matches = list({str(member["id"]): member for member in matches}.values())
+    # A shared channel lists one row per membership path, so one account can appear twice; a
+    # member with no account id still counts for ambiguity, and is never the one selected.
+    matches = list(
+        {
+            str(member.get("id") or f"x:{member.get('display_name')}:{member.get('email')}"): member
+            for member in matches
+        }.values()
+    )
     if len(matches) > 1:
         listed = ", ".join(f"{m.get('display_name')} <{m.get('email')}>" for m in matches)
         raise ValueError(
@@ -282,6 +287,8 @@ def _member_mention(name: str, members: list[dict[str, Any]]) -> dict[str, Any] 
             f"@[address@example.com], of one of: {listed}"
         )
     member = matches[0]
+    if not member.get("id"):
+        return None
     return {
         "display_name": str(member.get("display_name") or name),
         "email": member.get("email"),
