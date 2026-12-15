@@ -200,7 +200,8 @@ def test_a_stale_record_prompt_inside_get_token_also_goes_through_the_sign_in_pa
 def test_google_gets_no_browser_when_login_browser_is_unset() -> None:
     from blumkin.auth import google_login_browser
 
-    assert google_login_browser(_cfg(login_browser=())) is None
+    with google_login_browser(_cfg(login_browser=())) as name:
+        assert name is None
 
 
 def test_google_opens_the_consent_page_through_login_browser(
@@ -218,10 +219,12 @@ def test_google_opens_the_consent_page_through_login_browser(
             return 0
 
     monkeypatch.setattr(subprocess, "Popen", Proc)
-    name = google_login_browser(_cfg(login_browser=("edge", "--profile=P", "{url}")))
-    assert name
-    assert webbrowser.get(name).open(_URL, new=1, autoraise=True) is True
+    original_get = webbrowser.get
+    with google_login_browser(_cfg(login_browser=("edge", "--profile=P", "{url}"))) as name:
+        assert name
+        assert webbrowser.get(name).open(_URL, new=1, autoraise=True) is True
     assert calls == [["edge", "--profile=P", _URL]]
+    assert webbrowser.get is original_get
 
 
 def test_google_falls_back_to_the_default_when_login_browser_fails(
@@ -235,11 +238,21 @@ def test_google_falls_back_to_the_default_when_login_browser_fails(
     monkeypatch.setattr(subprocess, "Popen", boom)
     default: list[str] = []
     monkeypatch.setattr(webbrowser, "open", lambda url, *a, **k: default.append(url) or True)
-    name = google_login_browser(_cfg(login_browser=("nope", "{url}")))
-    assert name
-    assert webbrowser.get(name).open(_URL, new=1, autoraise=True) is True
+    with google_login_browser(_cfg(login_browser=("nope", "{url}"))) as name:
+        assert name
+        assert webbrowser.get(name).open(_URL, new=1, autoraise=True) is True
     assert default == [_URL]
     assert "login_browser" in capsys.readouterr().err
+
+
+def test_google_login_browser_leaves_nothing_registered() -> None:
+    from blumkin.auth import google_login_browser
+
+    before = list(getattr(webbrowser, "_tryorder", None) or [])
+    with google_login_browser(_cfg(login_browser=("a", "{url}"))):
+        pass
+    assert list(getattr(webbrowser, "_tryorder", None) or []) == before
+    assert "blumkin-login-browser" not in (getattr(webbrowser, "_browsers", {}) or {})
 
 
 def test_the_google_consent_flow_is_given_the_login_browser(
@@ -268,29 +281,3 @@ def test_the_google_consent_flow_is_given_the_login_browser(
     ):
         google_auth._consent_once(cfg2, force_consent=False)
     assert flow.run_local_server.call_args.kwargs["browser"] is None
-
-
-def test_google_fallback_does_not_recurse_when_no_default_browser_works(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from blumkin.auth import google_login_browser
-
-    def boom(*a: Any, **k: Any) -> Any:
-        raise FileNotFoundError("nope")
-
-    monkeypatch.setattr(subprocess, "Popen", boom)
-    monkeypatch.setattr(webbrowser, "_tryorder", [], raising=False)
-    name = google_login_browser(_cfg(login_browser=("nope", "{url}")))
-    assert name
-    browser = webbrowser.get(name)
-    # The default lookup walks the registry, which holds this controller: it must decline.
-    monkeypatch.setattr(webbrowser, "open", lambda url, new=0, autoraise=True: browser.open(url))
-    assert browser.open(_URL) is False
-
-
-def test_two_google_attempts_get_their_own_browser_names() -> None:
-    from blumkin.auth import google_login_browser
-
-    a = google_login_browser(_cfg(login_browser=("a", "{url}")))
-    b = google_login_browser(_cfg(login_browser=("b", "{url}")))
-    assert a and b and a != b

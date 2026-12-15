@@ -8,7 +8,6 @@ import json
 import os
 import subprocess
 import sys
-import uuid
 import webbrowser
 from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime
@@ -289,39 +288,43 @@ def _launch_login_browser(argv: list[str]) -> bool:
         return True
 
 
-def google_login_browser(config: BlumkinConfig) -> str | None:
-    """Register the `login_browser` command as a `webbrowser` browser for Google's consent flow.
+@contextlib.contextmanager
+def google_login_browser(config: BlumkinConfig) -> Iterator[str | None]:
+    """Offer the `login_browser` command to Google's consent flow, for the duration of the block.
 
-    Returns the name to hand to ``run_local_server(browser=...)``, or None when the setting is
-    unset (the system default is used). The address is printed with the expected account, and a
-    command that fails or is missing falls back to the system default, as for Microsoft.
+    Yields the name to hand to ``run_local_server(browser=...)``, or None when the setting is
+    unset (the system default is used). ``webbrowser.get`` is swapped for the block only, so
+    nothing stays in the module's global browser registry (no leftovers, no fallback loop). The
+    address is printed with the expected account, and a command that fails or is missing falls
+    back to the system default, as for Microsoft.
     """
     argv: tuple[str, ...] = config.login_browser
     if not argv:
-        return None
+        yield None
+        return
     account = getattr(config, "email", "") or "the account for this profile"
     default_open = webbrowser.open
-
-    falling_back = False
+    original_get = webbrowser.get
+    name = "blumkin-login-browser"
 
     class _LoginBrowser(webbrowser.BaseBrowser):
         def open(self, url: str, new: int = 0, autoraise: bool = True) -> bool:
-            nonlocal falling_back
-            if falling_back:  # the default lookup reached this controller again: decline
-                return False
             print(f"Sign-in page (sign in as {account}): {url}", file=sys.stderr)
             if _launch_login_browser([url if item == "{url}" else item for item in argv]):
                 return True
             print("login_browser did not open the page; using the default browser", file=sys.stderr)
-            falling_back = True
-            try:
-                return bool(default_open(url, new, autoraise))
-            finally:
-                falling_back = False
+            return bool(default_open(url, new, autoraise))
 
-    name = f"blumkin-login-browser-{uuid.uuid4().hex}"  # one per call: attempts never share it
-    webbrowser.register(name, None, _LoginBrowser(name), preferred=False)
-    return name
+    browser = _LoginBrowser(name)
+
+    def get(using: str | None = None) -> Any:
+        return browser if using == name else original_get(using)
+
+    webbrowser.get = get
+    try:
+        yield name
+    finally:
+        webbrowser.get = original_get
 
 
 @contextlib.contextmanager
