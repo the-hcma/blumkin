@@ -63,6 +63,7 @@ from blumkin.config import BlumkinConfig, load_config
 from blumkin.graph import create_graph_client, failed_before_send, request_config, single_attempt
 from blumkin.mentions import (
     MembersLoader,
+    MembersUnavailable,
     bare_at_warnings,
     finish,
     graph_mentions,
@@ -389,6 +390,52 @@ async def _compose_with_mentions(
     return content, kind, entities, warnings
 
 
+def _chat_members_loader(chat_id: str, *, config: BlumkinConfig) -> MembersLoader:
+    """A reader of an existing chat's members for mentions (issue #985); the result is kept.
+
+    Needs only Chat.Read, which listing chats already holds. A guest is in this list although
+    the directory search never returns them. A failed read raises ``MembersUnavailable`` so the
+    mention keeps the directory's own error with the reason added.
+    """
+    cache: list[list[dict[str, Any]] | MembersUnavailable] = []
+
+    async def read() -> list[dict[str, Any]]:
+        client = create_graph_client(config)
+        try:
+            api = client.me.chats.by_chat_id(chat_id).members
+            rows = await _collect_pages(
+                await api.get(),
+                lambda url: client.me.chats.by_chat_id(chat_id).members.with_url(url).get(),
+            )
+        except Exception as err:
+            if _is_reauth_error(err):
+                raise
+            raise MembersUnavailable(
+                "the members of this chat could not be read, so a guest could not be matched"
+            ) from err
+        return [
+            {
+                "display_name": getattr(row, "display_name", None),
+                "email": getattr(row, "email", None),
+                "id": getattr(row, "user_id", None),
+            }
+            for row in rows
+        ]
+
+    async def load() -> list[dict[str, Any]]:
+        if not cache:
+            try:
+                cache.append(await read())
+            except MembersUnavailable as err:
+                cache.append(err)
+        outcome = cache[0]
+        if isinstance(outcome, MembersUnavailable):
+            raise outcome
+        return outcome
+
+    return load
+
+
 def _chat_item_body(draft: dict[str, Any], *, config: BlumkinConfig) -> ItemBody:
     """The Graph body for a stored draft, revalidated: HTML for a formatted one.
 
@@ -455,8 +502,13 @@ async def chat_draft(
         raise ValueError("--chat-id cannot be combined with several --with")
     if not group and (topic or "").strip():
         raise ValueError("--topic only applies to a group chat (two or more --with)")
-    body_text, kind, mentions, warnings = await _compose_with_mentions(
-        text, body_type, config=cfg, mass_targets=None
+    # A body with no mention is composed (and refused, if bad) before any lookup; one with
+    # mentions waits for the chat, so a mention can be matched against its members.
+    has_mentions = bool(mention_names(text, is_markdown(body_type)))
+    body_text, kind, mentions, warnings = (
+        ("", "text", [], [])
+        if has_mentions
+        else await _compose_with_mentions(text, body_type, config=cfg, mass_targets=None)
     )
     new_chat: dict[str, Any] | None = None
     partial_lookup = False
@@ -513,6 +565,14 @@ async def chat_draft(
             chat = {"chat_type": "oneOnOne", "id": None, "members": [person["display_name"]]}
             target_id, partial, skipped = None, False, 0
             new_chat = person
+    if has_mentions:
+        body_text, kind, mentions, warnings = await _compose_with_mentions(
+            text,
+            body_type,
+            config=cfg,
+            mass_targets=None,
+            members=_members_for_target(target_id, new_chat, new_group, config=cfg),
+        )
     warnings = [*warnings, *_membership_problems(chat, mentions)]
     if new_chat is not None and partial_lookup:
         warnings.append(
@@ -564,6 +624,35 @@ async def chat_draft(
         "skipped": skipped,
         "warnings": warnings,
     }
+
+
+def _members_for_target(
+    chat_id: str | None,
+    new_chat: dict[str, Any] | None,
+    new_group: dict[str, Any] | None,
+    *,
+    config: BlumkinConfig,
+) -> MembersLoader | None:
+    """Who a mention may name: the members of the chat, or the people a new chat will hold."""
+    if chat_id:
+        return _chat_members_loader(chat_id, config=config)
+    people = [new_chat] if new_chat is not None else list((new_group or {}).get("members") or [])
+    if not people:
+        return None
+
+    async def known() -> list[dict[str, Any]]:
+        # A mention needs the account's object id; a person held by sign-in name (the directory
+        # was not read) has none: they still count for ambiguity but are never the one chosen.
+        return [
+            {
+                "display_name": p["display_name"],
+                "email": p.get("email"),
+                "id": p["user"] if _OBJECT_ID.fullmatch(str(p["user"])) else None,
+            }
+            for p in people
+        ]
+
+    return known
 
 
 def _membership_problems(chat: dict[str, Any], mentions: list[dict[str, Any]]) -> list[str]:

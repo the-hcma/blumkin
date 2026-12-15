@@ -219,7 +219,8 @@ async def _from_members(
     directory account): a guest on the team may still be that person. ``refusal`` is raised when
     the members cannot be read (with the reason added, so a typo is not reported as a scope
     problem) or hold no exact match. When the directory found an outside ``contact``, the member
-    is that person only if its email is one of the contact's addresses: a guest who merely
+    is that person only if its email (or the address its guest sign-in name stands for) is one of
+    the contact's addresses: a guest who merely
     shares the name is a different identity, so the mention is refused and the exact email asked
     for.
     """
@@ -241,7 +242,8 @@ async def _from_members(
             )
             if address
         }
-        if str(member.get("email") or "").casefold() not in known:
+        held = str(member.get("email") or "")
+        if not known & {held.casefold(), *(a.casefold() for a in _guest_mail(held))}:
             raise refusal
     return member
 
@@ -259,22 +261,28 @@ def _member_mention(name: str, members: list[dict[str, Any]]) -> dict[str, Any] 
     """The one member a name, an email or a guest's sign-in name points at, else None.
 
     Exact matches only (case ignored), so a mention never lands on a near miss; two accounts
-    that match fail closed with their addresses listed. A member with no account id is skipped.
+    that match fail closed with their addresses listed. A member with no account id counts toward
+    ambiguity but is never the one selected (None is returned when it is the only match).
     """
     wanted = {name.casefold(), *_guest_mail(name)}
+    # A guest's address may be held as their sign-in name, which stands for a mail address.
     matches = [
         member
         for member in members
-        if member.get("id")
-        and (
-            str(member.get("display_name") or "").casefold() in wanted
-            or str(member.get("email") or "").casefold() in wanted
-        )
+        if str(member.get("display_name") or "").casefold() in wanted
+        or str(member.get("email") or "").casefold() in wanted
+        or wanted & {a.casefold() for a in _guest_mail(str(member.get("email") or ""))}
     ]
     if not matches:
         return None
-    # A shared channel lists one row per membership path, so one account can appear twice.
-    matches = list({str(member["id"]): member for member in matches}.values())
+    # A shared channel lists one row per membership path, so one account can appear twice; a
+    # member with no account id still counts for ambiguity, and is never the one selected.
+    matches = list(
+        {
+            str(member.get("id") or f"x:{member.get('display_name')}:{member.get('email')}"): member
+            for member in matches
+        }.values()
+    )
     if len(matches) > 1:
         listed = ", ".join(f"{m.get('display_name')} <{m.get('email')}>" for m in matches)
         raise ValueError(
@@ -282,6 +290,8 @@ def _member_mention(name: str, members: list[dict[str, Any]]) -> dict[str, Any] 
             f"@[address@example.com], of one of: {listed}"
         )
     member = matches[0]
+    if not member.get("id"):
+        return None
     return {
         "display_name": str(member.get("display_name") or name),
         "email": member.get("email"),
