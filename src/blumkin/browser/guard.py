@@ -1453,38 +1453,50 @@ def _pattern_regex(pattern: str) -> re.Pattern[str]:
     return re.compile(".*".join(parts), re.DOTALL)
 
 
+#: One argument of the call a declared link may run: a quoted string (no escapes, no mixing
+#: of quotes), a number, `true`, `false` or `null`. A bare name, a dotted name or an operator
+#: is not a literal.
+_LITERAL = r"""(?:'[^'"\\]*'|"[^'"\\]*"|-?\d+(?:\.\d+)?|true|false|null)"""
+
 #: The one shape of script a declared link may run: a call of a plain function, or of one name
 #: inside one namespace, with literal arguments (`openRecord('2026-12-14', 7)`, `app.open(3)`).
 #: Brackets, operators, string concatenation, escapes and longer chains do not fit.
 _NAVIGATION_CALL = re.compile(
     r"javascript:(?P<name>[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?)"
-    r"\((?:[\w\s'\",.:/-]*)\);?",
+    rf"\(\s*(?:{_LITERAL}(?:\s*,\s*{_LITERAL})*)?\s*\);?",
     re.ASCII | re.IGNORECASE,
 )
 
-#: Words that reach a page's own forms or fire a click from script, so a call that holds one
-#: (`document.save()`, `app.click()`) is not a record link whatever else it says.
-_SCRIPT_CONTROL_WORDS = (
-    "click",
-    "dispatch",
-    "document",
-    "elements",
-    "eval",
-    "form",
-    "frames",
-    "function",
-    "location",
-    "opener",
-    "parent",
-    "requestsubmit",
-    "self",
-    "submit",
-    "this",
-    "timeout",
-    "top",
-    "trigger",
-    "window",
+#: Words that reach a page's own forms or fire a click from script. A function whose name has
+#: one as a word (`submitForm`, `document.save`, `app.click`) is not a record link whatever
+#: else it says. Names are split into words (`openRecord` is `open`, `record`), so `showTopic`
+#: and `openPlatform` are not caught by `top` and `form`.
+_SCRIPT_CONTROL_WORDS = frozenset(
+    {
+        "click",
+        "dispatch",
+        "document",
+        "elements",
+        "eval",
+        "form",
+        "forms",
+        "frames",
+        "function",
+        "location",
+        "opener",
+        "parent",
+        "requestsubmit",
+        "self",
+        "submit",
+        "this",
+        "timeout",
+        "top",
+        "trigger",
+        "window",
+    }
 )
+
+_NAME_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
 
 
 def _is_navigation_script(href: str) -> bool:
@@ -1492,9 +1504,9 @@ def _is_navigation_script(href: str) -> bool:
 
     The address is percent-decoded first (a browser does that before it runs the script, so
     `%73ubmit` is `submit`), until it stops changing. Only the call shape in `_NAVIGATION_CALL`
-    is accepted, and its name may hold none of `_SCRIPT_CONTROL_WORDS` (`submit`, `click`,
-    `document`, `form`, ...): anything else is a script the guard cannot read. The function
-    behind the name is trusted not to submit.
+    is accepted (literal arguments only), the name may hold none of `_SCRIPT_CONTROL_WORDS` as a
+    word, and the address never says `submit` anywhere: anything else is a script the guard
+    cannot read. The function behind the name is trusted not to submit.
     """
     decoded = href.strip()
     for _ in range(5):
@@ -1505,10 +1517,10 @@ def _is_navigation_script(href: str) -> bool:
     else:
         return False
     call = _NAVIGATION_CALL.fullmatch(decoded)
-    if call is None:
+    if call is None or "submit" in decoded.casefold():
         return False
-    folded = decoded.casefold()
-    return not any(word in folded for word in _SCRIPT_CONTROL_WORDS)
+    words = {word.casefold() for word in _NAME_WORD.findall(call.group("name").replace("_", " "))}
+    return not words & _SCRIPT_CONTROL_WORDS
 
 
 def _runs_script(href: str) -> bool:

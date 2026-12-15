@@ -2941,6 +2941,14 @@ def test_a_finalizing_link_name_is_refused_even_when_declared_exactly() -> None:
         "javascript:document.forms.report.save.click()",
         "javascript:document.forms.report.elements.btn.click()",
         "javascript:a.b.c()",
+        "javascript:openRecord(x)",
+        "javascript:go(a.b)",
+        "javascript:go(save)",
+        "javascript:go(1+1)",
+        "javascript:submitForm(3)",
+        "javascript:app.submit_form(3)",
+        "javascript:openRecord('submit')",
+        "javascript:go('a\\'b')",
         "javascript:app.click()",
         "javascript:document.save()",
         "javascript:this.save()",
@@ -2962,6 +2970,10 @@ def test_a_declared_link_script_must_be_a_plain_call_that_never_says_submit(href
         "javascript:app.open(7, 'a b')",
         "javascript:void(0)",
         "javascript:openRecord(3);",
+        "javascript:showTopic(3)",
+        "javascript:openPlatform(1)",
+        "javascript:openRecord('Information', true, null, -4, 2.5)",
+        "javascript:openRecord( 'a' , 'b' )",
         "  JavaScript:open_record(3)",
     ],
 )
@@ -2987,3 +2999,13 @@ def test_a_refusal_for_a_task_that_declares_only_links_lists_them() -> None:
     text = str(excinfo.value)
     assert "declared links: 'Time Period *'" in text
     assert "declares no controls" not in text
+
+
+def test_a_declared_link_named_with_a_destructive_word_is_refused() -> None:
+    raw, driver = _guard("Back", links=("Remove *",))
+    raw.controls["Remove row 3"] = ControlInfo(
+        tag="a", input_type="", in_form=False, href=_RECORD_HREF
+    )
+    with pytest.raises(SubmitBlockedError):
+        driver.click("Remove row 3", "link")
+    assert raw.calls == []
