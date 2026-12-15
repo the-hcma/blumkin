@@ -1608,9 +1608,19 @@ SKILLS: list[SkillSpec] = [
                 "name": "--chat-id",
                 "required": False,
                 "type": "string",
-                "note": "exactly one of --with or --chat-id",
+                "note": "exactly one of --with, --chat-id or --user-id",
             },
             {"name": "--text", "required": True, "type": "string"},
+            {
+                "name": "--user-id",
+                "required": False,
+                "type": "string",
+                "note": (
+                    "Microsoft Teams only; the directory object id of the person (from "
+                    "`team members list`), for a guest the name search cannot find; exclusive "
+                    "with --with, --chat-id and --topic; needs directory_scopes"
+                ),
+            },
             {
                 "name": "--topic",
                 "required": False,

@@ -2310,6 +2310,9 @@ Examples:
   # By explicit chat id when the name is ambiguous
   blumkin chat draft --chat-id 19:abc... --text "Thanks!" --json
 \b
+  # A guest the name search cannot find: the object id from `team members list`
+  blumkin chat draft --user-id 11111111-2222-3333-4444-555555555555 --text "Hi" --json
+\b
   # Sections, lists or code: write Markdown, sent to Teams as HTML
   blumkin chat draft --with "Sam Rivera" --body-type markdown --json \\
     --text $'## Plan\\n\\n- step one\\n- step two'

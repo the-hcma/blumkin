@@ -516,7 +516,10 @@ class GoogleWorkspaceProvider:
         body_type: str | None = None,
         topic: str | None = None,
         attach: Sequence[str] | None = None,
+        user_id: str | None = None,
     ) -> dict[str, Any]:
+        if user_id:
+            return self._channels_unsupported("chat draft --user-id")
         if attach:
             return self._channels_unsupported("chat draft --attach")
         return await google_chat.chat_draft(
