@@ -10080,6 +10080,16 @@ def chat_react_cmd(
     default=None,
     help="Explicit chat id from `chat find` (exclusive with --with).",
 )
+@click.option(
+    "--user-id",
+    "user_id",
+    default=None,
+    help=(
+        "Directory object id of the person (Microsoft Teams only; exclusive with --with, "
+        "--chat-id and --topic). For a guest the name search cannot find: take the id from "
+        "`team members list`. Needs directory_scopes."
+    ),
+)
 @click.option("--text", required=True, help="Message body; use ASCII hyphens, not em dashes.")
 @click.option(
     "--body-type",
@@ -10101,11 +10111,12 @@ def chat_draft_cmd(
     topic: str | None,
     attach: tuple[str, ...],
     chat_id: str | None,
+    user_id: str | None,
     text: str,
     body_type: str,
     as_json_flag: bool,
 ) -> None:
-    """Compose a chat message locally (by --with name or --chat-id). Does not send.
+    """Compose a chat message locally (by --with name, --chat-id or --user-id). Does not send.
 
     Send it with `chat send --draft-id ... --yes`. No one is notified by this
     step. Needs `wo1162425_scopes = true`. If --with is ambiguous, use
@@ -10120,6 +10131,7 @@ def chat_draft_cmd(
             "topic": topic,
             "attach": attach or None,
             "chat_id": chat_id,
+            "user_id": user_id,
             "text": text,
             "body_type": body_type,
         },

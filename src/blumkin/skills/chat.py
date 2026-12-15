@@ -414,6 +414,7 @@ async def chat_draft(
     body_type: str | None = None,
     topic: str | None = None,
     attach: Sequence[str] | None = None,
+    user_id: str | None = None,
     config: BlumkinConfig | None = None,
 ) -> dict[str, Any]:
     """Compose a new chat message locally, without sending it (issue #365).
@@ -433,11 +434,18 @@ async def chat_draft(
 
     ``attach`` lists local files (issue #863): each is checked and listed now, and uploaded to
     OneDrive and shared read-only with the chat's members only when the draft is sent.
+
+    ``user_id`` (issue #985) names the other person by directory object id, for a guest the
+    people search cannot find (the id comes from `team members list`). It is looked up in the
+    directory, which says whether they are a guest, and never combined with another target.
     """
     cfg = config or load_config()
     refuse_html_text(text, body_type, config=cfg)  # before any lookup, so the hint is not hidden
     files = attachment_plan(attach, config=cfg)
     names = _with_names(with_name)
+    uid = (user_id or "").strip()
+    if uid and (names or (chat_id or "").strip() or (topic or "").strip()):
+        raise ValueError("--user-id cannot be combined with --with, --chat-id or --topic")
     group = len(names) > 1
     if group and (chat_id or "").strip():
         raise ValueError("--chat-id cannot be combined with several --with")
@@ -459,13 +467,21 @@ async def chat_draft(
         }
         target_id, partial, skipped = None, False, 0
     else:
+        person_by_id = await _person_by_object_id(uid, config=cfg) if uid else None
         single = names[0] if names else None
+        if person_by_id is not None:
+            single = str(person_by_id.get("email") or person_by_id["display_name"])
         try:
             chat, target_id, partial, skipped = await _resolve_chat_target(
                 chat_id=chat_id, with_name=single, config=cfg
             )
         except LookupError as no_chat:
-            person = await _person_for_new_chat(single, config=cfg, chat_id=chat_id, cause=no_chat)
+            if person_by_id is not None:
+                person = person_by_id
+            else:
+                person = await _person_for_new_chat(
+                    single, config=cfg, chat_id=chat_id, cause=no_chat
+                )
             chat = {"chat_type": "oneOnOne", "id": None, "members": [person["display_name"]]}
             target_id, partial, skipped = None, False, 0
             new_chat = person
@@ -1598,6 +1614,52 @@ async def _person_for_new_chat(
         "email": person.get("email"),
         "role": role,
         "user": user,
+    }
+
+
+_OBJECT_ID = re.compile(
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE
+)
+
+
+async def _person_by_object_id(user_id: str, *, config: BlumkinConfig) -> dict[str, Any]:
+    """The chat member for ``--user-id``: one directory read, guest or member (issue #985)."""
+    if not _OBJECT_ID.fullmatch(user_id):
+        raise ValueError(
+            f"--user-id {user_id!r} is not a directory object id (a GUID such as "
+            "`team members list` shows)"
+        )
+    if not getattr(config, "wo1162425_scopes", False):
+        raise ValueError("starting a chat needs wo1162425_scopes = true")
+    if not _can_read_directory(config):
+        raise ValueError(
+            "--user-id needs directory_scopes = true (User.ReadBasic.All) to look the person "
+            "up: set it, wipe the token cache and re-login"
+        )
+    client = create_graph_client(config)
+    try:
+        found = await client.users.by_user_id(user_id).get(
+            request_configuration=request_config(
+                UserItemRequestBuilder.UserItemRequestBuilderGetQueryParameters(
+                    select=["id", "userType", "displayName", "mail"]
+                )
+            )
+        )
+    except ODataError as err:
+        if getattr(err, "response_status_code", None) in (400, 403, 404):
+            raise LookupError(
+                f"no directory user {user_id!r} (or the directory refused the lookup)"
+            ) from err
+        raise
+    if found is None or not getattr(found, "id", None):
+        raise LookupError(f"no directory user {user_id!r}")
+    user_type = str(getattr(found, "user_type", None) or "").lower()
+    name = getattr(found, "display_name", None) or getattr(found, "mail", None) or user_id
+    return {
+        "display_name": name,
+        "email": getattr(found, "mail", None),
+        "role": "guest" if user_type == "guest" else "owner",
+        "user": str(found.id),
     }
 
 
