@@ -139,6 +139,11 @@ or again after a scope change: turning on a scope flag in config.toml needs only
 checks that the stored grant covers all of them. In non-interactive shells set
 BLUMKIN_NONINTERACTIVE=1 and use `auth refresh` instead.
 
+Microsoft profiles also print the sign-in address with the account it expects, to paste into
+the right browser profile, and a `login_browser` command in config.toml opens the page there
+instead of the default browser. A Google profile prints its own address and never uses
+`login_browser`.
+
 Google: if the stored grant is missing a scope this build needs, this
 automatically re-opens the consent screen (a warning names the gap first) -
 tick every box, or click "Select all", so the grant does not stay partial.

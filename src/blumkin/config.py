@@ -120,6 +120,10 @@ class BlumkinConfig:
     # it to macOS, "cli" runs `security unlock-keychain` on a TTY (fail fast
     # without one), "off" never tries. See blumkin.keychain_unlock.
     keychain_unlock: str = "gui"
+    # Command that opens the `auth login` sign-in page in the right browser profile (issue
+    # #992): an argv list with exactly one "{url}" element, run without a shell. Empty means
+    # the system default browser.
+    login_browser: tuple[str, ...] = ()
     message_policy: MessagePolicyConfig = field(default_factory=lambda: MessagePolicyConfig())
     # 1Password desktop-app account name for `secret run|put|copy|list` (issue #957). A service
     # account token comes from OP_SERVICE_ACCOUNT_TOKEN, never from config.toml.
@@ -622,6 +626,7 @@ def load_config(*, profile: str | None = None) -> BlumkinConfig:
         google_oauth_client_file=google_oauth_client_file,
         google_redirect_uris=_google_redirect_uris(table),
         google_token_uri=_google_token_uri(table),
+        login_browser=_login_browser(table),
         keychain_unlock=_keychain_unlock_preference(table),
         graph_timeout_seconds=_graph_timeout_seconds(table),
         mail_signature=_mail_signature_config(table),
@@ -1585,6 +1590,30 @@ def _google_token_uri(file_data: dict[str, Any]) -> str:
         return raw.strip()
     raise ProviderConfigError(
         f"google_token_uri must be a non-empty string in config.toml, got {raw!r}"
+    )
+
+
+def _login_browser(file_data: dict[str, Any]) -> tuple[str, ...]:
+    """The `login_browser` argv: a program, its arguments and one `{url}` element.
+
+    A program, its arguments and exactly one element that is just `{url}`; run without a shell,
+    so the address is one argument and never parsed.
+    """
+    raw = file_data.get("login_browser")
+    if raw is None:
+        return ()
+    if (
+        isinstance(raw, list)
+        and len(raw) >= 2
+        and all(isinstance(item, str) and item.strip() for item in raw)
+        and raw[0] != "{url}"
+        and sum(item == "{url}" for item in raw) == 1
+        and not any("{url}" in item and item != "{url}" for item in raw)
+    ):
+        return tuple(raw)
+    raise ProviderConfigError(
+        "login_browser must be a list of non-empty strings in config.toml: a program, its "
+        f'arguments and exactly one "{{url}}" element after the program, got {raw!r}'
     )
 
 
