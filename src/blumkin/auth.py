@@ -267,6 +267,27 @@ def client_id_available(cfg: BlumkinConfig) -> bool:
     return bool(_resolved_client_id(cfg))
 
 
+def _launch_login_browser(argv: list[str]) -> bool:
+    """Start the `login_browser` command; True when it launched, False when it failed.
+
+    A launcher such as `open` exits at once (its status says whether it worked); a browser
+    that stays running is a launch, and is left running, never killed.
+    """
+    try:
+        proc = subprocess.Popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError:
+        return False
+    try:
+        return proc.wait(timeout=5) == 0
+    except subprocess.TimeoutExpired:
+        return True
+
+
 @contextlib.contextmanager
 def sign_in_page(config: BlumkinConfig) -> Iterator[None]:
     """While the interactive login runs, print the sign-in address and honor `login_browser`.
@@ -283,16 +304,7 @@ def sign_in_page(config: BlumkinConfig) -> Iterator[None]:
     def open_page(url: str, *args: Any, **kwargs: Any) -> bool:
         print(f"Sign-in page (sign in as {account}): {url}", file=sys.stderr)
         if argv:
-            try:
-                done = subprocess.run(
-                    [url if item == "{url}" else item for item in argv],
-                    check=False,
-                    timeout=20,
-                    capture_output=True,
-                )
-            except OSError, subprocess.SubprocessError:
-                done = None
-            if done is not None and done.returncode == 0:
+            if _launch_login_browser([url if item == "{url}" else item for item in argv]):
                 return True
             print("login_browser did not open the page; using the default browser", file=sys.stderr)
         return bool(original(url, *args, **kwargs))

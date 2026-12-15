@@ -64,12 +64,15 @@ def test_a_login_browser_runs_the_command_with_the_url_as_one_argument(
 ) -> None:
     calls: list[list[str]] = []
 
-    def run(argv: list[str], **kwargs: Any) -> Any:
-        assert kwargs.get("shell") is not True and kwargs["timeout"] > 0
-        calls.append(argv)
-        return SimpleNamespace(returncode=0)
+    class Proc:
+        def __init__(self, argv: list[str], **kwargs: Any) -> None:
+            assert kwargs.get("shell") is not True
+            calls.append(argv)
 
-    monkeypatch.setattr(subprocess, "run", run)
+        def wait(self, timeout: float) -> int:
+            return 0
+
+    monkeypatch.setattr(subprocess, "Popen", Proc)
     default = []
     monkeypatch.setattr(webbrowser, "open", lambda url, *a, **k: default.append(url) or True)
     cfg = _cfg(login_browser=("open", "-na", "Edge", "{url}"))
@@ -82,7 +85,13 @@ def test_a_login_browser_runs_the_command_with_the_url_as_one_argument(
 def test_a_failing_login_browser_falls_back_to_the_default(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=1))
+    class Proc:
+        def __init__(self, *a: Any, **k: Any) -> None: ...
+
+        def wait(self, timeout: float) -> int:
+            return 1
+
+    monkeypatch.setattr(subprocess, "Popen", Proc)
     default = []
     monkeypatch.setattr(webbrowser, "open", lambda url, *a, **k: default.append(url) or True)
     with sign_in_page(_cfg(login_browser=("nope", "{url}"))):
@@ -95,7 +104,7 @@ def test_a_missing_program_falls_back_too(monkeypatch: pytest.MonkeyPatch) -> No
     def boom(*a: Any, **k: Any) -> Any:
         raise FileNotFoundError("nope")
 
-    monkeypatch.setattr(subprocess, "run", boom)
+    monkeypatch.setattr(subprocess, "Popen", boom)
     default = []
     monkeypatch.setattr(webbrowser, "open", lambda url, *a, **k: default.append(url) or True)
     with sign_in_page(_cfg(login_browser=("nope", "{url}"))):
@@ -109,3 +118,25 @@ def test_the_default_open_is_restored_after_the_block(monkeypatch: pytest.Monkey
     with sign_in_page(_cfg(login_browser=())):
         assert webbrowser.open is not original
     assert webbrowser.open is original
+
+
+def test_a_browser_that_stays_running_counts_as_launched_and_is_not_killed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    killed: list[str] = []
+
+    class Proc:
+        def __init__(self, *a: Any, **k: Any) -> None: ...
+
+        def wait(self, timeout: float) -> int:
+            raise subprocess.TimeoutExpired("edge", timeout)
+
+        def kill(self) -> None:
+            killed.append("kill")
+
+    monkeypatch.setattr(subprocess, "Popen", Proc)
+    default = []
+    monkeypatch.setattr(webbrowser, "open", lambda url, *a, **k: default.append(url) or True)
+    with sign_in_page(_cfg(login_browser=("edge", "{url}"))):
+        assert webbrowser.open(_URL) is True
+    assert default == [] and killed == []
