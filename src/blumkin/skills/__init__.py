@@ -1684,11 +1684,21 @@ SKILLS: list[SkillSpec] = [
     SkillSpec(
         id="chat.find",
         cli=["blumkin", "chat", "find"],
-        summary="Find Teams chats whose members match a display name",
+        summary="Find Teams chats whose members match a display name, email or object id",
         mutates=False,
         notifies_others=False,
         scopes=["Chat.Read"],
-        args=[{"name": "--with", "required": True, "type": "string"}],
+        args=[
+            {
+                "name": "--with",
+                "required": True,
+                "type": "string",
+                "note": (
+                    "display-name substring; on Microsoft Teams an exact email or directory "
+                    "object id also matches a member (Google: display name only)"
+                ),
+            }
+        ],
     ),
     SkillSpec(
         id="chat.last",

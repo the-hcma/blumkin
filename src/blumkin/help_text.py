@@ -2869,7 +2869,8 @@ Example:
 \b
   blumkin chat find --with "Sam" --json
 
-Lists chats whose members match the substring. Use it to get a `--chat-id` when a
+Lists chats whose members match the substring (on Microsoft Teams also an exact member email
+or object id). Use it to get a `--chat-id` when a
 display name matches more than one chat.
 
 A chat whose members cannot be fetched is skipped, and the result says `partial: true`
