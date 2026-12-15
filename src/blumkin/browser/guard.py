@@ -1457,17 +1457,17 @@ def _pattern_regex(pattern: str) -> re.Pattern[str]:
 #: or `null`. A string holds only letters, digits, underscores, spaces and `. , -`: no quote,
 #: backslash, slash, parenthesis, bracket, colon, `=` or `+`, so it can carry neither code (a
 #: function that runs a string, such as `setInterval('...')`, gets nothing to run), nor a
-#: `javascript:` address, nor a URL path (`$.post('/api/...')`). A bare name, a dotted name or an
-#: operator is not a literal.
+#: `javascript:` address, nor a URL with a path (`$.post('/api/...')`). A bare name, a dotted name
+#: or an operator is not a literal.
 _LITERAL = r"""(?:'[\w .,-]*'|"[\w .,-]*"|-?\d+(?:\.\d+)?|true|false|null)"""
 
 #: The one shape of script a declared link may run: a call of a plain function, or of one name
 #: inside one namespace, with literal arguments (`openRecord('2026-12-14', 7)`, `app.open(3)`).
 #: Brackets, operators, string concatenation, escapes and longer chains do not fit.
 _NAVIGATION_CALL = re.compile(
-    r"javascript:(?P<name>[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?)"
+    r"(?i:javascript):(?P<name>[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?)"
     rf"\(\s*(?:{_LITERAL}(?:\s*,\s*{_LITERAL})*)?\s*\);?",
-    re.ASCII | re.IGNORECASE,
+    re.ASCII,
 )
 
 #: Browser built-ins that open, run, fetch or close something. A declared link calls a function
@@ -1506,6 +1506,8 @@ _SCRIPT_CONTROL_WORDS = frozenset(
         "beacon",
         "click",
         "console",
+        "del",
+        "delete",
         "dispatch",
         "document",
         "elements",
@@ -1517,6 +1519,7 @@ _SCRIPT_CONTROL_WORDS = frozenset(
         "function",
         "history",
         "location",
+        "navigation",
         "navigator",
         "opener",
         "parent",
