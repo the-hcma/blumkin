@@ -3005,7 +3005,12 @@ def _settled_report(
                 f"{waited:g} seconds of the {what}, got "
                 f"{'a withheld heading' if report.get('heading_withheld') else first or 'none'!r} "
                 f"on {shown or 'a page'}{also}; "
-                f"the {what} WAS made, so read the page instead of repeating it"
+                f"the {what} WAS made, so read the page instead of repeating it: the {what} may "
+                f"still have taken effect although the page did not move on. Check the result "
+                f"the {what} was meant to produce without leaving the page (read it for a "
+                f"dialog, an error or the new state); a reload discards unsaved edits, so "
+                f"reload only when the result cannot be told from here and losing the form is "
+                f"acceptable, and make no further {what} before the result is known"
             )
     return report
 
