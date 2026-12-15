@@ -1534,6 +1534,73 @@ def _require_files_scope(config: BlumkinConfig, content_url: str) -> None:
     )
 
 
+_OBJECT_ID = re.compile(
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE
+)
+
+
+def _check_object_id(user_id: str, *, config: BlumkinConfig) -> None:
+    if not _OBJECT_ID.fullmatch(user_id):
+        raise ValueError(
+            f"--user-id {user_id!r} is not a directory object id (a GUID such as "
+            "`team members list` shows)"
+        )
+    if not getattr(config, "wo1162425_scopes", False):
+        raise ValueError("starting a chat needs wo1162425_scopes = true")
+    if not _can_read_directory(config):
+        raise ValueError(
+            "--user-id needs directory_scopes = true (User.ReadBasic.All) to look the person "
+            "up: set it, wipe the token cache and re-login"
+        )
+
+
+async def _person_by_object_id(user_id: str, *, config: BlumkinConfig) -> dict[str, Any]:
+    """The chat member for ``--user-id``: one directory read, guest or member (issue #985)."""
+    _check_object_id(user_id, config=config)
+    client = create_graph_client(config)
+    found = None
+    refused: ODataError | None = None
+    # userType may be outside what User.ReadBasic.All returns: retry without it on a refusal.
+    for select in (
+        ["id", "userType", "displayName", "mail", "userPrincipalName"],
+        ["id", "displayName", "mail", "userPrincipalName"],
+    ):
+        try:
+            found = await client.users.by_user_id(user_id).get(
+                request_configuration=request_config(
+                    UserItemRequestBuilder.UserItemRequestBuilderGetQueryParameters(select=select)
+                )
+            )
+            refused = None
+            break
+        except ODataError as err:
+            if getattr(err, "response_status_code", None) not in (400, 403, 404):
+                raise
+            refused = err
+    if refused is not None:
+        status = getattr(refused, "response_status_code", None)
+        if status == 403:
+            raise LookupError(
+                f"the directory refused the lookup of {user_id!r}: User.ReadBasic.All may not "
+                "be consented; check `blumkin doctor`, then wipe the token cache and re-login"
+            ) from refused
+        raise LookupError(f"no directory user {user_id!r}") from refused
+    if found is None or not getattr(found, "id", None):
+        raise LookupError(f"no directory user {user_id!r}")
+    # userType may be hidden under User.ReadBasic.All; the `#EXT#` UPN then says guest.
+    user_type = str(getattr(found, "user_type", None) or "").lower()
+    upn = str(getattr(found, "user_principal_name", None) or "")
+    is_guest = user_type == "guest" if user_type else "#EXT#" in upn.upper()
+    name = getattr(found, "display_name", None) or getattr(found, "mail", None) or user_id
+    return {
+        "display_name": name,
+        "email": getattr(found, "mail", None) or upn or None,
+        "role": "guest" if is_guest else "owner",
+        "role_guessed": not user_type,
+        "user": str(found.id),
+    }
+
+
 async def _person_for_new_chat(
     with_name: str | None,
     *,
@@ -1625,73 +1692,6 @@ async def _person_for_new_chat(
         "email": person.get("email"),
         "role": role,
         "user": user,
-    }
-
-
-_OBJECT_ID = re.compile(
-    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE
-)
-
-
-def _check_object_id(user_id: str, *, config: BlumkinConfig) -> None:
-    if not _OBJECT_ID.fullmatch(user_id):
-        raise ValueError(
-            f"--user-id {user_id!r} is not a directory object id (a GUID such as "
-            "`team members list` shows)"
-        )
-    if not getattr(config, "wo1162425_scopes", False):
-        raise ValueError("starting a chat needs wo1162425_scopes = true")
-    if not _can_read_directory(config):
-        raise ValueError(
-            "--user-id needs directory_scopes = true (User.ReadBasic.All) to look the person "
-            "up: set it, wipe the token cache and re-login"
-        )
-
-
-async def _person_by_object_id(user_id: str, *, config: BlumkinConfig) -> dict[str, Any]:
-    """The chat member for ``--user-id``: one directory read, guest or member (issue #985)."""
-    _check_object_id(user_id, config=config)
-    client = create_graph_client(config)
-    found = None
-    refused: ODataError | None = None
-    # userType may be outside what User.ReadBasic.All returns: retry without it on a refusal.
-    for select in (
-        ["id", "userType", "displayName", "mail", "userPrincipalName"],
-        ["id", "displayName", "mail", "userPrincipalName"],
-    ):
-        try:
-            found = await client.users.by_user_id(user_id).get(
-                request_configuration=request_config(
-                    UserItemRequestBuilder.UserItemRequestBuilderGetQueryParameters(select=select)
-                )
-            )
-            refused = None
-            break
-        except ODataError as err:
-            if getattr(err, "response_status_code", None) not in (400, 403, 404):
-                raise
-            refused = err
-    if refused is not None:
-        status = getattr(refused, "response_status_code", None)
-        if status == 403:
-            raise LookupError(
-                f"the directory refused the lookup of {user_id!r}: User.ReadBasic.All may not "
-                "be consented; check `blumkin doctor`, then wipe the token cache and re-login"
-            ) from refused
-        raise LookupError(f"no directory user {user_id!r}") from refused
-    if found is None or not getattr(found, "id", None):
-        raise LookupError(f"no directory user {user_id!r}")
-    # userType may be hidden under User.ReadBasic.All; the `#EXT#` UPN then says guest.
-    user_type = str(getattr(found, "user_type", None) or "").lower()
-    upn = str(getattr(found, "user_principal_name", None) or "")
-    is_guest = user_type == "guest" if user_type else "#EXT#" in upn.upper()
-    name = getattr(found, "display_name", None) or getattr(found, "mail", None) or user_id
-    return {
-        "display_name": name,
-        "email": getattr(found, "mail", None) or upn or None,
-        "role": "guest" if is_guest else "owner",
-        "role_guessed": not user_type,
-        "user": str(found.id),
     }
 
 

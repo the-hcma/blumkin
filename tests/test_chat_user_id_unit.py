@@ -17,48 +17,6 @@ from blumkin.skills.chat import chat_draft, chat_send
 _OID = "11111111-2222-3333-4444-555555555555"
 
 
-def _cfg(tmp_path: Path, *, directory: bool = True) -> BlumkinConfig:
-    return cast(
-        BlumkinConfig,
-        SimpleNamespace(
-            client_id="x",
-            compose_state_path=tmp_path / "compose_state.json",
-            message_policy=MessagePolicyConfig(),
-            preferences=SimpleNamespace(confirm_cooldown_seconds=20),
-            wo1162425_scopes=True,
-            directory_scopes=directory,
-        ),
-    )
-
-
-def _client(user: Any) -> MagicMock:
-    client = MagicMock()
-    client.me.get = AsyncMock(return_value=SimpleNamespace(id="me-id", user_principal_name="me@x"))
-    client.chats.post = AsyncMock(return_value=SimpleNamespace(id="new-chat"))
-    client.users.by_user_id.return_value.get = AsyncMock(return_value=user)
-    client.me.chats.by_chat_id.return_value.messages.post = AsyncMock(
-        return_value=SimpleNamespace(
-            id="m1",
-            body=SimpleNamespace(content="hi", content_type="text"),
-            created_date_time="2026-12-02T12:00:00Z",
-            from_=None,
-        )
-    )
-    return client
-
-
-def _use(monkeypatch: pytest.MonkeyPatch, client: MagicMock) -> None:
-    monkeypatch.setattr("blumkin.skills.chat.create_graph_client", lambda _cfg: client)
-    monkeypatch.setattr(
-        "blumkin.skills.chat.chat_find",
-        AsyncMock(return_value={"items": [], "partial": False, "skipped": 0}),
-    )
-
-
-def _guest() -> SimpleNamespace:
-    return SimpleNamespace(id=_OID, user_type="Guest", display_name="Gus", mail="gus@partner.com")
-
-
 def test_a_guest_by_object_id_is_drafted_and_bound_with_the_guest_role(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -236,3 +194,45 @@ def test_a_google_profile_refuses_user_id(tmp_path: Path) -> None:
     provider = GoogleWorkspaceProvider(_cfg(tmp_path))
     with pytest.raises(ValueError, match="Microsoft Teams only"):
         asyncio.run(provider.chat_draft(text="hi", user_id=_OID))
+
+
+def _cfg(tmp_path: Path, *, directory: bool = True) -> BlumkinConfig:
+    return cast(
+        BlumkinConfig,
+        SimpleNamespace(
+            client_id="x",
+            compose_state_path=tmp_path / "compose_state.json",
+            message_policy=MessagePolicyConfig(),
+            preferences=SimpleNamespace(confirm_cooldown_seconds=20),
+            wo1162425_scopes=True,
+            directory_scopes=directory,
+        ),
+    )
+
+
+def _client(user: Any) -> MagicMock:
+    client = MagicMock()
+    client.me.get = AsyncMock(return_value=SimpleNamespace(id="me-id", user_principal_name="me@x"))
+    client.chats.post = AsyncMock(return_value=SimpleNamespace(id="new-chat"))
+    client.users.by_user_id.return_value.get = AsyncMock(return_value=user)
+    client.me.chats.by_chat_id.return_value.messages.post = AsyncMock(
+        return_value=SimpleNamespace(
+            id="m1",
+            body=SimpleNamespace(content="hi", content_type="text"),
+            created_date_time="2026-12-02T12:00:00Z",
+            from_=None,
+        )
+    )
+    return client
+
+
+def _guest() -> SimpleNamespace:
+    return SimpleNamespace(id=_OID, user_type="Guest", display_name="Gus", mail="gus@partner.com")
+
+
+def _use(monkeypatch: pytest.MonkeyPatch, client: MagicMock) -> None:
+    monkeypatch.setattr("blumkin.skills.chat.create_graph_client", lambda _cfg: client)
+    monkeypatch.setattr(
+        "blumkin.skills.chat.chat_find",
+        AsyncMock(return_value={"items": [], "partial": False, "skipped": 0}),
+    )
