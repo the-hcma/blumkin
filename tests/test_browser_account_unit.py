@@ -328,3 +328,32 @@ def test_doctor_warns_when_the_task_has_no_browser_profile_yet(
     assert any(
         "has no browser profile" in w and "profile create t" in w for w in payload["warnings"]
     )
+
+
+def test_fill_and_explore_also_refuse_an_unsigned_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.browser import actions
+    from blumkin.browser.explore_commands import explore_click, explore_observe
+    from blumkin.config import BrowserSetup
+
+    _config(
+        tmp_path,
+        monkeypatch,
+        'require_browser_account = "me@example.com"\nallowed_controls = ["Go"]',
+    )
+    profile = create_profile(tmp_path, "t")
+    _prefs(profile.path, None)
+    setup = BrowserSetup(browser=load_config().browser, config_dir=tmp_path)
+
+    def must_not_attach(*args: object, **kwargs: object) -> object:
+        raise AssertionError("attached to an unsigned browser")
+
+    monkeypatch.setattr(actions, "attach_guarded", must_not_attach)
+    monkeypatch.setattr("blumkin.browser.explore_commands.attach_exploring", must_not_attach)
+    with pytest.raises(Exception, match="signed in to me@example.com"):
+        actions.fill_task(setup, "t", "Amount", "1")
+    with pytest.raises(Exception, match="signed in to me@example.com"):
+        explore_click(setup, "t", "Go", page_id=None, role="button")
+    with pytest.raises(Exception, match="signed in to me@example.com"):
+        explore_observe(setup, "t", "page-1")
