@@ -203,3 +203,21 @@ def test_launch_open_reports_the_error_slug_when_the_browser_is_not_signed_in(
         result = CliRunner().invoke(main, ["browser", "launch", "t", "--open", "--json"])
     assert result.exit_code != 0
     assert "browser_not_signed_in" in result.output
+
+
+def test_status_text_says_when_the_profile_is_not_signed_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from click.testing import CliRunner
+
+    from blumkin.cli import main
+
+    _config(tmp_path, monkeypatch, "")
+    profile = create_profile(tmp_path, "t")
+    _prefs(profile.path, None)
+    result = CliRunner().invoke(main, ["browser", "status", "t"])
+    assert "browser signed in to: no account (not signed in)" in result.output
+
+    _prefs(profile.path, [{"email": "me@example.com"}])
+    result = CliRunner().invoke(main, ["browser", "status", "t"])
+    assert "browser signed in to: me@example.com" in result.output

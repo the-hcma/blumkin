@@ -1311,10 +1311,11 @@ def _browser_profile_lines(payload: dict[str, Any]) -> list[str]:
         if entry.get("attached"):
             state += f", attached: {', '.join(entry['attached'])}"
         lines.append(f"{entry['task']}: {state}")
-        if entry.get("browser_accounts"):
-            lines.append(
-                "  browser signed in to: " + sanitize_terminal(", ".join(entry["browser_accounts"]))
-            )
+        accounts = entry.get("browser_accounts") or []
+        lines.append(
+            "  browser signed in to: "
+            + (sanitize_terminal(", ".join(accounts)) if accounts else "no account (not signed in)")
+        )
         if entry.get("note"):
             lines.append(f"  note: {entry['note']}")
     return lines
