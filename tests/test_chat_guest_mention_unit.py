@@ -305,5 +305,5 @@ def test_two_people_with_one_name_stay_ambiguous_even_when_one_is_held_by_sign_i
     ]
     _use(monkeypatch, _client([]))
     monkeypatch.setattr("blumkin.skills.chat._people_for_group", AsyncMock(return_value=people))
-    with pytest.raises((ValueError, LookupError)):
+    with pytest.raises(ValueError, match="matches 2 members"):
         asyncio.run(chat_draft(with_name=["Gus", "Gus2"], text="hi @[Gus]", config=_cfg(tmp_path)))

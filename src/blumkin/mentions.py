@@ -259,7 +259,8 @@ def _member_mention(name: str, members: list[dict[str, Any]]) -> dict[str, Any] 
     """The one member a name, an email or a guest's sign-in name points at, else None.
 
     Exact matches only (case ignored), so a mention never lands on a near miss; two accounts
-    that match fail closed with their addresses listed. A member with no account id is skipped.
+    that match fail closed with their addresses listed. A member with no account id counts toward
+    ambiguity but is never the one selected (None is returned when it is the only match).
     """
     wanted = {name.casefold(), *_guest_mail(name)}
     # A guest's address may be held as their sign-in name, which stands for a mail address.
