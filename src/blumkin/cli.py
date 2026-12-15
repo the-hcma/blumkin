@@ -7704,7 +7704,15 @@ def doctor(ctx: click.Context, as_json_flag: bool) -> None:
     for task_name, policy in sorted(cfg.browser.tasks.items()):
         if not policy.require_browser_account:
             continue
-        owner = load_profile(config_dir(), task_name)
+        try:
+            owner = load_profile(config_dir(), task_name)
+        except (BrowserProfileError, ProviderConfigError) as exc:
+            warnings.append(
+                f"browser task {task_name!r} requires a browser sign-in "
+                f"(require_browser_account) but its profile cannot be checked: "
+                f"{redact_addresses(_clean_line(str(exc)))}"
+            )
+            continue
         if owner is None:
             continue
         found = browser_accounts(owner.path)

@@ -221,3 +221,33 @@ def test_status_text_says_when_the_profile_is_not_signed_in(
     _prefs(profile.path, [{"email": "me@example.com"}])
     result = CliRunner().invoke(main, ["browser", "status", "t"])
     assert "browser signed in to: me@example.com" in result.output
+
+
+def test_doctor_warns_instead_of_failing_when_the_profile_cannot_be_loaded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import MagicMock, patch
+
+    from click.testing import CliRunner
+
+    from blumkin import cli
+    from blumkin.browser.profiles import BrowserProfileError
+    from blumkin.cli import main
+
+    _config(tmp_path, monkeypatch, 'require_browser_account = "me@example.com"')
+    provider = MagicMock()
+    provider.auth_status.return_value = {
+        "client_id_configured": True,
+        "token_cache": True,
+        "auth_record": True,
+        "requested_scopes": [],
+    }
+    provider.account_email.return_value = ""
+    monkeypatch.setattr(cli, "macos_keychain_missing", lambda cfg: False)
+    with (
+        patch("blumkin.cli._workspace", return_value=provider),
+        patch("blumkin.cli.load_profile", side_effect=BrowserProfileError("folder in a git tree")),
+    ):
+        result = CliRunner().invoke(main, ["doctor", "--json"])
+    payload = json.loads(result.stdout)
+    assert any("cannot be checked" in w and "git tree" in w for w in payload["warnings"])
