@@ -300,3 +300,31 @@ def test_goto_checks_the_profile_the_driver_attaches_to(
     # One profile load serves both the account check and the attach, so a profile moved in
     # between cannot be attached unchecked.
     assert loads == [first.path]
+
+
+def test_doctor_warns_when_the_task_has_no_browser_profile_yet(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import MagicMock, patch
+
+    from click.testing import CliRunner
+
+    from blumkin import cli
+    from blumkin.cli import main
+
+    _config(tmp_path, monkeypatch, 'require_browser_account = "me@example.com"')
+    provider = MagicMock()
+    provider.auth_status.return_value = {
+        "client_id_configured": True,
+        "token_cache": True,
+        "auth_record": True,
+        "requested_scopes": [],
+    }
+    provider.account_email.return_value = ""
+    monkeypatch.setattr(cli, "macos_keychain_missing", lambda cfg: False)
+    with patch("blumkin.cli._workspace", return_value=provider):
+        result = CliRunner().invoke(main, ["doctor", "--json"])
+    payload = json.loads(result.stdout)
+    assert any(
+        "has no browser profile" in w and "profile create t" in w for w in payload["warnings"]
+    )

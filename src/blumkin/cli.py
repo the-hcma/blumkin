@@ -7714,6 +7714,12 @@ def doctor(ctx: click.Context, as_json_flag: bool) -> None:
             )
             continue
         if owner is None:
+            warnings.append(
+                f"browser task {task_name!r} requires its browser profile to be signed in to "
+                f"{policy.require_browser_account} (require_browser_account) but it has no "
+                f"browser profile: run `blumkin browser profile create {task_name}`, launch it "
+                "and sign the browser in"
+            )
             continue
         found = browser_accounts(owner.path)
         if policy.require_browser_account.casefold() not in {a.casefold() for a in found}:
