@@ -371,7 +371,10 @@ def create_credential(
     credential = InteractiveBrowserCredential(**kwargs)
     if record:
         try:
-            credential.get_token(*scopes)
+            # With automatic authentication on, azure-identity opens the browser from inside
+            # get_token when the silent attempt fails (a stale record or a new scope).
+            with sign_in_page(cfg):
+                credential.get_token(*scopes)
         except Exception as exc:
             # Stale auth record / missing refresh token — force interactive login
             # when a TTY is available. Do not wrap save_token_cache here: its
