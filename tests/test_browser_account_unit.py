@@ -47,6 +47,18 @@ def test_the_signed_in_addresses_are_listed_and_nothing_else_is_returned(tmp_pat
     assert "secret-token" not in repr(found)
 
 
+def test_a_crafted_value_is_never_returned(tmp_path: Path) -> None:
+    _prefs(
+        tmp_path,
+        [
+            {"email": "me@example.com\x1b]0;pwned\x07"},
+            {"email": "line\nbreak@example.com"},
+            {"email": "ok@example.com"},
+        ],
+    )
+    assert browser_accounts(tmp_path) == ("ok@example.com",)
+
+
 def test_the_required_account_matches_without_regard_to_case(tmp_path: Path) -> None:
     _prefs(tmp_path, [{"email": "Me@Example.com"}])
     require_browser_account(tmp_path, "task", "me@example.COM")  # no error
@@ -251,3 +263,40 @@ def test_doctor_warns_instead_of_failing_when_the_profile_cannot_be_loaded(
         result = CliRunner().invoke(main, ["doctor", "--json"])
     payload = json.loads(result.stdout)
     assert any("cannot be checked" in w and "git tree" in w for w in payload["warnings"])
+
+
+def test_goto_checks_the_profile_the_driver_attaches_to(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.browser import actions
+    from blumkin.config import BrowserSetup
+
+    _config(
+        tmp_path,
+        monkeypatch,
+        'require_browser_account = "me@example.com"\nform_url = "https://example.com/x"',
+    )
+    first = create_profile(tmp_path, "t")
+    _prefs(first.path, [{"email": "me@example.com"}])
+    loads: list[Path] = []
+    real_load = actions.load_profile
+
+    def counting_load(*args: object, **kwargs: object) -> object:
+        found = real_load(*args, **kwargs)  # type: ignore[arg-type]
+        loads.append(found.path if found else tmp_path)
+        return found
+
+    class _Stop(Exception):
+        pass
+
+    def fake_attach(profile: object, policy: object) -> object:
+        raise _Stop
+
+    monkeypatch.setattr(actions, "load_profile", counting_load)
+    monkeypatch.setattr(actions, "attach_guarded", fake_attach)
+    setup = BrowserSetup(browser=load_config().browser, config_dir=tmp_path)
+    with pytest.raises(_Stop):
+        actions.goto_task(setup, "t", None)
+    # One profile load serves both the account check and the attach, so a profile moved in
+    # between cannot be attached unchecked.
+    assert loads == [first.path]

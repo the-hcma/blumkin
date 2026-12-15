@@ -15,6 +15,7 @@ import json
 from pathlib import Path
 
 from blumkin.browser.profiles import BrowserProfileError
+from blumkin.config import ACCOUNT_ADDRESS_SYNTAX
 
 
 class BrowserAccountError(BrowserProfileError):
@@ -24,8 +25,9 @@ class BrowserAccountError(BrowserProfileError):
 def browser_accounts(profile_dir: Path) -> tuple[str, ...]:
     """The addresses the browser profile in `profile_dir` is signed in to, in file order.
 
-    A missing, unreadable or corrupt file, or an entry without an address, gives nothing for
-    it: no account is not an error here. Only the `email` text of each entry is returned.
+    A missing, unreadable or corrupt file, or an entry without a well-formed address, gives
+    nothing for it: no account is not an error here. Only the `email` text of each entry is
+    returned.
     """
     try:
         data = json.loads((profile_dir / "Default" / "Preferences").read_text(encoding="utf-8"))
@@ -37,7 +39,9 @@ def browser_accounts(profile_dir: Path) -> tuple[str, ...]:
     found: list[str] = []
     for entry in entries:
         email = entry.get("email") if isinstance(entry, dict) else None
-        if isinstance(email, str) and email.strip():
+        # Only a well-formed address is kept: the value is printed in messages and warnings, and
+        # the file is the browser's, so a crafted value must not reach a terminal.
+        if isinstance(email, str) and ACCOUNT_ADDRESS_SYNTAX.fullmatch(email.strip()):
             found.append(email.strip())
     return tuple(found)
 

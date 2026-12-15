@@ -705,10 +705,6 @@ def goto_task(
         raise HostBlockedError(
             f"Expected a page on an allowed_hosts host of task {task!r}, got {host!r}"
         )
-    if declared is not None and declared.require_browser_account:
-        owner = load_profile(config.config_dir, task)
-        if owner is not None:
-            require_browser_account(owner.path, task, declared.require_browser_account)
     sign_in_hosts = (*SIGN_IN_HOSTS, *(declared.sign_in_hosts if declared else ()))
 
     def act(driver: GuardedDriver) -> dict[str, Any]:
@@ -758,7 +754,9 @@ def goto_task(
             payload["chain"] = chain
         return payload
 
-    return _with_driver(config, task, act, check_before=False, check_after=True)
+    return _with_driver(
+        config, task, act, check_before=False, check_after=True, check_browser_account=True
+    )
 
 
 def _wait_for_model_page(
@@ -3126,16 +3124,21 @@ def _with_driver(
     *,
     check_after: bool = False,
     check_before: bool = True,
+    check_browser_account: bool = False,
 ) -> dict[str, Any]:
     """Run `act` on the task's guarded browser, keeping the page on the task's allowed hosts.
 
     With `allowed_hosts` declared, the page must be on one before `act` (so a redirect or
     link that left them cannot be typed into or read) and, for actions that navigate, after it.
+    `check_browser_account` first requires the task's `require_browser_account` (#1009) of the
+    very profile that is then attached, so a profile moved in between is never unchecked.
     """
     profile = load_profile(config.config_dir, task)
     if profile is None:
         raise TaskNotFoundError(f"Expected an existing browser profile for task {task!r}, got none")
     declared = config.browser.tasks.get(task)
+    if check_browser_account and declared is not None and declared.require_browser_account:
+        require_browser_account(profile.path, task, declared.require_browser_account)
     hosts = declared.allowed_hosts if declared else ()
     sign_in_hosts = sign_in_hosts_for(config, task)
     driver = attach_guarded(profile, _policy_for(config, task))
