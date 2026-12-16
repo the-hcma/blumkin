@@ -362,27 +362,50 @@ _UNDOCUMENTED_OPTIONS: dict[str, set[str]] = {
     "channel watch": {"--interval"},
     "chat watch": {"--interval"},
     "mail update-draft": {"--body-file", "--no-signature", "--subject"},
-    "docs create": {"--format"},
-    "docs update": {"--format"},
+    "docs create": {"--body", "--format"},
+    "docs update": {"--body", "--format"},
     "people context": {"--name"},
     "people resolve": {"--top"},
     "secret put": {"--value"},
+    "calendar get": {"--body-type"},
+    "calendar check": {"--tz"},
+    "calendar cancel": {"--calendar"},
+    "calendar create": {"--body-type"},
+    "mail attachments download": {"--all"},
+    "mail export": {"--name"},
+    "drive list": {"--query", "--top"},
 }
+
+
+def _words_of(shown: str) -> list[str]:
+    """The words of a shown command, with a quoted value kept whole (it may hold a `--x`)."""
+    text = re.split(r"\s+#\s", shown, maxsplit=1)[0]
+    try:
+        return shlex.split(text)[1:]
+    except ValueError:
+        return text.split()[1:]
 
 
 def _shown_options() -> dict[tuple[str, ...], set[str]]:
     """The options each command is shown with in a `blumkin ...` line of a document."""
     shown: dict[tuple[str, ...], set[str]] = {}
     for _, span in _shown_commands():
-        resolved = _resolve(re.split(r"\s+#\s", span, maxsplit=1)[0].split()[1:])
+        resolved = _resolve(_words_of(span))
         if resolved is None or isinstance(resolved[0], click.Group):
             continue
-        shown.setdefault(resolved[1], set()).update(_OPTION.findall(" ".join(resolved[2])))
+        # a word with a space in it was a quoted value: it is not an option
+        words = [word for word in resolved[2] if not any(c.isspace() for c in word)]
+        shown.setdefault(resolved[1], set()).update(_OPTION.findall(" ".join(words)))
     return shown
 
 
-def test_every_option_a_command_has_is_named_in_a_skill_or_guide() -> None:
-    """A name two commands share must be tied to this one: shown with it, or beside its name."""
+def _untied_options() -> list[tuple[str, str]]:
+    """(command words, option) pairs no document ties to the command, backlog ignored.
+
+    An option is tied when a shown `blumkin ...` line uses it with the command, when no other
+    command has the name and a document mentions it, or when a line holds both the option and
+    the command's full words (`drive list`), so another group's `list` does not count.
+    """
     lines = [line for doc in _DOCS for line in doc.read_text(encoding="utf-8").splitlines()]
     text = "\n".join(lines)
     shown = _shown_options()
@@ -392,14 +415,14 @@ def test_every_option_a_command_has_is_named_in_a_skill_or_guide() -> None:
     def mentioned(name: str, haystack: str) -> bool:
         return bool(re.search(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])", haystack))
 
-    missing = []
+    untied = []
     for path, command in commands:
-        allowed = _UNDOCUMENTED_OPTIONS.get(" ".join(path), set())
+        words = r"\s+".join(map(re.escape, path))
         spellings_of: dict[int, list[str]] = {}
         for param, name in _option_names(command):
             spellings_of.setdefault(id(param), []).append(name)
         for spellings in spellings_of.values():  # `--x / --no-x` is one option
-            if "--json" in spellings or allowed & set(spellings):
+            if "--json" in spellings:
                 continue
             if any(name in shown.get(path, set()) for name in spellings):
                 continue
@@ -408,12 +431,21 @@ def test_every_option_a_command_has_is_named_in_a_skill_or_guide() -> None:
             ):
                 continue
             if any(
-                mentioned(name, line) and mentioned(path[-1], line)
+                mentioned(name, line) and re.search(rf"(?<![\w-]){words}(?![\w-])", line)
                 for name in spellings
                 for line in lines
             ):
                 continue
-            missing.append(f"{' '.join(path)} {spellings[0]}")
+            untied.append((" ".join(path), spellings[0]))
+    return untied
+
+
+def test_every_option_a_command_has_is_named_in_a_skill_or_guide() -> None:
+    missing = [
+        f"{words} {option}"
+        for words, option in _untied_options()
+        if option not in _UNDOCUMENTED_OPTIONS.get(words, set())
+    ]
 
     assert missing == [], (
         "These command options are not tied to their command in a skill, guide or the README: "
@@ -424,26 +456,24 @@ def test_every_option_a_command_has_is_named_in_a_skill_or_guide() -> None:
 
 def test_the_undocumented_option_backlog_has_no_stale_entries() -> None:
     commands = {" ".join(p): c for p, c in _walk(main) if p and not isinstance(c, click.Group)}
+    untied = set(_untied_options())
     stale = [
         f"{words} {option}"
         for words, options in _UNDOCUMENTED_OPTIONS.items()
         for option in options
-        if words not in commands or option not in _options_of(commands[words])
+        if words not in commands
+        or option not in _options_of(commands[words])
+        or (words, option) not in untied
     ]
 
     assert stale == [], (
-        f"These backlog entries name a command or option that no longer exists: {stale}"
+        f"These backlog entries are gone or now documented: delete them from the list: {stale}"
     )
 
 
 def _choice_problems(name: str, shown: str) -> list[str]:
     """A value shown for a choice option that is not one of its choices."""
-    text = re.split(r"\s+#\s", shown, maxsplit=1)[0]
-    try:
-        tokens = shlex.split(text)[1:]  # a quoted value stays one word, even if it holds `--x`
-    except ValueError:
-        tokens = text.split()[1:]
-    resolved = _resolve(tokens)
+    resolved = _resolve(_words_of(shown))
     if resolved is None:
         return []
     command, path, rest = resolved
@@ -520,3 +550,19 @@ def test_a_skill_preamble_that_lists_commands_without_json_names_only_such_comma
         _JSON_EXCEPTIONS.search(s.read_text(encoding="utf-8"))
         for s in (_ROOT / ".agents" / "skills").glob("*/SKILL.md")
     ), "the --json preamble this test reads has moved: update the pattern"
+
+
+def test_a_quoted_value_that_holds_an_option_is_not_that_option() -> None:
+    shown = 'blumkin drive list --folder "Trips --order newest" --order name'
+
+    assert _words_of(shown) == [
+        "drive",
+        "list",
+        "--folder",
+        "Trips --order newest",
+        "--order",
+        "name",
+    ]
+    only_quoted = _resolve(_words_of("blumkin drive list --folder 'a --order b'"))
+    assert only_quoted is not None
+    assert [w for w in only_quoted[2] if not any(c.isspace() for c in w)] == ["--folder"]
