@@ -636,3 +636,38 @@ def test_the_receipt_from_issue_1018_reads_all_four_fields() -> None:
 
     assert (fields.vendor.value, fields.total.value) == ("Cafe Lisboa", "18.50")
     assert (fields.currency.value, fields.date.value) == ("EUR", "2026-12-10")
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["Total 18.50 EUR 10-Dec", "Total 18.50 2026-12-10", "Total 18.50 EUR 10/12/2026"],
+)
+def test_other_date_shapes_on_the_total_line_do_not_change_the_total(line: str) -> None:
+    fields = parse_receipt_text(f"Cafe Lisboa\n{line}\n")
+
+    assert fields.total.value == "18.50"
+    assert fields.total.confidence is Confidence.HIGH
+
+
+def test_a_trailing_minus_before_a_later_annotation_is_still_withheld() -> None:
+    fields = parse_receipt_text("Cafe Lisboa\nTotal 18.50- EUR on 2026-12-10\n")
+
+    assert fields.total.value is None
+    assert fields.total.confidence is Confidence.LOW
+
+
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "Receipt #ABCDEF12",
+        "Receipt - Customer Copy",
+        "Receipt: Duplicate",
+        "Receipt: Reprint",
+        "Receipt: ABCDEF12",
+        "Merchant Copy",
+    ],
+)
+def test_receipt_headings_that_are_not_names_stay_out_of_the_vendor(heading: str) -> None:
+    fields = parse_receipt_text(f"{heading}\nCorner Cafe\nTotal 4.00\n")
+
+    assert fields.vendor.value == "Corner Cafe"

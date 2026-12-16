@@ -332,15 +332,22 @@ _MONTH_LABEL = {
 }
 _NEGATIVE_AMOUNT = re.compile(
     r"[-\u2212\u2013\u2014]\s*[^\d\s]{0,3}\s*\d|\(\s*[^\d\s()]{0,3}\s*\d[\d .,]*\)|"
-    r"\d\s*[-\u2212]\s*(?:[a-z]{3}\s*)?$|\b(?:cr|credit)\b",
+    r"\d\s*[-\u2212](?!\d)|\b(?:cr|credit)\b",
     re.IGNORECASE,
 )
 #: A dash-separated date (`2026-12-10`, `10-12-2026`): its hyphens are not minus signs.
-_DASHED_DATE = re.compile(r"\b(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}-\d{1,2}-\d{2,4})\b")
+_DASHED_DATE = re.compile(
+    r"\b(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}-\d{1,2}-\d{2,4}|\d{1,2}-[A-Za-z]{3,9}(?:-\d{2,4})?)\b"
+)
 _NOISE_LETTERS = "OoIlSBZ|"
 #: A letterhead line that names the vendor after a label (`Merchant: Cafe Lisboa`).
 _VENDOR_LABEL = re.compile(
-    r"^\s*(?:merchant|receipt|store|vendor)\s*[:#-]\s*(?P<name>\S.*)$", re.IGNORECASE
+    r"^\s*(?P<label>merchant|receipt|store|vendor)\s*[:-]\s*(?P<name>\S.*)$", re.IGNORECASE
+)
+#: After `Receipt:` a name is taken only when it is not an identifier or a copy marker.
+_NOT_A_RECEIPT_NAME = re.compile(
+    r"\d|\b(?:copy|customer|duplicate|merchant|no|number|original|reprint|reprinted)\b",
+    re.IGNORECASE,
 )
 #: A card line that is a balance or a reference, not a payment (`Gift card balance $2.00`).
 _NOT_PAID_LINE = re.compile(
@@ -383,7 +390,8 @@ _TOTAL_LINE = re.compile(
     r"\b(?:amount\s+due|balance\s+due|grand\s+total|total\s+amount|total(?:\s+due)?)\b"
 )
 _VENDOR_SKIP = re.compile(
-    r"receipt|invoice|order|tel\b|phone|www\.|http|@|thank|welcome|\d{3}[-. ]\d{3,4}|"
+    r"receipt|invoice|order|tel\b|phone|www\.|http|@|thank|welcome|\bcopy\b|duplicate|reprint|"
+    r"\d{3}[-. ]\d{3,4}|"
     r"^\s*tip\b|this is your|charge summary|^\s*your\s+(?:charge|ride|total|trip)\b|"
     r"^\s*(?:hi|hello|dear)\b|"
     r"^\s*(?:amex|cash|change|mastercard|sub\s*-?\s*total|tax|total|visa)\b|\d[.,]\d{2}\b",
@@ -734,6 +742,8 @@ def _parse_vendor(text: str, sender: str | None = None) -> ReceiptField:
         labelled = _VENDOR_LABEL.match(line)
         if labelled is not None:
             line = labelled.group("name").strip()
+            if labelled.group("label").casefold() == "receipt" and _NOT_A_RECEIPT_NAME.search(line):
+                continue
         letters = sum(char.isalpha() for char in line)
         if not 2 <= len(line) <= 60 or letters < 2 or letters / len(line) < 0.6:
             continue
@@ -777,6 +787,9 @@ def _refund_check(field: ReceiptField, refund: bool) -> ReceiptField:
 
 def _total_on_line(raw: str, after_keyword: str) -> _Amount | None:
     """The amount on one total line, or a doubtful marker when the line cannot be trusted."""
+    # A date on the line (`2026-12-10`, `10-Dec`) is neither an amount nor a minus sign.
+    raw = _DASHED_DATE.sub(" ", raw)
+    after_keyword = _DASHED_DATE.sub(" ", after_keyword)
     found = [(match, _parse_amount(match.group())) for match in _AMOUNT_RUN.finditer(raw)]
     if not found:
         return None
@@ -799,7 +812,7 @@ def _total_on_line(raw: str, after_keyword: str) -> _Amount | None:
             note="a letter touches the total (OCR may have misread a digit); check the amount",
             doubtful=True,
         )
-    if _NEGATIVE_AMOUNT.search(_DASHED_DATE.sub(" ", after_keyword)):
+    if _NEGATIVE_AMOUNT.search(after_keyword):
         return _Amount(
             value=None,
             has_decimals=True,
