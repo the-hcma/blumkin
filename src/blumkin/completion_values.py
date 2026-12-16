@@ -40,6 +40,19 @@ def skill_ids(ctx: click.Context, param: click.Parameter, incomplete: str) -> li
     ]
 
 
+def skill_domain_names(
+    ctx: click.Context, param: click.Parameter, incomplete: str
+) -> list[CompletionItem]:
+    """Skill domains for `skills list|search --domain` (the in-code catalog)."""
+    from blumkin.skills import skill_domains
+
+    return [
+        CompletionItem(item["domain"])
+        for item in skill_domains()
+        if item["domain"].startswith(incomplete)
+    ]
+
+
 def task_names(ctx: click.Context, param: click.Parameter, incomplete: str) -> list[CompletionItem]:
     """Task template names from the config and active profile `tasks/` directories."""
     try:
@@ -340,6 +353,7 @@ _WIRING: tuple[tuple[str, str, object, tuple[tuple[str, ...], ...]], ...] = (
     ("option", "--mask", mask_roles, (("browser",),)),
     ("option", "--profile", profile_names, ()),
     ("argument", "skill_id", skill_ids, (("skills", "describe"),)),
+    ("option", "--domain", skill_domain_names, (("skills", "list"), ("skills", "search"))),
     ("option", "--tz", time_zones, ()),
     ("option", "--folder", mail_folders, (("mail", "list"),)),
     # Recipients only: `mail move --to` is a destination folder, not an address.

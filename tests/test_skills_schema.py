@@ -408,6 +408,9 @@ _ARG_SIGNATURES = {
         ("--ocr", False, "flag"),
     ],
     "skills.describe": [("skill-id", True, "string")],
+    "skills.domains": [],
+    "skills.list": [("--domain", False, "string")],
+    "skills.search": [("query", True, "string"), ("--domain", False, "string")],
 }
 
 
@@ -446,6 +449,7 @@ _ENUM_VALUES = {
     ("docs.update", "--format"): ["markdown", "text"],
     ("drive.list", "--order"): ["modified", "name"],
     ("mcp.serve", "--tool-names"): ["dotted", "underscore"],
+    ("mcp.serve", "--tool-mode"): ["flat", "indexed"],
     ("calendar.create", "--repeat"): ["daily", "weekly", "monthly"],
     ("calendar.create", "--allow"): ["busy", "exclusion", "holiday", "hours", "weekend"],
     ("calendar.update", "--allow"): ["busy", "exclusion", "holiday", "hours", "weekend"],
@@ -594,7 +598,9 @@ _CONSENT = {
     "people.context": (False, False),
     "people.resolve": (False, False),
     "skills.describe": (False, False),
+    "skills.domains": (False, False),
     "skills.list": (False, False),
+    "skills.search": (False, False),
     "tasks.create": (True, False),
     "tasks.delete": (True, False),
     "tasks.list": (False, False),

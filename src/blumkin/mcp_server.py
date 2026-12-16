@@ -26,7 +26,7 @@ from typing import Any
 
 from blumkin.config import list_profiles, load_config
 from blumkin.providers.kind import ProviderConfigError
-from blumkin.skills import BESPOKE_SKILLS, LONG_RUNNING_SKILLS, skills_catalog
+from blumkin.skills import BESPOKE_SKILLS, LONG_RUNNING_SKILLS, skill_domain, skills_catalog
 from blumkin.skills.dispatch import run_skill
 from blumkin.skills.errors import ServerOutdatedError, UnknownArgumentError, classify_exception
 from blumkin.version import build_version, read_installed_version, running_command
@@ -67,6 +67,12 @@ _CONFIRM_SKILLS = frozenset({"mail.auto-reply", "meeting.transcription", "tasks.
 # A synthetic read-only tool (not a catalog skill) so an agent can enumerate the
 # accounts this server can act as without shell access - issue #227.
 _PROFILES_LIST_TOOL = "profiles.list"
+# `--tool-mode indexed` (issue #1014): three generic tools instead of one per skill, so a client
+# with a tight tool budget finds a skill by searching the catalog, then calls it by id.
+_SKILLS_CALL_TOOL = "skills.call"
+_SKILLS_DESCRIBE_TOOL = "skills.describe"
+_SKILLS_SEARCH_TOOL = "skills.search"
+_INDEX_TOOLS = (_SKILLS_SEARCH_TOOL, _SKILLS_DESCRIBE_TOOL, _SKILLS_CALL_TOOL)
 # `--tool-names underscore` (see `tool_wire_name`): Grok skips any tool whose name is not ASCII
 # letters, digits, underscores and hyphens, so a dotted id is offered with underscores instead.
 _JSON_TYPE = {
@@ -123,6 +129,7 @@ def build_server(
     only: tuple[str, ...] = (),
     stale_check: Callable[[], ServerOutdatedError | None] | None = None,
     tool_names: str = "dotted",
+    tool_mode: str = "flat",
 ) -> Server:
     """Build the low-level MCP `Server`.
 
@@ -152,12 +159,25 @@ def build_server(
     # from the list but a description may still point at it.
     all_ids = [s["id"] for s in skills_catalog()["skills"] if s["id"] not in _EXCLUDED]
     all_ids.append(_PROFILES_LIST_TOOL)
+    indexed = tool_mode == "indexed"
+    if indexed:
+        all_ids.extend(_INDEX_TOOLS)
+        by_wire = {tool_wire_name(i, tool_names): i for i in _INDEX_TOOLS}
+        if any(tool.name == _PROFILES_LIST_TOOL for tool in tools):
+            by_wire[tool_wire_name(_PROFILES_LIST_TOOL, tool_names)] = _PROFILES_LIST_TOOL
 
     def client_text(text: str) -> str:
         return _rename_ids(text, all_ids, tool_names)
 
-    listed = [_client_tool(tool, tool_names, client_text) for tool in tools]
     names = {tool.name for tool in tools}
+    if indexed:
+        index_tools = _index_tools(multi=multi, profiles=profiles)
+        keep = [t for t in tools if t.name == _PROFILES_LIST_TOOL]
+        listed = [_client_tool(t, tool_names, client_text) for t in [*index_tools, *keep]]
+    else:
+        listed = [_client_tool(tool, tool_names, client_text) for tool in tools]
+    schemas = {tool.name: tool.input_schema for tool in tools}
+    skills_by_id = {s["id"]: s for s in skills_catalog()["skills"] if s["id"] in names}
     tool_props = {tool.name: set(tool.input_schema["properties"]) for tool in tools}
     bool_props = {
         tool.name: {
@@ -198,10 +218,34 @@ def build_server(
                     _unknown_argument_error(params.name, sorted(params.arguments), set())
                 )
             return _profiles_list_result(profiles, pinned_name=profile)
+        shown = params.name
+        raw_args: dict[str, Any] = dict(params.arguments or {})
+        if indexed and tool_id == _SKILLS_SEARCH_TOOL:
+            return _search_result(raw_args, skills_by_id)
+        if indexed and tool_id == _SKILLS_DESCRIBE_TOOL:
+            return _describe_result(raw_args, skills_by_id, schemas)
+        if indexed and tool_id == _SKILLS_CALL_TOOL:
+            inner = raw_args.get("skill")
+            inner_args = raw_args.get("arguments", {})
+            if not isinstance(inner, str) or not isinstance(inner_args, dict):
+                return _error_result(
+                    ValueError("`skill` must be a skill id and `arguments` an object")
+                )
+            if inner not in names or inner == _PROFILES_LIST_TOOL:
+                return _error_result(
+                    LookupError(f"unknown skill: {inner} (find ids with {_SKILLS_SEARCH_TOOL})")
+                )
+            outer_profile = raw_args.get("profile")
+            tool_id, shown = inner, inner
+            raw_args = dict(inner_args)
+            if outer_profile is not None:
+                raw_args["profile"] = outer_profile
+        elif indexed:
+            return _error_result(LookupError(f"unknown tool: {params.name}"))
         if tool_id not in names:
             # Not reworded: it must keep the name the client sent, not the one it should send.
             return _error_result(LookupError(f"unknown tool: {params.name}"))
-        args: dict[str, Any] = dict(params.arguments or {})
+        args: dict[str, Any] = raw_args
         # Per-call account selection (issue #227): a pinned server ignores it, a
         # multi-account server requires it, a single-account server may omit it.
         try:
@@ -224,7 +268,7 @@ def build_server(
         if unknown:
             return _error_result(
                 _unknown_argument_error(
-                    params.name, unknown, tool_props[tool_id], tool_id=tool_id, rewrite=client_text
+                    shown, unknown, tool_props[tool_id], tool_id=tool_id, rewrite=client_text
                 )
             )
         # The low-level Server does not type-check arguments against the schema, so
@@ -251,8 +295,10 @@ def build_server(
     return Server(
         "blumkin",
         version=build_version(),
-        instructions=_server_instructions(
-            profiles, pinned_name=profile, profiles_tool=profiles_tool
+        instructions=_with_index(
+            _server_instructions(profiles, pinned_name=profile, profiles_tool=profiles_tool),
+            list(skills_by_id.values()) if indexed else None,
+            client_text,
         ),
         on_list_tools=on_list_tools,
         on_call_tool=on_call_tool,
@@ -265,12 +311,19 @@ def serve(
     read_only: bool = False,
     only: tuple[str, ...] = (),
     tool_names: str = "dotted",
+    tool_mode: str = "flat",
 ) -> None:
     """Run the stdio MCP server; blocks until the client disconnects."""
     import anyio
 
     anyio.run(
-        lambda: _serve_async(profile=profile, read_only=read_only, only=only, tool_names=tool_names)
+        lambda: _serve_async(
+            profile=profile,
+            read_only=read_only,
+            only=only,
+            tool_names=tool_names,
+            tool_mode=tool_mode,
+        )
     )
 
 
@@ -380,6 +433,94 @@ def _effective_profile(
     return None
 
 
+def _describe_result(
+    args: dict[str, Any], skills_by_id: dict[str, dict[str, Any]], schemas: dict[str, Any]
+) -> types.CallToolResult:
+    skill_id = args.get("skill")
+    skill = skills_by_id.get(skill_id) if isinstance(skill_id, str) else None
+    if skill is None:
+        return _error_result(
+            LookupError(f"unknown skill: {skill_id} (find ids with {_SKILLS_SEARCH_TOOL})")
+        )
+    body: dict[str, Any] = {
+        "ok": True,
+        "domain": skill["domain"],
+        "id": skill["id"],
+        "input_schema": schemas[skill["id"]],
+        "mutates": skill["mutates"],
+        "notifies_others": skill["notifies_others"],
+        "scopes": skill["scopes"],
+        "summary": skill["summary"],
+    }
+    return _json_result(body)
+
+
+def _index_tools(*, multi: bool, profiles: list[dict[str, Any]]) -> list[types.Tool]:
+    profile_prop: dict[str, Any] = {}
+    if multi and profiles:
+        profile_prop["profile"] = {
+            "type": "string",
+            "enum": [item["name"] for item in profiles],
+            "description": _profile_arg_description(profiles),
+        }
+    read = types.ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=True)
+    call_required = ["skill", *(["profile"] if profile_prop else [])]
+    return [
+        types.Tool(
+            name=_SKILLS_SEARCH_TOOL,
+            description=(
+                "Find blumkin skills. With no arguments, lists the domains (mail, calendar, "
+                "chat, ...) and how many skills each holds; with `domain` lists that domain; "
+                "with `query` matches ids and summaries. Read-only."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "domain": {"type": "string", "description": "Only skills in this domain."},
+                    "query": {"type": "string", "description": "Text in a skill id or summary."},
+                },
+            },
+            annotations=read,
+            _meta=None,
+        ),
+        types.Tool(
+            name=_SKILLS_DESCRIBE_TOOL,
+            description=(
+                "Describe one skill: its summary, whether it mutates or notifies others, its "
+                "scopes and the input schema its `arguments` must follow. Read-only."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {"skill": {"type": "string", "description": "A skill id."}},
+                "required": ["skill"],
+            },
+            annotations=read,
+            _meta=None,
+        ),
+        types.Tool(
+            name=_SKILLS_CALL_TOOL,
+            description=(
+                "Run one skill by id with `arguments` shaped as `skills.describe` shows. A skill "
+                "that notifies people or changes a shared setting needs `confirm: true` inside "
+                "`arguments`. May change data or notify others, depending on the skill."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "arguments": {"type": "object", "description": "The skill's arguments."},
+                    "skill": {"type": "string", "description": "A skill id."},
+                    **profile_prop,
+                },
+                "required": call_required,
+            },
+            annotations=types.ToolAnnotations(
+                read_only_hint=False, destructive_hint=True, open_world_hint=True
+            ),
+            _meta=None,
+        ),
+    ]
+
+
 def _input_schema(
     skill: dict[str, Any],
     *,
@@ -431,6 +572,13 @@ def _input_schema(
     if required:
         schema["required"] = sorted(set(required))
     return schema
+
+
+def _json_result(body: dict[str, Any]) -> types.CallToolResult:
+    return types.CallToolResult(
+        content=[types.TextContent(type="text", text=json.dumps(body))],
+        structured_content=body,
+    )
 
 
 def _needs_confirm(skill: dict[str, Any]) -> bool:
@@ -501,6 +649,67 @@ def _profiles_list_tool() -> types.Tool:
     )
 
 
+def _search_result(
+    args: dict[str, Any], skills_by_id: dict[str, dict[str, Any]]
+) -> types.CallToolResult:
+    unknown = sorted(set(args) - {"domain", "query"})
+    if unknown:
+        return _error_result(
+            _unknown_argument_error(_SKILLS_SEARCH_TOOL, unknown, {"domain", "query"})
+        )
+    query, domain = args.get("query"), args.get("domain")
+    if not all(v is None or isinstance(v, str) for v in (query, domain)):
+        return _error_result(ValueError("`query` and `domain` must be strings"))
+    callable_skills = list(skills_by_id.values())
+    counts: dict[str, int] = {}
+    for skill in callable_skills:
+        counts[skill["domain"]] = counts.get(skill["domain"], 0) + 1
+    needle = (query or "").strip().lower()
+    matched = (
+        [
+            skill
+            for skill in callable_skills
+            if (domain is None or skill["domain"] == domain)
+            and (needle in skill["id"].lower() or needle in skill["summary"].lower())
+        ]
+        if (needle or domain)
+        else []
+    )
+    body: dict[str, Any] = {
+        "ok": True,
+        "domains": [{"count": n, "domain": d} for d, n in sorted(counts.items())],
+        "skills": [
+            {
+                "domain": s["domain"],
+                "id": s["id"],
+                "mutates": s["mutates"],
+                "notifies_others": s["notifies_others"],
+                "summary": s["summary"],
+            }
+            for s in matched
+        ],
+    }
+    return _json_result(body)
+
+
+def _with_index(
+    base: str | None, skills: list[dict[str, Any]] | None, rewrite: Callable[[str], str]
+) -> str | None:
+    """``base`` plus, in indexed mode, the searchable domains (``skills`` is None when flat)."""
+    if skills is None:
+        return base
+    counts: dict[str, int] = {}
+    for skill in skills:
+        counts[skill_domain(skill["id"])] = counts.get(skill_domain(skill["id"]), 0) + 1
+    listed = ", ".join(f"{d} ({n})" for d, n in sorted(counts.items()))
+    text = rewrite(
+        f"Skills are indexed, not listed one by one. Find one with {_SKILLS_SEARCH_TOOL} "
+        f"(domains: {listed}), read its arguments with {_SKILLS_DESCRIBE_TOOL}, then run it "
+        f"with {_SKILLS_CALL_TOOL}."
+    )
+    return f"{base}\n\n{text}" if base else text
+
+
 def _rename_ids(text: str, ids: list[str], style: str) -> str:
     """``text`` with each tool id in it written the way a client of this ``style`` calls it."""
     if style == "dotted" or not text:
@@ -528,7 +737,12 @@ def _selected(tool_id: str, only: tuple[str, ...]) -> bool:
 
 
 async def _serve_async(
-    *, profile: str | None, read_only: bool, only: tuple[str, ...], tool_names: str = "dotted"
+    *,
+    profile: str | None,
+    read_only: bool,
+    only: tuple[str, ...],
+    tool_names: str = "dotted",
+    tool_mode: str = "flat",
 ) -> None:
     running_build = build_version()
     stale_check = _stale_server_checker(running_build)
@@ -538,6 +752,7 @@ async def _serve_async(
         only=only,
         stale_check=stale_check,
         tool_names=tool_names,
+        tool_mode=tool_mode,
     )
     async with stdio_server() as (read_stream, write_stream):
         await serve_streams(server, read_stream, write_stream)

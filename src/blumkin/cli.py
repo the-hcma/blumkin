@@ -294,7 +294,7 @@ from blumkin.receipts import (
 )
 from blumkin.repository_status import current_status
 from blumkin.secret_store import macos_keychain_missing
-from blumkin.skills import describe_skill, skills_catalog
+from blumkin.skills import describe_skill, search_skills, skill_domains, skills_catalog
 from blumkin.skills.calendar import (
     format_calendar_get_human,
     format_calendar_list_human,
@@ -7422,16 +7422,62 @@ def skills() -> None:
     """
 
 
-@skills.command("list", epilog=help_text.SKILLS_EPILOG)
+def _skills_filtered(domain: str | None, as_json: bool, query: str | None = None) -> list[dict]:
+    """Catalog entries in ``domain`` (and matching ``query``); an unknown domain exits not-found."""
+    if domain is not None and domain not in {d["domain"] for d in skill_domains()}:
+        _emit_error(
+            error="not_found",
+            message=f"Unknown skill domain: {domain}",
+            as_json=as_json,
+            hint="List them with `blumkin skills domains`.",
+        )
+        raise SystemExit(EXIT_NOT_FOUND)
+    if query is not None:
+        return search_skills(query, domain=domain)
+    return [s for s in skills_catalog()["skills"] if domain is None or s["domain"] == domain]
+
+
+@skills.command("domains", epilog=help_text.SKILLS_DOMAINS_EPILOG)
 @click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
 @click.pass_context
-def skills_list(ctx: click.Context, as_json_flag: bool) -> None:
-    """List every skill id and one-line summary (prefer --json for agents)."""
-    catalog = skills_catalog()
+def skills_domains(ctx: click.Context, as_json_flag: bool) -> None:
+    """List the skill domains and how many skills each holds."""
+    domains = skill_domains()
     if _as_json(ctx, as_json_flag):
-        emit_json(catalog)
+        emit_json({"domains": domains, "ok": True})
         return
-    for skill in catalog["skills"]:
+    for item in domains:
+        emit_lines([f"{item['domain']} ({item['count']}): {item['summary']}"])
+
+
+@skills.command("list", epilog=help_text.SKILLS_EPILOG)
+@click.option("--domain", default=None, help="Only skills in this domain (see `skills domains`).")
+@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
+@click.pass_context
+def skills_list(ctx: click.Context, domain: str | None, as_json_flag: bool) -> None:
+    """List every skill id and one-line summary (prefer --json for agents)."""
+    as_json = _as_json(ctx, as_json_flag)
+    chosen = _skills_filtered(domain, as_json)
+    if as_json:
+        emit_json({**skills_catalog(), "skills": chosen})
+        return
+    for skill in chosen:
+        emit_lines([f"{skill['id']}: {skill['summary']}"])
+
+
+@skills.command("search", epilog=help_text.SKILLS_SEARCH_EPILOG)
+@click.argument("query")
+@click.option("--domain", default=None, help="Only skills in this domain.")
+@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
+@click.pass_context
+def skills_search(ctx: click.Context, query: str, domain: str | None, as_json_flag: bool) -> None:
+    """Find skills whose id or summary contains QUERY (case-insensitive)."""
+    as_json = _as_json(ctx, as_json_flag)
+    found = _skills_filtered(domain, as_json, query)
+    if as_json:
+        emit_json({"ok": True, "skills": found})
+        return
+    for skill in found:
         emit_lines([f"{skill['id']}: {skill['summary']}"])
 
 
@@ -11582,6 +11628,15 @@ def mcp_group() -> None:
     help="Tool names: dotted ids (mail.inbox) or underscores (mail_inbox), for clients "
     "such as Grok that skip a name with a dot.",
 )
+@click.option(
+    "--tool-mode",
+    "tool_mode",
+    type=click.Choice(["flat", "indexed"]),
+    default="flat",
+    show_default=True,
+    help="flat: one tool per skill. indexed: only skills.search, skills.describe and "
+    "skills.call, for clients with a tight tool budget.",
+)
 @click.pass_context
 def mcp_serve_cmd(
     ctx: click.Context,
@@ -11589,6 +11644,7 @@ def mcp_serve_cmd(
     read_only: bool,
     only: tuple[str, ...],
     tool_names: str,
+    tool_mode: str,
 ) -> None:
     """Start the stdio MCP server. Blocks until the client disconnects."""
     try:
@@ -11612,7 +11668,13 @@ def mcp_serve_cmd(
         raw = ctx.obj.get("profile")
         if isinstance(raw, str) and raw.strip():
             profile = raw.strip()
-    mcp_server.serve(profile=profile, read_only=read_only, only=tuple(only), tool_names=tool_names)
+    mcp_server.serve(
+        profile=profile,
+        read_only=read_only,
+        only=tuple(only),
+        tool_names=tool_names,
+        tool_mode=tool_mode,
+    )
 
 
 def _create_first_run_config_if_missing(

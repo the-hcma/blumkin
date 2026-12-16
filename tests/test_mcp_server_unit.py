@@ -1206,3 +1206,99 @@ def test_blumkin_mcp_serve_over_stdio_accepts_initialize_after_an_enveloped_prob
     assert "error" not in replies[2], replies[2]
     assert replies[2]["result"]["serverInfo"]["name"]
     assert replies[3]["result"]["tools"]
+
+
+def _indexed_tools(**kwargs: Any) -> dict[str, Any]:
+    server = build_server(tool_mode="indexed", **kwargs)
+    return {t.name: t for t in _drive_server(server, lambda c: c.list_tools()).tools}
+
+
+def _indexed_call(name: str, arguments: dict[str, Any], **kwargs: Any) -> Any:
+    server = build_server(tool_mode="indexed", **kwargs)
+    return _drive_server(server, lambda c: c.call_tool(name, arguments))
+
+
+def test_indexed_mode_lists_only_the_index_tools_and_profiles() -> None:
+    tools = _indexed_tools()
+    assert set(tools) == {"skills.call", "skills.describe", "skills.search", "profiles.list"}
+    assert tools["skills.search"].annotations.read_only_hint is True
+    assert tools["skills.describe"].annotations.read_only_hint is True
+    # the generic call cannot know whether it mutates or notifies: say so, never claim read-only
+    assert tools["skills.call"].annotations.read_only_hint is False
+    assert tools["skills.call"].annotations.destructive_hint is True
+
+
+def test_indexed_instructions_carry_the_domain_index() -> None:
+    server = build_server(tool_mode="indexed")
+    text = server.instructions or ""
+    assert "skills.search" in text and "mail" in text and "calendar" in text
+
+
+def test_indexed_search_finds_skills_and_respects_the_domain() -> None:
+    result = _indexed_call("skills.search", {"query": "draft", "domain": "mail"})
+    ids = [s["id"] for s in result.structured_content["skills"]]
+    assert "mail.draft" in ids and all(i.startswith("mail.") for i in ids)
+    listing = _indexed_call("skills.search", {})
+    assert listing.structured_content["domains"]
+
+
+def test_indexed_search_hides_what_read_only_cannot_call() -> None:
+    result = _indexed_call("skills.search", {"query": "send"}, read_only=True)
+    ids = [s["id"] for s in result.structured_content["skills"]]
+    assert "mail.send-draft" not in ids
+
+
+def test_indexed_describe_returns_the_input_schema() -> None:
+    result = _indexed_call("skills.describe", {"skill": "calendar.today"})
+    body = result.structured_content
+    assert body["id"] == "calendar.today"
+    assert body["input_schema"]["type"] == "object"
+    assert body["mutates"] is False
+    missing = _indexed_call("skills.describe", {"skill": "nope.nope"})
+    assert missing.is_error
+
+
+def test_indexed_call_dispatches_like_the_flat_tool() -> None:
+    prov = SimpleNamespace(calendar_today=AsyncMock(return_value={"events": []}))
+    with (
+        patch("blumkin.mcp_server.load_config", return_value=_CFG),
+        patch("blumkin.skills.dispatch.get_provider", return_value=prov),
+    ):
+        result = _indexed_call("skills.call", {"skill": "calendar.today", "arguments": {}})
+    assert result.is_error is False
+    assert result.structured_content == {"events": []}
+    assert prov.calendar_today.await_count == 1
+
+
+def test_indexed_call_keeps_the_consent_gate_and_unknown_checks() -> None:
+    gated = _indexed_call("skills.call", {"skill": "mail.send-draft", "arguments": {}})
+    assert gated.is_error
+    unknown = _indexed_call("skills.call", {"skill": "no.such", "arguments": {}})
+    assert unknown.is_error
+    bad_arg = _indexed_call("skills.call", {"skill": "calendar.today", "arguments": {"zzz": 1}})
+    assert bad_arg.is_error
+
+
+def test_indexed_call_refuses_a_skill_the_flat_server_would_not_list() -> None:
+    result = _indexed_call(
+        "skills.call", {"skill": "mail.send-draft", "arguments": {"confirm": True}}, read_only=True
+    )
+    assert result.is_error
+
+
+def test_the_default_mode_is_still_flat() -> None:
+    assert "skills.search" not in _list_tools()
+
+
+def test_cli_mcp_serve_passes_tool_mode() -> None:
+    from click.testing import CliRunner
+
+    from blumkin.cli import main
+
+    captured: dict[str, Any] = {}
+    with patch("blumkin.mcp_server.serve", lambda **kw: captured.update(kw)):
+        r = CliRunner().invoke(main, ["mcp", "serve", "--tool-mode", "indexed"])
+        assert r.exit_code == 0, r.output
+        assert captured["tool_mode"] == "indexed"
+        CliRunner().invoke(main, ["mcp", "serve"])
+        assert captured["tool_mode"] == "flat"

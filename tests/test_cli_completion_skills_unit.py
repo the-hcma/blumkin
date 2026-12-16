@@ -35,3 +35,10 @@ def test_skills_describe_offers_every_skill_id_with_no_prefix() -> None:
 
 def test_a_prefix_no_skill_has_completes_nothing() -> None:
     assert _values("blumkin skills describe zzz") == []
+
+
+def test_skills_domain_option_completes_a_domain() -> None:
+    for command in ("skills list --domain ", "skills search --domain "):
+        values = _values(f"blumkin {command}")
+        assert {"mail", "calendar"} <= set(values)
+    assert _values("blumkin skills list --domain ma") == ["mail"]

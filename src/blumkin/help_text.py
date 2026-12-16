@@ -4208,6 +4208,27 @@ take PDFs. The photo is turned upright using its EXIF orientation and scaled dow
 `<photo name>.pdf`. It never overwrites a file and the original photo is left alone.
 """
 
+SKILLS_DOMAINS_EPILOG = """
+Example:
+
+\b
+  blumkin skills domains --json
+
+Lists each domain (the first part of a skill id: mail, calendar, chat, ...) with its
+skill count. Narrow with `blumkin skills list --domain mail`.
+"""
+
+SKILLS_SEARCH_EPILOG = """
+Examples:
+
+\b
+  blumkin skills search draft --json
+  blumkin skills search react --domain chat
+
+Matches the text, ignoring case, against skill ids and summaries. An empty result is
+not an error. Read one hit with `blumkin skills describe`.
+"""
+
 SKILLS_DESCRIBE_EPILOG = """
 Example:
 
@@ -4331,8 +4352,11 @@ SKILLS_EPILOG = """
 Examples:
 
 \b
+  blumkin skills domains --json
   blumkin skills list --json
+  blumkin skills list --domain mail --json
   blumkin skills describe mail.draft --json
+  blumkin skills search draft --json
 
 `skills list` is the machine-readable catalog of everything blumkin can do, with
 a `notifies_others` flag per skill. Prefer `--json` in agent sessions.

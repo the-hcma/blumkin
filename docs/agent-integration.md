@@ -255,6 +255,7 @@ Real output, with `skills` cut to one entry — the full list carries every skil
         "calendar",
         "today"
       ],
+      "domain": "calendar",
       "id": "calendar.today",
       "mutates": false,
       "notifies_others": false,
