@@ -335,12 +335,12 @@ _NEGATIVE_AMOUNT = re.compile(
     r"\d\s*[-\u2212]\s*$|\d[-\u2212](?!\d)|\b(?:cr|credit)\b",
     re.IGNORECASE,
 )
-#: A dash-separated date (`2026-12-10`, `10-12-2026`): its hyphens are not minus signs.
 _MONTH_NAME = (
     r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|"
     r"sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
 )
-#: Never starts inside an amount (`18.50-EUR` is not the date `50-EUR`).
+#: A dash-separated date (`2026-12-10`, `10-12-2026`, `10-Dec`): its hyphens are not minus
+#: signs. It never starts inside an amount (`18.50-EUR` is not the date `50-EUR`).
 _DASHED_DATE = re.compile(
     rf"(?<![\d.,])\b(?:\d{{4}}-\d{{1,2}}-\d{{1,2}}|\d{{1,2}}-\d{{1,2}}-\d{{2,4}}|"
     rf"\d{{1,2}}-{_MONTH_NAME}(?:-\d{{2,4}})?)\b",
@@ -398,7 +398,7 @@ _TOTAL_LINE = re.compile(
 )
 _VENDOR_SKIP = re.compile(
     r"receipt|invoice|order|tel\b|phone|www\.|http|@|thank|welcome|"
-    r"^\s*(?:(?:bank|cardholder|customer|merchant|store|your)\s+)?copy\b|"
+    r"^\s*(?:(?:bank|cardholder|customer|merchant|store|your)\s+)copy\b|^\s*copy\s*$|"
     r"\b(?:cardholder|customer|merchant)\s+copy\b|^\s*(?:duplicate|reprint(?:ed)?)\b|"
     r"\d{3}[-. ]\d{3,4}|"
     r"^\s*tip\b|this is your|charge summary|^\s*your\s+(?:charge|ride|total|trip)\b|"
@@ -721,7 +721,8 @@ def _paid_amounts(text: str) -> list[str]:
     """
     on_payment: list[str] = []
     elsewhere: set[str] = set()
-    for raw in text.splitlines():
+    for line in text.splitlines():
+        raw = _DASHED_DATE.sub(" ", line)  # a date is neither an amount nor a minus sign
         amounts = [_parse_amount(run) for run in _AMOUNT_RUN.findall(raw)]
         clear = [a.value for a in amounts if a.value and a.has_decimals and not a.doubtful]
         if len(clear) != 1:

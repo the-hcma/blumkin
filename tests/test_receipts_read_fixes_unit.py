@@ -702,3 +702,21 @@ def test_a_business_name_with_copy_in_it_is_still_a_vendor() -> None:
     fields = parse_receipt_text("The Local Copy Shop\nTotal 4.00\n")
 
     assert fields.vendor.value == "The Local Copy Shop"
+
+
+def test_a_date_on_a_card_line_does_not_make_the_card_charge_a_refund() -> None:
+    text = "Cafe Lisboa\nTotl 18.50\nVISA 18.50 10-Dec\n"
+
+    fields = parse_receipt_text(text)
+
+    assert fields.total.value == "18.50"
+
+
+@pytest.mark.parametrize("name", ["Copy Express", "Copy Corner", "Copy Shop 24"])
+def test_a_business_name_starting_with_copy_is_a_vendor(name: str) -> None:
+    assert parse_receipt_text(f"{name}\nTotal 4.00\n").vendor.value == name
+
+
+@pytest.mark.parametrize("heading", ["Copy", "Merchant Copy", "Customer Copy", "Your copy"])
+def test_copy_marker_lines_are_not_a_vendor(heading: str) -> None:
+    assert parse_receipt_text(f"{heading}\nCorner Cafe\nTotal 4.00\n").vendor.value == "Corner Cafe"
