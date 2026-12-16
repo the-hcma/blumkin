@@ -148,11 +148,11 @@ tags = ["@personal", "personal", "google", "gmail"]
   Or vault just the secret by hand:
 
   ```bash
-  blumkin auth set-app-secret --kind google_client_secret \
+  blumkin --profile personal auth set-app-secret --kind google_client_secret \
     --from-file /absolute/or/~/path/to/google-oauth-desktop-client.json
   ```
 
-  The vaulted value then takes precedence over the file's own `client_secret`, and `google_oauth_client_file` itself becomes optional once `client_id` (and any of the endpoint overrides above, if needed) live in `config.toml`. This does not delete the file - before removing it, set `client_id` in `config.toml`, remove the `google_oauth_client_file` setting, and confirm `blumkin auth refresh` still works without the JSON fallback in place; only delete the original file once that verification succeeds.
+  The vaulted value then takes precedence over the file's own `client_secret`, and `google_oauth_client_file` itself becomes optional once `client_id` (and any of the endpoint overrides above, if needed) live in `config.toml`. This does not delete the file - before removing it, set `client_id` in `config.toml`, remove the `google_oauth_client_file` setting, and confirm `blumkin --profile personal auth refresh` still works without the JSON fallback in place (name the Google profile: with `default_profile` set to a Microsoft profile, a bare `blumkin auth refresh` checks that one instead); only delete the original file once that verification succeeds.
 - Token files land under `~/.config/blumkin/profiles/personal/`.
 - Inspect keys without dumping secrets:
 
