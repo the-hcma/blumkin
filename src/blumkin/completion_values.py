@@ -248,7 +248,8 @@ def narration_voices(
     from blumkin.browser.narration_kokoro import KokoroEngine
 
     try:
-        engine = get_engine("auto", config_dir())
+        chosen = ctx.params.get("engine")
+        engine = get_engine(chosen if isinstance(chosen, str) else "auto", config_dir())
         names = engine.voices() if isinstance(engine, KokoroEngine) else SayEngine().voice_names()
     except Exception:  # noqa: BLE001 - completion must never break the shell
         return []
@@ -261,7 +262,10 @@ def onepassword_vault_names(
 ) -> list[CompletionItem]:
     """The vaults the active profile lists in `onepassword_vaults` (names only, never an item)."""
     try:
-        vaults = load_config().onepassword_vaults
+        profile = ctx.find_root().params.get("profile")
+        vaults = load_config(
+            profile=profile if isinstance(profile, str) else None
+        ).onepassword_vaults
     except Exception:  # noqa: BLE001 - completion must never break the shell
         return []
     return [CompletionItem(name) for name in vaults if name.startswith(incomplete)]

@@ -1302,3 +1302,24 @@ def test_cli_mcp_serve_passes_tool_mode() -> None:
         assert captured["tool_mode"] == "indexed"
         CliRunner().invoke(main, ["mcp", "serve"])
         assert captured["tool_mode"] == "flat"
+
+
+def test_indexed_call_refuses_a_stray_wrapper_argument() -> None:
+    result = _indexed_call(
+        "skills.call", {"skill": "calendar.today", "arguments": {}, "tz": "Pacific/Honolulu"}
+    )
+    assert result.is_error
+
+
+def test_indexed_underscore_names_keep_skill_ids_dotted_in_hints() -> None:
+    server = build_server(tool_mode="indexed", tool_names="underscore")
+    tools = {t.name: t for t in _drive_server(server, lambda c: c.list_tools()).tools}
+    assert set(tools) == {"skills_call", "skills_describe", "skills_search", "profiles_list"}
+    result = _drive_server(
+        server,
+        lambda c: c.call_tool(
+            "skills_call", {"skill": "calendar.create", "arguments": {"attendees": ["a@b.c"]}}
+        ),
+    )
+    assert result.is_error
+    assert "calendar.update" in result.content[0].text

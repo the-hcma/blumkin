@@ -3419,9 +3419,9 @@ Examples:
   blumkin loop run-once probe-trigger
   blumkin loop run-once probe-trigger --json
 
-Runs one trigger now (manual dry run): serializes on the task instance, applies
-the wall-clock budget and retries, and appends one journal row (ids and outcome
-only).
+Runs one trigger now, with its normal effects (not a dry run): serializes on the
+task instance, applies the wall-clock budget and retries, and appends one journal
+row (ids and outcome only).
 """
 
 LOOP_STATUS_EPILOG = """

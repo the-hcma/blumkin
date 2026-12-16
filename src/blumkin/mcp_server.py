@@ -161,7 +161,8 @@ def build_server(
     all_ids.append(_PROFILES_LIST_TOOL)
     indexed = tool_mode == "indexed"
     if indexed:
-        all_ids.extend(_INDEX_TOOLS)
+        # Skill ids stay dotted in indexed mode: `skills.call` takes the canonical id.
+        all_ids = [*_INDEX_TOOLS, _PROFILES_LIST_TOOL]
         by_wire = {tool_wire_name(i, tool_names): i for i in _INDEX_TOOLS}
         if any(tool.name == _PROFILES_LIST_TOOL for tool in tools):
             by_wire[tool_wire_name(_PROFILES_LIST_TOOL, tool_names)] = _PROFILES_LIST_TOOL
@@ -225,6 +226,11 @@ def build_server(
         if indexed and tool_id == _SKILLS_DESCRIBE_TOOL:
             return _describe_result(raw_args, skills_by_id, schemas)
         if indexed and tool_id == _SKILLS_CALL_TOOL:
+            stray = sorted(set(raw_args) - {"arguments", "profile", "skill"})
+            if stray:
+                return _error_result(
+                    _unknown_argument_error(params.name, stray, {"arguments", "profile", "skill"})
+                )
             inner = raw_args.get("skill")
             inner_args = raw_args.get("arguments", {})
             if not isinstance(inner, str) or not isinstance(inner_args, dict):
