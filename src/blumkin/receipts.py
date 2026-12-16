@@ -332,12 +332,19 @@ _MONTH_LABEL = {
 }
 _NEGATIVE_AMOUNT = re.compile(
     r"[-\u2212\u2013\u2014]\s*[^\d\s]{0,3}\s*\d|\(\s*[^\d\s()]{0,3}\s*\d[\d .,]*\)|"
-    r"\d\s*[-\u2212](?!\d)|\b(?:cr|credit)\b",
+    r"\d\s*[-\u2212]\s*$|\d[-\u2212](?!\d)|\b(?:cr|credit)\b",
     re.IGNORECASE,
 )
 #: A dash-separated date (`2026-12-10`, `10-12-2026`): its hyphens are not minus signs.
+_MONTH_NAME = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|"
+    r"sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+)
+#: Never starts inside an amount (`18.50-EUR` is not the date `50-EUR`).
 _DASHED_DATE = re.compile(
-    r"\b(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}-\d{1,2}-\d{2,4}|\d{1,2}-[A-Za-z]{3,9}(?:-\d{2,4})?)\b"
+    rf"(?<![\d.,])\b(?:\d{{4}}-\d{{1,2}}-\d{{1,2}}|\d{{1,2}}-\d{{1,2}}-\d{{2,4}}|"
+    rf"\d{{1,2}}-{_MONTH_NAME}(?:-\d{{2,4}})?)\b",
+    re.IGNORECASE,
 )
 _NOISE_LETTERS = "OoIlSBZ|"
 #: A letterhead line that names the vendor after a label (`Merchant: Cafe Lisboa`).
@@ -390,7 +397,9 @@ _TOTAL_LINE = re.compile(
     r"\b(?:amount\s+due|balance\s+due|grand\s+total|total\s+amount|total(?:\s+due)?)\b"
 )
 _VENDOR_SKIP = re.compile(
-    r"receipt|invoice|order|tel\b|phone|www\.|http|@|thank|welcome|\bcopy\b|duplicate|reprint|"
+    r"receipt|invoice|order|tel\b|phone|www\.|http|@|thank|welcome|"
+    r"^\s*(?:(?:bank|cardholder|customer|merchant|store|your)\s+)?copy\b|"
+    r"\b(?:cardholder|customer|merchant)\s+copy\b|^\s*(?:duplicate|reprint(?:ed)?)\b|"
     r"\d{3}[-. ]\d{3,4}|"
     r"^\s*tip\b|this is your|charge summary|^\s*your\s+(?:charge|ride|total|trip)\b|"
     r"^\s*(?:hi|hello|dear)\b|"

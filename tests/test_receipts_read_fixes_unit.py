@@ -671,3 +671,34 @@ def test_receipt_headings_that_are_not_names_stay_out_of_the_vendor(heading: str
     fields = parse_receipt_text(f"{heading}\nCorner Cafe\nTotal 4.00\n")
 
     assert fields.vendor.value == "Corner Cafe"
+
+
+@pytest.mark.parametrize("line", ["Total 18.50 - thank you", "Total 18.50 EUR - see you soon"])
+def test_a_dash_used_as_a_separator_is_not_a_minus_sign(line: str) -> None:
+    fields = parse_receipt_text(f"Cafe Lisboa\n{line}\n")
+
+    assert fields.total.value == "18.50"
+    assert fields.total.confidence is Confidence.HIGH
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["Total 18.50-CREDIT", "Total 18.50-EUR 2026-12-10", "Total 18.50-EUR 10-Dec"],
+)
+def test_a_minus_or_credit_stuck_to_the_amount_is_withheld_even_with_a_date(line: str) -> None:
+    fields = parse_receipt_text(f"Cafe Lisboa\n{line}\n")
+
+    assert fields.total.value is None
+    assert fields.total.confidence is Confidence.LOW
+
+
+def test_only_month_names_count_as_a_day_month_date() -> None:
+    assert parse_receipt_text("Shop\nTotal 18.50 10-Dec\n").total.value == "18.50"
+    # `10-Foo` is no date, so its hyphen still counts as a minus sign and the total is withheld.
+    assert parse_receipt_text("Shop\nTotal 18.50 10-Foo\n").total.value is None
+
+
+def test_a_business_name_with_copy_in_it_is_still_a_vendor() -> None:
+    fields = parse_receipt_text("The Local Copy Shop\nTotal 4.00\n")
+
+    assert fields.vendor.value == "The Local Copy Shop"
