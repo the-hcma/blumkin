@@ -141,6 +141,17 @@ class SayEngine:
                 "Expected the macOS `say` command for narration, got none on this machine"
             )
 
+    def voice_names(self) -> list[str]:
+        """The voices `say` lists, by the short name it takes after `-v` (empty if unreadable)."""
+        try:
+            done = subprocess.run(  # noqa: S603, S607 - a fixed command
+                ["say", "-v", "?"], capture_output=True, text=True, timeout=5.0, check=False
+            )
+        except OSError, subprocess.TimeoutExpired:
+            return []
+        found = (_SAY_VOICE_LINE.match(line) for line in (done.stdout or "").splitlines())
+        return sorted({m.group(1).strip().split(" (")[0] for m in found if m})
+
     def check_voice(self, voice: str) -> None:
         """Refuse a voice `say` does not list; a listing that cannot be read blocks nothing."""
         try:

@@ -195,6 +195,31 @@ def browser_task_names(
     return items
 
 
+def currency_codes(
+    ctx: click.Context, param: click.Parameter, incomplete: str
+) -> list[CompletionItem]:
+    """Common ISO 4217 codes for `receipts rehome --currency` (static; any code is accepted)."""
+    wanted = incomplete.upper()
+    return [CompletionItem(code) for code in _CURRENCIES if code.startswith(wanted)]
+
+
+def flow_names(ctx: click.Context, param: click.Parameter, incomplete: str) -> list[CompletionItem]:
+    """Flow names of the task's saved site model (`browser model flows TASK <Tab>`)."""
+    from blumkin.browser.model import load_model, resolve_store
+    from blumkin.config import load_browser_setup
+
+    task = ctx.params.get("task")
+    if not isinstance(task, str):
+        return []
+    try:
+        model = load_model(resolve_store(load_browser_setup()), task)
+    except Exception:  # noqa: BLE001 - completion must never break the shell
+        return []
+    if model is None:
+        return []
+    return [CompletionItem(flow.name) for flow in model.flows if flow.name.startswith(incomplete)]
+
+
 def ledger_instances(
     ctx: click.Context, param: click.Parameter, incomplete: str
 ) -> list[CompletionItem]:
@@ -213,6 +238,32 @@ def ledger_instances(
         for name, phase in found
         if name.startswith(incomplete)
     ]
+
+
+def narration_voices(
+    ctx: click.Context, param: click.Parameter, incomplete: str
+) -> list[CompletionItem]:
+    """Voices for `--voice`: the installed Kokoro voices, else the ones macOS `say` lists."""
+    from blumkin.browser.narration import SayEngine, get_engine
+
+    try:
+        engine = get_engine("auto", config_dir())
+        names = engine.voices() if hasattr(engine, "voices") else SayEngine().voice_names()
+    except Exception:  # noqa: BLE001 - completion must never break the shell
+        return []
+    wanted = incomplete.casefold()
+    return [CompletionItem(name) for name in names if name.casefold().startswith(wanted)]
+
+
+def onepassword_vault_names(
+    ctx: click.Context, param: click.Parameter, incomplete: str
+) -> list[CompletionItem]:
+    """The vaults the active profile lists in `onepassword_vaults` (names only, never an item)."""
+    try:
+        vaults = load_config().onepassword_vaults
+    except Exception:  # noqa: BLE001 - completion must never break the shell
+        return []
+    return [CompletionItem(name) for name in vaults if name.startswith(incomplete)]
 
 
 def mail_folders(
@@ -336,6 +387,23 @@ def time_zones(ctx: click.Context, param: click.Parameter, incomplete: str) -> l
 
 # --- wiring --------------------------------------------------------------------------------------
 
+#: Common ISO 4217 codes offered for a receipt's currency (any other code is still accepted).
+_CURRENCIES = (
+    "AUD",
+    "BRL",
+    "CAD",
+    "CHF",
+    "CNY",
+    "EUR",
+    "GBP",
+    "INR",
+    "JPY",
+    "MXN",
+    "NZD",
+    "SEK",
+    "USD",
+)
+
 #: Commands whose `--profile` is compared with the configured profile names, never with tags.
 _PROFILE_NAMES_ONLY = frozenset({"loop init"})
 _RECIPIENT_COMMANDS = (("mail", "draft"), ("mail", "forward"), ("mail", "reply"))
@@ -349,6 +417,13 @@ _WIRING: tuple[tuple[str, str, object, tuple[tuple[str, ...], ...]], ...] = (
     ("argument", "instance", ledger_instances, (("browser",),)),
     ("argument", "page_id", model_page_ids, (("browser",),)),
     ("option", "--role", browser_roles, (("browser",),)),
+    ("option", "--task", browser_task_names, (("receipts", "rehome"),)),
+    ("option", "--instance", ledger_instances, (("receipts", "rehome"),)),
+    ("option", "--currency", currency_codes, (("receipts", "rehome"),)),
+    ("option", "--voice", narration_voices, (("browser",),)),
+    ("option", "--flow", flow_names, (("browser", "ledger", "apply"),)),
+    ("argument", "name", flow_names, (("browser", "model", "flows"),)),
+    ("option", "--vault", onepassword_vault_names, (("secret",),)),
     ("option", "--within", within_roles, (("browser",),)),
     ("option", "--mask", mask_roles, (("browser",),)),
     ("option", "--profile", profile_names, ()),

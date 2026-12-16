@@ -42,3 +42,21 @@ def test_skills_domain_option_completes_a_domain() -> None:
         values = _values(f"blumkin {command}")
         assert {"mail", "calendar"} <= set(values)
     assert _values("blumkin skills list --domain ma") == ["mail"]
+
+
+def test_receipt_currency_completes_iso_codes() -> None:
+    assert _values("blumkin receipts rehome --currency U") == ["USD"]
+    assert "EUR" in _values("blumkin receipts rehome --currency ")
+
+
+def test_voice_and_flow_and_vault_completers_never_break_without_config(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
+    for words in (
+        "blumkin browser record stop demo --voice ",
+        "blumkin browser model flows demo ",
+        "blumkin browser ledger apply demo trip receipt r1 --flow ",
+        "blumkin secret list --vault ",
+    ):
+        assert isinstance(_values(words), list)
