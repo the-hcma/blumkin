@@ -507,7 +507,9 @@ def _choice_problems(name: str, shown: str) -> list[str]:
             continue
         accepted, case_sensitive = choices[flag]
         known = set(accepted) if case_sensitive else {c.casefold() for c in accepted}
-        if (value if case_sensitive else value.casefold()) not in known and value.upper() != value:
+        if (value if case_sensitive else value.casefold()) not in known and not re.fullmatch(
+            r"[A-Z][A-Z0-9_]*", value
+        ):
             problems.append(
                 f"{name}: `{shown}`: {value!r} is not a choice of {flag} "
                 f"({', '.join(map(str, accepted))}) on {' '.join(path)}"
@@ -533,6 +535,7 @@ def test_every_choice_value_a_skill_or_guide_shows_is_one_of_the_choices() -> No
         ("blumkin drive list --order newest", False),
         ("blumkin drive list --order Name", True),  # `--order` is not case sensitive
         ("blumkin drive list --order Newest", False),
+        ("blumkin drive list --order 5", False),  # digits are a value, not a placeholder
         ("blumkin drive list --order <order>", True),
         ("blumkin drive list --order ORDER", True),
         ("blumkin drive list --top 5", True),
