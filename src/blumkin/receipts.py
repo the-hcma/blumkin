@@ -331,8 +331,13 @@ _MONTH_LABEL = {
     12: "December",
 }
 _NEGATIVE_AMOUNT = re.compile(
-    r"[-\u2212\u2013\u2014]\s*[^\d\s]{0,3}\s*\d|\(\s*[^\d\s()]{0,3}\s*\d[\d .,]*\)|"
-    r"\d\s*[-\u2212]\s*$|\d[-\u2212](?!\d)|\b(?:cr|credit)\b",
+    r"[-\u2212\u2013\u2014]\s*[^\d\s]{0,3}\s*\d|"
+    # brackets round an amount, with or without a currency code or symbol inside them
+    rf"\(\s*(?:(?:{_CODE_WORDS})\s*)?[^\d\s()]{{0,3}}\s*\d[\d .,]*(?:\s*(?:{_CODE_WORDS}))?\s*\)|"
+    # a minus after the amount: at the end of the line, glued to the next digit-less word, or
+    # spaced before a currency code (`18.50 - EUR`)
+    rf"\d\s*[-\u2212]\s*$|\d[-\u2212](?!\d)|\d\s+[-\u2212]\s*(?:{_CODE_WORDS})\b|"
+    r"\b(?:cr|credit)\b",
     re.IGNORECASE,
 )
 _MONTH_NAME = (
@@ -351,10 +356,14 @@ _NOISE_LETTERS = "OoIlSBZ|"
 _VENDOR_LABEL = re.compile(
     r"^\s*(?P<label>merchant|receipt|store|vendor)\s*:\s*(?P<name>\S.*)$", re.IGNORECASE
 )
-#: After `Receipt:` a name is taken only when it is not an identifier or a copy marker.
+#: After `Receipt:` a value that is an identifier or a complete status or copy marker is not a
+#: name: `Receipt: ABCDEF12`, `Receipt: Customer Copy`, `Receipt: Sale`. A name that merely holds a
+#: digit or one of these words (`Studio 54`, `The Original Pancake House`) is still a name.
 _NOT_A_RECEIPT_NAME = re.compile(
-    r"\d|\b(?:copy|credit|customer|duplicate|merchant|no|number|original|paid|refund|reprint|"
-    r"reprinted|return|returns|sale|summary|tax|void|voided)\b",
+    r"#?\s*[A-Z0-9][A-Z0-9-]*\d[A-Z0-9-]*|"  # one token with a digit: an identifier
+    r"(?:(?:bank|cardholder|customer|duplicate|merchant|original|reprinted?|store)\s+)*"
+    r"(?:copy|credit|duplicate|no\.?|number|paid|refund|reprint(?:ed)?|return(?:s|ed)?|sale|"
+    r"summary|tax|void(?:ed)?)",
     re.IGNORECASE,
 )
 #: A card line that is a balance or a reference, not a payment (`Gift card balance $2.00`).
@@ -753,7 +762,9 @@ def _parse_vendor(text: str, sender: str | None = None) -> ReceiptField:
         labelled = _VENDOR_LABEL.match(line)
         if labelled is not None:
             line = labelled.group("name").strip()
-            if labelled.group("label").casefold() == "receipt" and _NOT_A_RECEIPT_NAME.search(line):
+            if labelled.group("label").casefold() == "receipt" and _NOT_A_RECEIPT_NAME.fullmatch(
+                line
+            ):
                 continue
         letters = sum(char.isalpha() for char in line)
         if not 2 <= len(line) <= 60 or letters < 2 or letters / len(line) < 0.6:

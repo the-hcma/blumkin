@@ -738,3 +738,31 @@ def test_a_hyphen_after_a_label_word_is_part_of_the_name(name: str) -> None:
 @pytest.mark.parametrize("heading", ["Receipt: Refund", "Receipt: Sale", "Receipt: Paid"])
 def test_receipt_status_headings_are_not_a_vendor(heading: str) -> None:
     assert parse_receipt_text(f"{heading}\nCorner Cafe\nTotal 4.00\n").vendor.value == "Corner Cafe"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Total 18.50 - EUR 2026-12-10",
+        "Total (18.50 EUR) 2026-12-10",
+        "Total (EUR 18.50) 2026-12-10",
+        "Total 18.50 - EUR",
+        "Total (18.50 EUR)",
+    ],
+)
+def test_a_refund_with_a_currency_is_withheld_with_or_without_a_date(line: str) -> None:
+    fields = parse_receipt_text(f"Cafe Lisboa\n{line}\n")
+
+    assert fields.total.value is None
+    assert fields.total.confidence is Confidence.LOW
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["Studio 54", "The Original Pancake House", "Cafe No 5", "Sale Street Bakery"],
+)
+def test_a_labelled_name_holding_a_digit_or_a_marker_word_is_still_a_name(name: str) -> None:
+    fields = parse_receipt_text(f"Receipt: {name}\nTotal 4.00\n")
+
+    assert fields.vendor.value == name
+    assert fields.vendor.confidence is Confidence.LOW
