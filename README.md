@@ -233,18 +233,18 @@ Microsoft token cache files (under `profiles/<name>/`):
 
 ### Optional Microsoft scope add-ons
 
-Some Microsoft features need Graph scopes beyond the base set. Each is an opt-in boolean key in the `[profiles.<name>]` table (default `false`), so a profile asks for nothing it does not use, and a command whose toggle is off fails closed with a usage error that names the key. After turning one on, run `blumkin auth login` once to consent to the new scopes. Google has no equivalent toggles: its consent covers what blumkin does.
+Some Microsoft features need Graph scopes beyond the base set. Each is an opt-in boolean key in the `[profiles.<name>]` table (default `false`), so a profile asks for nothing it does not use, and a command whose toggle is off fails closed before any Graph call with a usage error (exit 2) that names the key; the one exception is `files_scopes`, where `chat attachments download` exits 4 with `missing_scope` and the share URL. After turning one on, run `blumkin auth login` once to consent to the new scopes. Google has no equivalent toggles: its consent covers what blumkin does.
 
 | Key | Unlocks | Tenant admin consent |
 |-----|---------|----------------------|
 | `docs_scopes` | `docs create` / `docs update` as a `.docx` in OneDrive, and the `drive` verbs (`Files.ReadWrite`) | no |
 | `files_scopes` | `chat attachments download` (`Files.Read`); listing attachments works without it | no |
 | `channel_scopes` | the `channel` and `team` reads: `list`, `last`, `thread`, `watch`, `attachments` | yes (`ChannelMessage.Read.All`) |
-| `channel_write_scopes` | `channel draft`, `send` and `react`; implies `channel_scopes` | no (`ChannelMessage.Send`) |
+| `channel_write_scopes` | `channel draft`, `send` and `react`; implies `channel_scopes` | yes, through the implied read scopes (`ChannelMessage.Send` alone needs none) |
 | `channel_edit_scopes` | `channel edit`, `edit-draft` and `delete` of your own posts; implies `channel_scopes` | yes (`ChannelMessage.ReadWrite`) |
-| `channel_files_scopes` | `channel files list` and `mkdir`; implies `channel_scopes` | may be needed (`Files.ReadWrite.All`) |
+| `channel_files_scopes` | `channel files list` and `mkdir`; implies `channel_scopes` | yes, through the implied read scopes, and `Files.ReadWrite.All` may need it too |
 | `channel_member_scopes` | mentioning a guest who is a member of the team or channel; implies `channel_scopes` | yes (`TeamMember.Read.All`, `ChannelMember.Read.All`) |
-| `channel_manage_scopes` | `channel create` and `channel members`; implies `channel_scopes` | may be needed |
+| `channel_manage_scopes` | `channel create` and `channel members`; implies `channel_scopes` | yes, through the implied read scopes, and the member scopes may need it too |
 | `directory_scopes` | looking up a guest's directory object id so `chat draft --user-id` can start a chat with a guest (`User.ReadBasic.All`) | no |
 
 `blumkin doctor` shows the active scope set, and a command whose toggle is off says which key to set. A personal Microsoft account (`account_type = "personal"`) cannot be granted the Teams scopes at all (see above).
