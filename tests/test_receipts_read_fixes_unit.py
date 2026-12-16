@@ -720,3 +720,8 @@ def test_a_business_name_starting_with_copy_is_a_vendor(name: str) -> None:
 @pytest.mark.parametrize("heading", ["Copy", "Merchant Copy", "Customer Copy", "Your copy"])
 def test_copy_marker_lines_are_not_a_vendor(heading: str) -> None:
     assert parse_receipt_text(f"{heading}\nCorner Cafe\nTotal 4.00\n").vendor.value == "Corner Cafe"
+
+
+def test_a_date_shape_inside_an_amount_is_not_removed_as_a_date() -> None:
+    # `118.50-10-12`: dropping `50-10-12` as a date would leave a total of 118.
+    assert parse_receipt_text("Shop\nTotal 118.50-10-12\n").total.value is None
