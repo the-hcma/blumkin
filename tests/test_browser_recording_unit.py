@@ -2643,6 +2643,35 @@ def test_the_worker_reads_the_masks_back_from_the_meta_file_and_hands_them_to_th
     assert seen["masks"] == (("heading", None), ("cell", "Total"))
 
 
+def test_the_worker_refuses_a_profile_that_is_not_signed_in_to_the_required_account(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = tmp_path / "s"
+    session.mkdir()
+    (session / "meta.json").write_text(
+        json.dumps(
+            {
+                "config_dir": str(tmp_path),
+                "hosts": [],
+                "max_seconds": 5.0,
+                "require_browser_account": "me@example.com",
+                "sign_in_hosts": [],
+                "task": "time-sheet",
+            }
+        )
+    )
+    profile_dir = tmp_path / "profile"
+    profile_dir.mkdir()
+    monkeypatch.setattr(recording, "load_profile", lambda *args: SimpleNamespace(path=profile_dir))
+
+    def must_not_attach(*args: object, **kwargs: object) -> object:
+        raise AssertionError("attached to an unsigned browser")
+
+    monkeypatch.setattr(recording, "attach", must_not_attach)
+
+    assert recording.worker_main(session) == 2
+
+
 def test_a_clip_hands_its_masks_to_the_recorder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
