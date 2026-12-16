@@ -390,12 +390,12 @@ def _shown_options() -> dict[tuple[str, ...], set[str]]:
     """The options each command is shown with in a `blumkin ...` line of a document."""
     shown: dict[tuple[str, ...], set[str]] = {}
     for _, span in _shown_commands():
-        resolved = _resolve(_words_of(span))
+        text = re.split(r"\s+#\s", span, maxsplit=1)[0]
+        text = re.sub(r"'[^']*'|\"[^\"]*\"", "", text)  # a quoted value is never an option
+        resolved = _resolve(text.split()[1:])
         if resolved is None or isinstance(resolved[0], click.Group):
             continue
-        # a word with a space in it was a quoted value: it is not an option
-        words = [word for word in resolved[2] if not any(c.isspace() for c in word)]
-        shown.setdefault(resolved[1], set()).update(_OPTION.findall(" ".join(words)))
+        shown.setdefault(resolved[1], set()).update(_OPTION.findall(" ".join(resolved[2])))
     return shown
 
 
@@ -404,7 +404,10 @@ def _untied_options() -> list[tuple[str, str]]:
 
     An option is tied when a shown `blumkin ...` line uses it with the command, when no other
     command has the name and a document mentions it, or when a line holds both the option and
-    the command's full words (`drive list`), so another group's `list` does not count.
+    the command's full words (`drive list`) in the same paragraph (one line, by the repo's
+    formatting rule). That last rule is a heuristic, not proof: a paragraph that names the
+    command and another command's option passes, so prefer showing the option in a command line.
+    Full words, not the last word, so another group's `list` does not count.
     """
     lines = [line for doc in _DOCS for line in doc.read_text(encoding="utf-8").splitlines()]
     text = "\n".join(lines)
@@ -554,6 +557,14 @@ def test_a_skill_preamble_that_lists_commands_without_json_names_only_such_comma
         _JSON_EXCEPTIONS.search(s.read_text(encoding="utf-8"))
         for s in (_ROOT / ".agents" / "skills").glob("*/SKILL.md")
     ), "the --json preamble this test reads has moved: update the pattern"
+
+
+def test_a_quoted_value_without_a_space_is_not_a_shown_option() -> None:
+    # `mail draft --subject '--not-an-option'` must not count `--not-an-option` as shown
+    text = "blumkin mail draft --subject '--not-an-option'"
+    unquoted = re.sub(r"'[^']*'|\"[^\"]*\"", "", text)
+
+    assert _OPTION.findall(unquoted) == ["--subject"]
 
 
 def test_a_quoted_value_that_holds_an_option_is_not_that_option() -> None:
