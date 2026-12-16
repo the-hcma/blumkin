@@ -332,3 +332,122 @@ def test_the_readme_says_what_every_wired_completion_completes() -> None:
             missing.append(f"{word} ({completer.__name__})")  # type: ignore[attr-defined]
 
     assert missing == [], f"The README's Shell completion section does not mention: {missing}"
+
+
+def _option_names(command: click.Command) -> Iterator[tuple[click.Option, str]]:
+    for param in command.params:
+        if isinstance(param, click.Option):
+            for name in (*param.opts, *param.secondary_opts):
+                if name.startswith("--"):
+                    yield param, name
+
+
+#: Options a command has that no skill or guide names, as `"command words": {"--option"}`.
+#: Empty on purpose: document the option where an agent looks, or list it here with a reason.
+_UNDOCUMENTED_OPTIONS: dict[str, set[str]] = {}
+
+
+def test_every_option_a_command_has_is_named_in_a_skill_or_guide() -> None:
+    text = "\n".join(doc.read_text(encoding="utf-8") for doc in _DOCS)
+    missing = []
+    for path, command in _walk(main):
+        if not path or isinstance(command, click.Group):
+            continue
+        allowed = _UNDOCUMENTED_OPTIONS.get(" ".join(path), set())
+        names: dict[int, list[str]] = {}
+        for param, name in _option_names(command):
+            names.setdefault(id(param), []).append(name)
+        for spellings in names.values():  # `--x / --no-x` is one option: either spelling counts
+            named = any(
+                re.search(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])", text)
+                for name in spellings
+            )
+            if not named and not allowed & set(spellings):
+                missing.append(f"{' '.join(path)} {spellings[0]}")
+
+    assert missing == [], (
+        "These command options are in no skill, guide or the README: name each where an agent "
+        f"would look for it, or list it in _UNDOCUMENTED_OPTIONS with a reason: {missing}"
+    )
+
+
+def _choice_problems(name: str, shown: str) -> list[str]:
+    """A value shown for a choice option that is not one of its choices."""
+    text = re.split(r"\s+#\s", shown, maxsplit=1)[0]
+    tokens = text.split()[1:]
+    resolved = _resolve(tokens)
+    if resolved is None:
+        return []
+    command, path, rest = resolved
+    choices = {
+        spelling: param.type.choices
+        for param in command.params
+        if isinstance(param, click.Option) and isinstance(param.type, click.Choice)
+        for spelling in param.opts
+    }
+    problems = []
+    for index, word in enumerate(rest):
+        flag, equals, value = word.partition("=")
+        if flag not in choices:
+            continue
+        if not equals:
+            if index + 1 >= len(rest):
+                continue
+            value = rest[index + 1]
+        value = value.strip("'\"")
+        # A placeholder (`<x>`, `A|B`, `...`) or a list of alternatives is not a concrete value.
+        if not re.fullmatch(r"[a-z0-9][\w.-]*", value, re.IGNORECASE):
+            continue
+        if value not in choices[flag] and value.upper() != value:
+            problems.append(
+                f"{name}: `{shown}`: {value!r} is not a choice of {flag} "
+                f"({', '.join(map(str, choices[flag]))}) on {' '.join(path)}"
+            )
+    return problems
+
+
+def test_every_choice_value_a_skill_or_guide_shows_is_one_of_the_choices() -> None:
+    problems = [
+        problem for name, shown in _shown_commands() for problem in _choice_problems(name, shown)
+    ]
+
+    assert problems == [], "Docs show a value the option does not accept:\n" + "\n".join(
+        sorted(set(problems))
+    )
+
+
+@pytest.mark.parametrize(
+    ("shown", "ok"),
+    [
+        ("blumkin drive list --order name", True),
+        ("blumkin drive list --order=modified", True),
+        ("blumkin drive list --order newest", False),
+        ("blumkin drive list --order <order>", True),
+        ("blumkin drive list --order ORDER", True),
+        ("blumkin drive list --top 5", True),
+    ],
+)
+def test_the_choice_check_rejects_a_value_that_is_not_a_choice(shown: str, ok: bool) -> None:
+    assert (_choice_problems("x.md", shown) == []) is ok
+
+
+_JSON_EXCEPTIONS = re.compile(r"`([a-z][a-z -]*?)`(?: and `([a-z][a-z -]*?)`)? do not\)")
+
+
+def test_a_skill_preamble_that_lists_commands_without_json_names_only_such_commands() -> None:
+    """`add --json where the command takes it (`secret run` and `secret copy` do not)`."""
+    problems = []
+    for skill in sorted((_ROOT / ".agents" / "skills").glob("*/SKILL.md")):
+        for match in _JSON_EXCEPTIONS.finditer(skill.read_text(encoding="utf-8")):
+            for words in filter(None, match.groups()):
+                resolved = _resolve(words.split())
+                if resolved is None or isinstance(resolved[0], click.Group) or resolved[2]:
+                    problems.append(f"{skill.parent.name}: `{words}` is not a command")
+                elif "--json" in _options_of(resolved[0]):
+                    problems.append(f"{skill.parent.name}: `{words}` does take --json")
+
+    assert problems == [], "\n".join(problems)
+    assert any(
+        _JSON_EXCEPTIONS.search(s.read_text(encoding="utf-8"))
+        for s in (_ROOT / ".agents" / "skills").glob("*/SKILL.md")
+    ), "the --json preamble this test reads has moved: update the pattern"
