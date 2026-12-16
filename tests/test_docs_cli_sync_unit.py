@@ -386,16 +386,23 @@ def _words_of(shown: str) -> list[str]:
         return text.split()[1:]
 
 
+def _options_shown_in(span: str) -> tuple[tuple[str, ...], set[str]] | None:
+    """(command path, options) a `blumkin ...` line shows for a command, a quoted value ignored."""
+    text = re.split(r"\s+#\s", span, maxsplit=1)[0]
+    text = re.sub(r"'[^']*'|\"[^\"]*\"", "", text)  # a quoted value is never an option
+    resolved = _resolve(text.split()[1:])
+    if resolved is None or isinstance(resolved[0], click.Group):
+        return None
+    return resolved[1], set(_OPTION.findall(" ".join(resolved[2])))
+
+
 def _shown_options() -> dict[tuple[str, ...], set[str]]:
     """The options each command is shown with in a `blumkin ...` line of a document."""
     shown: dict[tuple[str, ...], set[str]] = {}
     for _, span in _shown_commands():
-        text = re.split(r"\s+#\s", span, maxsplit=1)[0]
-        text = re.sub(r"'[^']*'|\"[^\"]*\"", "", text)  # a quoted value is never an option
-        resolved = _resolve(text.split()[1:])
-        if resolved is None or isinstance(resolved[0], click.Group):
-            continue
-        shown.setdefault(resolved[1], set()).update(_OPTION.findall(" ".join(resolved[2])))
+        found = _options_shown_in(span)
+        if found is not None:
+            shown.setdefault(found[0], set()).update(found[1])
     return shown
 
 
@@ -559,12 +566,19 @@ def test_a_skill_preamble_that_lists_commands_without_json_names_only_such_comma
     ), "the --json preamble this test reads has moved: update the pattern"
 
 
-def test_a_quoted_value_without_a_space_is_not_a_shown_option() -> None:
-    # `mail draft --subject '--not-an-option'` must not count `--not-an-option` as shown
-    text = "blumkin mail draft --subject '--not-an-option'"
-    unquoted = re.sub(r"'[^']*'|\"[^\"]*\"", "", text)
-
-    assert _OPTION.findall(unquoted) == ["--subject"]
+def test_a_quoted_value_is_not_a_shown_option() -> None:
+    assert _options_shown_in("blumkin mail draft --subject '--not-an-option'") == (
+        ("mail", "draft"),
+        {"--subject"},
+    )
+    assert _options_shown_in('blumkin drive list --folder "Trips --order newest" --order name') == (
+        ("drive", "list"),
+        {"--folder", "--order"},
+    )
+    assert _options_shown_in("blumkin drive list --folder 'a --order b'") == (
+        ("drive", "list"),
+        {"--folder"},
+    )
 
 
 def test_a_quoted_value_that_holds_an_option_is_not_that_option() -> None:
@@ -578,6 +592,3 @@ def test_a_quoted_value_that_holds_an_option_is_not_that_option() -> None:
         "--order",
         "name",
     ]
-    only_quoted = _resolve(_words_of("blumkin drive list --folder 'a --order b'"))
-    assert only_quoted is not None
-    assert [w for w in only_quoted[2] if not any(c.isspace() for c in w)] == ["--folder"]
