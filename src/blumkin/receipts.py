@@ -334,7 +334,7 @@ _NEGATIVE_AMOUNT = re.compile(
     r"[-\u2212\u2013\u2014]\s*[^\d\s]{0,3}\s*\d|"
     # brackets round an amount, with or without a currency code or symbol inside them
     rf"\(\s*(?:(?:{_CODE_WORDS})\s*)?[^\d\s()]{{0,3}}\s*\d[\d .,'\u2019\u00a0\u202f]*"
-    rf"(?:\s*(?:{_CODE_WORDS}|[^\d\s()]{{1,3}}))?\s*\)|"
+    rf"(?:\s*(?:{_CODE_WORDS}|[$\u20ac\u00a3\u00a5\u20b9]))?\s*\)|"
     # a minus after the amount: at the end of the line, glued to the next digit-less word, or
     # spaced before a currency code (`18.50 - EUR`)
     # (a minus glued to a decimal amount, `18.50-EUR`, not to a reference such as `123-ABC`)

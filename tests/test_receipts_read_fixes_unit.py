@@ -800,3 +800,14 @@ def test_a_hyphen_in_a_reference_number_is_not_a_minus_sign(line: str) -> None:
 
     assert fields.total.value == "18.50"
     assert fields.total.confidence is Confidence.HIGH
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["Total EUR 18.50 (2 pax)", "Total EUR 18.50 (2 kg)", "Total EUR 18.50 (20%)"],
+)
+def test_a_quantity_or_percentage_note_in_brackets_is_not_a_refund(line: str) -> None:
+    fields = parse_receipt_text(f"Cafe Lisboa\n{line}\n")
+
+    assert fields.total.value == "18.50"
+    assert fields.total.confidence is Confidence.HIGH
