@@ -37,7 +37,7 @@ Read the skill for the domain you are about to use; each holds that domain's com
 | browser, receipts | `blumkin-browser` | the user's own browser: forms, ledger, screenshots, demo recording with narration, receipts |
 | loop, tasks | `blumkin-loop` | unattended runs and task templates |
 
-Browser tasks built on `blumkin-browser`: `.agents/skills/expense-report` (an expense report), `.agents/skills/time-sheet` (a time sheet) and `.agents/skills/teams-transcript` (a Teams meeting transcript). With the MCP server, `blumkin mcp serve --tool-mode indexed` lists only `skills.search`, `skills.describe` and `skills.call`: search a domain, describe the skill, then call it.
+Browser tasks built on `blumkin-browser`: `.agents/skills/expense-report` (an expense report), `.agents/skills/time-sheet` (a time sheet) and `.agents/skills/teams-transcript` (a Teams meeting transcript). With the MCP server, `blumkin mcp serve --tool-mode indexed` lists only `skills.search`, `skills.describe` and `skills.call` (plus `profiles.list` when there is more than one account): search a domain, describe the skill, then call it.
 
 
 ## Rules that hold in every domain
