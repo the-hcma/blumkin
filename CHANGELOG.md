@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.25.0](https://github.com/the-hcma/blumkin/compare/blumkin-v1.24.0...blumkin-v1.25.0) (2026-12-16)
+
+
+### Features
+
+* **browser:** require_browser_account makes a task refuse a profile … ([#1011](https://github.com/the-hcma/blumkin/issues/1011)) ([941319f](https://github.com/the-hcma/blumkin/commit/941319f508294355bd60286c6f17de152d45ca61))
+
+
+### Bug Fixes
+
+* **browser:** a heading miss says the click may have taken effect and… ([#1010](https://github.com/the-hcma/blumkin/issues/1010)) ([f42a7a7](https://github.com/the-hcma/blumkin/commit/f42a7a74560ced7781ba873c8114eed63235564c))
+
 ## [1.24.0](https://github.com/the-hcma/blumkin/compare/blumkin-v1.23.0...blumkin-v1.24.0) (2026-12-15)
 
 
