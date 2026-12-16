@@ -332,10 +332,16 @@ _MONTH_LABEL = {
 }
 _NEGATIVE_AMOUNT = re.compile(
     r"[-\u2212\u2013\u2014]\s*[^\d\s]{0,3}\s*\d|\(\s*[^\d\s()]{0,3}\s*\d[\d .,]*\)|"
-    r"\d\s*[-\u2212]\s*$|\b(?:cr|credit)\b",
+    r"\d\s*[-\u2212]\s*(?:[a-z]{3}\s*)?$|\b(?:cr|credit)\b",
     re.IGNORECASE,
 )
+#: A dash-separated date (`2026-12-10`, `10-12-2026`): its hyphens are not minus signs.
+_DASHED_DATE = re.compile(r"\b(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}-\d{1,2}-\d{2,4})\b")
 _NOISE_LETTERS = "OoIlSBZ|"
+#: A letterhead line that names the vendor after a label (`Merchant: Cafe Lisboa`).
+_VENDOR_LABEL = re.compile(
+    r"^\s*(?:merchant|receipt|store|vendor)\s*[:#-]\s*(?P<name>\S.*)$", re.IGNORECASE
+)
 #: A card line that is a balance or a reference, not a payment (`Gift card balance $2.00`).
 _NOT_PAID_LINE = re.compile(
     r"\b(?:balance|gift|remaining|reward|rewards|points?|saving|savings)\b", re.IGNORECASE
@@ -725,10 +731,13 @@ def _parse_vendor(text: str, sender: str | None = None) -> ReceiptField:
         )
     for raw in text.splitlines():
         line = raw.strip()
+        labelled = _VENDOR_LABEL.match(line)
+        if labelled is not None:
+            line = labelled.group("name").strip()
         letters = sum(char.isalpha() for char in line)
         if not 2 <= len(line) <= 60 or letters < 2 or letters / len(line) < 0.6:
             continue
-        if _VENDOR_SKIP.search(line):
+        if _VENDOR_SKIP.search(line if labelled is not None else raw.strip()):
             continue
         return ReceiptField(confidence=Confidence.LOW, value=line)
     if sender:
@@ -790,7 +799,7 @@ def _total_on_line(raw: str, after_keyword: str) -> _Amount | None:
             note="a letter touches the total (OCR may have misread a digit); check the amount",
             doubtful=True,
         )
-    if _NEGATIVE_AMOUNT.search(after_keyword):
+    if _NEGATIVE_AMOUNT.search(_DASHED_DATE.sub(" ", after_keyword)):
         return _Amount(
             value=None,
             has_decimals=True,

@@ -587,3 +587,52 @@ def test_trailing_credit_void_and_reversal_in_the_lower_scoring_read_keep_both_r
 def test_a_trailing_credit_card_is_still_not_a_credit() -> None:
     assert not docs_read._has_negative_evidence("TOTAL USD 12.50 CREDIT CARD")
     assert docs_read._has_negative_evidence("TOTAL USD 12.50 CREDIT")
+
+
+# --- issue #1018: a date on the total line, and a labelled vendor ------------------------------
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Total 18.50 EUR 2026-12-10",
+        "Total 18.50 EUR 10-12-2026",
+        "Total: EUR 18.50 on 2026-12-10",
+    ],
+)
+def test_a_date_on_the_total_line_is_not_a_minus_sign(line: str) -> None:
+    fields = parse_receipt_text(f"Cafe Lisboa\n{line}\n")
+
+    assert fields.total.value == "18.50"
+    assert fields.total.confidence is Confidence.HIGH
+
+
+@pytest.mark.parametrize(
+    "line", ["Total -18.50 EUR", "Total (18.50) EUR", "Total 18.50- EUR 2026-12-10"]
+)
+def test_a_real_negative_total_is_still_withheld_even_with_a_date(line: str) -> None:
+    fields = parse_receipt_text(f"Cafe Lisboa\n{line}\n")
+
+    assert fields.total.value is None
+    assert fields.total.confidence is Confidence.LOW
+
+
+@pytest.mark.parametrize("label", ["Receipt", "Vendor", "Merchant", "Store"])
+def test_a_labelled_vendor_line_gives_the_name_after_the_label(label: str) -> None:
+    fields = parse_receipt_text(f"{label}: Cafe Lisboa\nTotal 18.50 EUR 2026-12-10\n")
+
+    assert fields.vendor.value == "Cafe Lisboa"
+    assert fields.vendor.confidence is Confidence.LOW
+
+
+def test_a_receipt_number_line_is_still_not_a_vendor() -> None:
+    fields = parse_receipt_text("Receipt: 100234\nCorner Cafe\nTotal 4.00\n")
+
+    assert fields.vendor.value == "Corner Cafe"
+
+
+def test_the_receipt_from_issue_1018_reads_all_four_fields() -> None:
+    fields = parse_receipt_text("Receipt: Cafe Lisboa\nTotal 18.50 EUR 2026-12-10")
+
+    assert (fields.vendor.value, fields.total.value) == ("Cafe Lisboa", "18.50")
+    assert (fields.currency.value, fields.date.value) == ("EUR", "2026-12-10")
