@@ -58,7 +58,7 @@ None of this is enforced by blumkin's code - it is Entra-side configuration on t
 
 ## 1Password secrets
 
-`blumkin secret` rests on one rule: a secret value is never seen by an agent, printed or logged, and kept on this computer only briefly in two cases a person starts: the clipboard during `secret copy` (cleared after 5 to 120 seconds, best effort), and the private file you made for `secret put --from-file` (overwritten and deleted once the item exists, best effort). The README has the details and limits.
+`blumkin secret` rests on one rule: a secret value is never shown to an agent, printed or logged by blumkin itself (a command you run through `secret run` can still print a value in a form the masker does not recognize, such as base64), and kept on this computer only briefly in two cases a person starts: the clipboard during `secret copy` (cleared after 5 to 120 seconds, best effort), and the private file you made for `secret put --from-file` (overwritten and deleted once the item exists, best effort). The README has the details and limits.
 
 - **No command prints a value.** `secret run` resolves references in memory, sets them only in that one command's environment and masks them (and their JSON-escaped and percent-encoded forms) in its output; a value the command transforms or sends elsewhere is not caught.
 - **Humans only for `put`, `copy` and `share`.** They need a real terminal and refuse an agent with `human_required`; a determined program can still allocate a pseudo-terminal, so the real protection is what an agent is allowed to run at all. None of the `secret` commands is a skill or an MCP tool, so a value does not pass through a model.
@@ -67,7 +67,7 @@ None of this is enforced by blumkin's code - it is Entra-side configuration on t
 
 ## Outbound messages
 
-What reaches another person is bounded in three ways: it needs an explicit `--yes` after the user confirmed the exact text and recipients; `mail send-draft`, `chat send` and `chat edit` enforce a cooldown after the draft was last composed (`confirm_cooldown_seconds`, default 20 seconds), so a draft is never composed and sent in one breath; and the profile's message-policy rules refuse bodies with the usual accidents (mass mentions, bare links, structured plain text, a wrong font, a double signature). See [`docs/outbound-message-policy.md`](./outbound-message-policy.md). Teams channel features sit behind opt-in scope toggles (see the README), so a profile asks Microsoft for nothing it does not use.
+What reaches another person is bounded in three ways: it needs an explicit `--yes` after the user confirmed the exact text and recipients; `mail send-draft`, `chat send` and `chat edit` enforce a cooldown after the draft was last composed (`confirm_cooldown_seconds`, default 20 seconds), so a draft is never composed and sent in one breath; and the profile's message-policy rules refuse bodies with the usual accidents (mass mentions, bare links, structured plain text, a wrong font, a double signature) in the text blumkin composes and validates (a draft edited outside blumkin is not revalidated at send). See [`docs/outbound-message-policy.md`](./outbound-message-policy.md). Teams channel features sit behind opt-in scope toggles (see the README), so a profile asks Microsoft for nothing it does not use.
 
 ## Loop / cron (unattended runner)
 

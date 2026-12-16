@@ -2238,8 +2238,9 @@ def main(
 
     blumkin turns calendar, mail, chat (Teams or Google Chat), Teams channels, files, docs,
     1Password secrets and browser-assisted tasks into small
-    commands a coding agent (or a human) can run over the shell, using delegated
-    OAuth - it acts as the signed-in user, never as an app.
+    commands a coding agent (or a human) can run over the shell. Mail, calendar, chat, channels and
+    files use delegated OAuth: blumkin acts as the signed-in user, never as an app. Secrets use
+    1Password's own sign-in, and browser tasks a browser you sign in to yourself.
 
     Reads work with the base scope set. Writes that notify someone (calendar
     invites, mail sends, chat messages) always require --yes. Run
