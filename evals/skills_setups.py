@@ -80,9 +80,10 @@ def _indexed_route(task: dict[str, Any]) -> dict[str, Any]:
     schemas = {tool.name: tool.input_schema for tool in build_tools()}
     context = indexed_context()
     if set(task["accept"]) & set(_INDEX_TOOLS):  # an index tool itself does the job
-        result = _search_result({}, skills)
+        result = _search_result({"domain": task["domain"]}, skills)
+        listed = json.loads(result.content[0].text)["skills"]  # type: ignore[union-attr]
         return {
-            "reachable": True,
+            "reachable": bool(listed) and all(s["domain"] == task["domain"] for s in listed),
             "rank_in_results": None,
             "round_trips": 1,
             "context_tokens": context + _result_tokens(result),
@@ -133,14 +134,21 @@ def measure_task(task: dict[str, Any]) -> dict[str, Any]:
 
 
 def score_run(task: dict[str, Any], calls: list[str]) -> dict[str, Any]:
-    """Score a recorded live run: `calls` are the skill ids the agent used, in order."""
+    """Score a recorded live run: `calls` are the skill ids the agent used, in order.
+
+    Calls to the index tools (`skills.search`, `skills.describe`, `skills.call`) count as turns
+    and never as wrong choices or a wrong first choice, so the indexed setup is not penalised for its route.
+    """
     accept = set(task["accept"])
     first = calls[0] if calls else None
     return {
         "first_choice": first,
-        "first_choice_correct": first in accept,
+        "first_choice_correct": first in accept or first in _INDEX_TOOLS,
         "turns": len(calls),
-        "wrong_choices": sum(1 for call in calls if call not in accept),
+        # the index tools only find and describe: using them is a turn, not a wrong choice
+        "wrong_choices": sum(
+            1 for call in calls if call not in accept and call not in _INDEX_TOOLS
+        ),
     }
 
 

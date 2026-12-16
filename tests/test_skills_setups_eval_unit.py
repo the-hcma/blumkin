@@ -68,10 +68,24 @@ def test_a_run_is_scored_on_first_choice_turns_and_wrong_choices() -> None:
 def test_listing_skills_is_one_round_trip_in_indexed_mode_because_search_does_it() -> None:
     task = next(t for t in _TASKS if t["id"] == "list-domain-skills")
 
-    assert evals.measure_task(task)["indexed"]["round_trips"] == 1
+    row = evals.measure_task(task)["indexed"]
+
+    assert row["round_trips"] == 1
+    assert row["reachable"] is True  # the result holds the skills of that domain
 
 
 def test_a_skill_search_costs_three_round_trips_search_describe_call() -> None:
     task = next(t for t in _TASKS if t["id"] == "react-to-chat")
 
     assert evals.measure_task(task)["indexed"]["round_trips"] == 3
+
+
+def test_index_tool_calls_are_turns_but_not_wrong_choices() -> None:
+    task = {"accept": ["chat.react"]}
+
+    assert evals.score_run(task, ["skills.search", "skills.describe", "skills.call"]) == {
+        "first_choice": "skills.search",
+        "first_choice_correct": True,
+        "turns": 3,
+        "wrong_choices": 0,
+    }

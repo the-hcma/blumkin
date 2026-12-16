@@ -6,7 +6,7 @@ blumkin can be given to an agent in three ways: the flat MCP tool list (one tool
 
 - `evals/skills_setups_tasks.json` holds six tasks, one skill each: draft a mail, find a free time, react to a chat message, read a receipt, list a domain's skills and search mail. Each names the skill ids that do the job, the queries an agent would type into `skills.search`, and the domain skill file that should show the command. The offline harness never calls a skill; a live run must stop before any call that writes or notifies (the mail draft and the chat reaction included) and score the choice, not the effect.
 - `evals/skills_setups.py` measures, with no network and no model, what each setup puts in front of the agent: the context in estimated tokens (characters divided by four, the same rule for every setup), whether the right skill is reachable, and the round trips the route takes. Run it with `uv run python evals/skills_setups.py` (add `--json` for the raw numbers).
-- `score_run` in the same file scores a live run from the skill ids the agent used, in order: the first choice, whether it was right, the turns and the wrong choices. Those need an agent, so they are collected by hand and scored with it; the offline checks and their tests run in the hermetic suite (`tests/test_skills_setups_eval_unit.py`).
+- `score_run` in the same file scores a live run from the skill ids the agent used, in order: the first choice, whether it was right, the turns and the wrong choices. Calls to the index tools count as turns, never as wrong choices. Those need an agent, so they are collected by hand and scored with it; the offline checks and their tests run in the hermetic suite (`tests/test_skills_setups_eval_unit.py`).
 
 ## What was measured (offline)
 
@@ -18,15 +18,15 @@ The flat tool list is 85 tools and about 13,600 estimated tokens (an earlier mea
 | find a free time | 13625, 1 | 676, 3 | 6952, 1 |
 | react to a chat message | 13625, 1 | 731, 3 | 6335, 1 |
 | read a receipt | 13625, 1 | 2066, 4 | 5142, 1 |
-| list a domain's skills | not applicable | 409, 1 | 4095, 1 |
+| list a domain's skills | not applicable | 1530, 1 | 4095, 1 |
 | search mail | 13625, 1 | 911, 3 | 6337, 1 |
 
-The indexed numbers come from the server's own search and describe handlers over the skills the server offers, so they are what a client of `--tool-mode indexed` receives: the three index tools, the result of each search, and the describe of the skill found.
+The indexed numbers come from the server's own search and describe handlers over the skills the server offers, so they are what a client of `--tool-mode indexed` receives for these calls: the three index tools, the result of each search, and the describe of the skill found. They are for a server with one profile: with two or more, a `profile` choice is added to every flat tool and to `skills.call`, which raises the absolute numbers (the flat list the most). The server's own instruction text is not counted in either setup.
 
 What the numbers say:
 
 - Every task is reachable in every setup. The flat setup has no skill for the listing task because the tool list is the listing.
-- The indexed setup holds the least context for every task, between about 400 and 2,100 tokens against 13,600 for the flat list. Its cost is round trips: a task that needs a skill is three (search, describe, call) at best, and a first query that finds nothing (`receipt` for reading a receipt) makes it four, against one for the other two. Listing the skills is one trip, because `skills.search` with no arguments does it.
+- The indexed setup holds the least context for every task, between about 700 and 2,100 tokens against 13,600 for the flat list. Its cost is round trips: a task that needs a skill is three (search, describe, call) at best, and a first query that finds nothing (`receipt` for reading a receipt) makes it four, against one for the other two. Listing a domain's skills is one trip, because `skills.search` with `domain` set does it (about 1,500 tokens for the mail domain).
 - The skills-only setup holds about the same context whichever task it serves, because it always loads the index and one domain skill.
 
 ## Not measured

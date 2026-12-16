@@ -52,7 +52,7 @@
     },
     {
       "id": "list-domain-skills",
-      "prompt": "List the skills of one domain.",
+      "prompt": "List the skills of the mail domain.",
       "accept": [
         "skills.list",
         "skills.search"
@@ -61,7 +61,8 @@
         "skills"
       ],
       "skill_file": "blumkin",
-      "flat_na": true
+      "flat_na": true,
+      "domain": "mail"
     },
     {
       "id": "search-mail",
