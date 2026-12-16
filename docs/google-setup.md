@@ -260,6 +260,8 @@ blumkin --profile personal auth login
 Interactive login needs a real TTY and a browser (do this in Terminal.app, not a
 noninteractive agent shell).
 
+If the consent page opens in a browser profile signed in to the wrong Google account, set `login_browser` in the profile table to a command that opens the address in the right one (see "Sign-in browser" in the README); the page's address is also printed with the account to sign in as, so you can paste it yourself.
+
 Sign in as the **test user** (or Internal org user) you configured. Allow the
 Calendar / Gmail scopes. On success,
 `~/.config/blumkin/profiles/personal/google_token.json` appears (mode `0600`).

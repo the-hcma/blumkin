@@ -110,7 +110,7 @@ Optional capabilities need explicit config and a fresh sign-in, so `capabilities
 scripts/dev/blumkin --profile <name> auth login
 ```
 
-This opens the system browser for a delegated (public client) sign-in and writes the token cache and auth record under the config directory. It needs a human at a browser, so do not run it yourself. **STOP: ask the user** to run it, for example by typing `! <absolute path to the checkout>/scripts/dev/blumkin --profile <name> auth login` in the agent prompt (a relative path only works if their prompt is in the checkout root). On Google, tell them to tick every box on the consent screen (or "Select all"), otherwise the grant stays partial and the next `auth login` reopens the consent screen.
+This opens the system browser (or the command in the profile's `login_browser`, see "Sign-in browser" in the README) for a delegated (public client) sign-in and writes the token cache and auth record under the config directory. It needs a human at a browser, so do not run it yourself. **STOP: ask the user** to run it, for example by typing `! <absolute path to the checkout>/scripts/dev/blumkin --profile <name> auth login` in the agent prompt (a relative path only works if their prompt is in the checkout root). On Google, tell them to tick every box on the consent screen (or "Select all"), otherwise the grant stays partial and the next `auth login` reopens the consent screen.
 
 Afterwards:
 

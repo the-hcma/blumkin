@@ -6,7 +6,7 @@
 
 **Microsoft 365 and Google Workspace** skills CLI for work or personal accounts - named after [Rose "Mrs. B" Blumkin](https://en.wikipedia.org/wiki/Rose_Blumkin), Berkshire's legendary operator.
 
-blumkin turns your own calendar, mail, and chat into **small, invokable skills** any coding agent (**Grok**, **GitHub Copilot**, **Claude**, …) — or a human — can run over the shell, instead of re-implementing OAuth and the Graph / Google API clients each time.
+blumkin turns your own calendar, mail, chat, Teams channels, files and docs (plus 1Password secrets and browser-assisted chores) into **small, invokable skills** any coding agent (**Grok**, **GitHub Copilot**, **Claude**, …) — or a human — can run over the shell, instead of re-implementing OAuth and the Graph / Google API clients each time.
 
 It acts **as the signed-in user** over **delegated** OAuth (public client + interactive browser). No server, no app-only permissions, no shared secret. `--json` on every command for agents.
 
@@ -16,19 +16,26 @@ One config file, one or more **named profiles** (Microsoft, Google, or both), se
 
 | Group | Skills |
 |-------|--------|
-| `auth` | `login`, `logout`, `refresh`, `status` |
-| `calendar` | `today`, `view`, `freebusy`, `suggest`, `create`, `accept`, `cancel`, `update` |
-| `mail` | `inbox`, `list`, `get`, `folders`, `draft`, `update-draft`, `delete-draft`, `send-draft`, `reply`, `forward`, `signature`, `attachments` (+ `download`) |
-| `chat` (Teams / Google Chat) | `find`, `last`, `send`, `edit`, `delete`, `attachments` (+ `download`) |
-| `browser` | `profile` (`create`, `list`, `delete`), `launch`, `status`, `goto`, `read`, `fill`, `upload`, `click`, `press`, `handoff`, `explore` (`observe`, `click`, `show`, `save`, `discard`), `ledger` (`begin`, `stage`, `apply`, `verify`, `reconcile`, `handoff`, `record`, `report`, `status`, `list`, `close`, `submitted`, `discard`), `model` (`check`, `versions`, `diff`) - browser-assisted tasks that stop before the final submit |
-| `docs` | `create` (a Markdown subset → a real Google Doc, or a `.docx` in OneDrive) |
+| `auth` | `login`, `logout`, `refresh`, `status`, `setup`, `unlock`, `keychain`, `set-app-secret` |
+| `agent` (macOS) | `status`, `lock`, `stop` - the background process that caches credentials behind a presence check |
+| `calendar` | `today`, `view`, `get`, `list`, `freebusy`, `suggest`, `check`, `create`, `update`, `accept`, `tentative`, `decline`, `cancel`, `remove-cancelled` |
+| `mail` | `inbox`, `list`, `search`, `get`, `thread`, `folders`, `move`, `mark`, `delete`, `draft`, `update-draft`, `delete-draft`, `send-draft`, `cancel-send`, `reply`, `forward`, `export`, `signature`, `auto-reply` (alias `oof`), `attachments` (+ `download`) |
+| `chat` (Teams / Google Chat) | `find`, `last`, `watch`, `draft`, `edit-draft`, `send`, `edit`, `delete`, `react`, `attachments` (+ `download`) |
+| `channel` (Teams, Microsoft) | `list`, `last`, `thread`, `watch`, `draft`, `edit-draft`, `send`, `edit`, `delete`, `react`, `attachments` (+ `download`), `create`, `members` (`add`, `list`, `remove`, `set-role`), `files` (`list`, `mkdir`); each group of them behind an opt-in scope toggle (see [Optional Microsoft scope add-ons](#optional-microsoft-scope-add-ons)) |
+| `team` (Microsoft) | `list`, `members list` |
+| `docs` | `create` (a Markdown subset to a real Google Doc, or a `.docx` in OneDrive), `read` (a local PDF, DOCX, XLSX or image), `update` |
 | `drive` (Google Drive / OneDrive) | `list`, `get`, `read`, `download`, `export`, `mkdir`, `move`, `rename`, `upload` |
 | `meeting` (Microsoft) | `get`, `transcription` |
-| `people` | `resolve` |
-| `receipts` | `find`, `read` (OCR with confidence per field), `rehome` (move or copy a confirmed receipt into a managed instance folder) |
+| `people` | `resolve`, `context` |
+| `receipts` | `find`, `read` (OCR with confidence per field), `check`, `summarize` (group receipts into trips), `to-pdf`, `rehome` (move or copy a confirmed receipt into a managed instance folder) |
+| `secret` (optional, 1Password) | `run`, `put`, `copy`, `share`, `list` - never an agent skill, a value is never printed (see [1Password secrets](#1password-secrets-optional)) |
+| `onepassword` (optional) | `users` (`list`, `get`, `suspend`, `reactivate`, `set-credentials`) |
+| `tasks` | `list`, `show`, `create`, `update`, `delete` - named prompt templates kept as Markdown files |
+| `loop` | `init`, `run`, `run-once`, `list`, `status`, `pause`, `resume`, `pending`, `finish`, `agent`, `install-service` - the unattended loop and cron runner (see [`docs/loop.md`](./docs/loop.md)) |
+| `browser` | browser-assisted tasks that stop before the final submit: `profile` (`create`, `list`, `delete`, `share`), `init-task`, `launch`, `status`, `sign-in`, `goto`, `read`, `fill`, `select`, `pick`, `upload`, `click`, `press`, `verify`, `options`, `grid`, `card`, `cell`, `dialog`, `frames`, `inspect`, `download`, `screenshot`, `record` (`start`, `stop`, `clip`, `status`), `narrate`, `narration` (`setup`, `status`), `captures` (`list`, `clean`), `explore` (`observe`, `click`, `show`, `save`, `discard`, `forget`), `model` (`check`, `versions`, `diff`, `flow`, `flows`), `ledger` (`begin`, `stage`, `apply`, `verify`, `reconcile`, `handoff`, `record`, `report`, `status`, `list`, `decide`, `exclude`, `include`, `expect`, `close`, `submitted`, `discard`), `handoff`, `close`, `clear-cache`, `reset-session`, `raise`, `refresh-tab`, `endpoint`, `address`, `transcript` (see [Browser-assisted tasks](#browser-assisted-tasks)) |
 | `mcp` | `serve`, `install`, `status` |
 
-Plus `blumkin doctor` (setup check), `capabilities` (structured capability/status discovery), `skills` / `profiles` (discovery), `upgrade` (self-update via pipx / uv tool / an editable checkout), and `completion`.
+Plus `blumkin doctor` (setup check), `capabilities` (structured capability/status discovery), `skills` (`list`, `describe`) and `profiles` (`list`, `set-email`, `set-address`) for discovery, `upgrade` (self-update via pipx / uv tool / an editable checkout), `uninstall`, and `completion`.
 
 Reads work with the base scope set. Anything that reaches another person (mail send, calendar invite, chat message) needs an explicit `--yes`. Google support is at near-parity with Microsoft — the **Google Workspace** section below has the exact verb list and the handful of provider differences.
 
@@ -57,6 +64,8 @@ blumkin chat watch --with "Sam Rivera" --timeout 120 --json   # exit 6 when noth
 `pipx` puts `blumkin` in its bin dir (usually `~/.local/bin`); `pipx ensurepath` makes sure that is on `PATH`.
 
 On macOS, the wheel also bundles a small compiled `blumkin-agent` daemon (issue #328/#339 - an `ssh-agent`-style background process that can cache decrypted Microsoft/Google credentials behind a local presence check so re-verification happens roughly once per `token_reverify_after` window (default 24h) instead of on every command). The cache is best-effort and macOS-only: non-macOS platforms, `token_reverify_after = 0` / `"never"`, or an unavailable agent all fall back to the direct keychain/file backend. It ships as a prebuilt universal2 binary; installing from PyPI needs no Rust toolchain. Building from a clone does (see "From a clone" below) - without one, or on non-macOS platforms, `blumkin` still works fully, just without that feature (`blumkin agent status` reports it as unavailable).
+
+One presence check is one grant for the whole device: for up to 15 minutes (never longer than a profile's own `token_reverify_after`) it lets any profile's new unlock through without another prompt. `blumkin agent status` shows whether the agent is running, which profiles it holds, and how often you were asked for Touch ID or your device password (`presence_prompts_24h` and `presence_prompts_7d`), with the last few prompts, the process that asked for each (by name and process id only) and why one was needed, so a prompt you did not expect can be traced to the program behind it.
 
 `blumkin agent stop` shuts that agent down entirely (unlike `agent lock`, which only wipes its cached secrets and leaves it running); it respawns on next use, so run it after `blumkin upgrade` to retire an agent still running the previous build. `--all` also stops orphaned agents on legacy socket paths, and a stop with no agent running is a no-op, not an error.
 
@@ -156,7 +165,7 @@ blumkin completion zsh > ~/.blumkin-complete.zsh
 echo 'source ~/.blumkin-complete.zsh' >> ~/.zshrc
 ```
 
-Open a new shell afterwards. The script calls back into `blumkin` for completions, so keep it on `PATH`. Besides commands and options, Tab completes values from your own files: waiting item ids for `blumkin loop finish`, trigger names for `loop pause`, `resume` and `run-once` and template names for `tasks show`, `update` and `delete --name`. These read local files only and complete nothing when the config is missing or broken. `drive upload --mime-type` separately completes a built-in list of common MIME types, which needs no config. The browser commands complete the `TASK` (every task with a `[browser.tasks.*]` policy or a profile; `browser profile share` completes its `TASKS` and `--keep` the same way), the ledger `INSTANCE` of the task already typed, the model `PAGE_ID` of that task's saved model or exploration draft, and `--role` for the command (clickable roles for `click`, field roles for `fill`, `pick`'s own four), `--within` (the container roles) and `--mask` (the element roles a screenshot can cover). `--profile` completes profile names and tags (names only for `loop init`, which takes no tags), `--tz` completes IANA time zone names, `--folder` of `mail list` the well-known folder names, and `--to`, `--cc`, `--bcc` (of `mail draft`, `forward` and `reply`) and `--with` (calendar) the addresses in your own `email-context.md`.
+Open a new shell afterwards. The script calls back into `blumkin` for completions, so keep it on `PATH`. Besides commands and options, Tab completes values from your own files: waiting item ids for `blumkin loop finish`, trigger names for `loop pause`, `resume` and `run-once` and template names for `tasks show`, `update` and `delete --name`. These read local files only and complete nothing when the config is missing or broken. `drive upload --mime-type` separately completes a built-in list of common MIME types, which needs no config. `skills describe` completes its `SKILL_ID` from the built-in catalog, also without config. The browser commands complete the `TASK` (every task with a `[browser.tasks.*]` policy or a profile; `browser profile share` completes its `TASKS` and `--keep` the same way), the ledger `INSTANCE` of the task already typed, the model `PAGE_ID` of that task's saved model or exploration draft, and `--role` for the command (clickable roles for `click`, field roles for `fill`, `pick`'s own four), `--within` (the container roles) and `--mask` (the element roles a screenshot can cover). `--profile` completes profile names and tags (names only for `loop init`, which takes no tags), `--tz` completes IANA time zone names, `--folder` of `mail list` the well-known folder names, and `--to`, `--cc`, `--bcc` (of `mail draft`, `forward` and `reply`) and `--with` (calendar) the addresses in your own `email-context.md`.
 
 ## Config (`~/.config/blumkin/`)
 
@@ -222,6 +231,24 @@ Microsoft token cache files (under `profiles/<name>/`):
 
 `BLUMKIN_CONFIG_DIR` overrides the config **directory** (not a profile) — useful for an isolated setup or tests. Never commit anything under the config dir.
 
+### Optional Microsoft scope add-ons
+
+Some Microsoft features need Graph scopes beyond the base set. Each is an opt-in boolean key in the `[profiles.<name>]` table (default `false`), so a profile asks for nothing it does not use, and a command whose toggle is off fails closed with a usage error that names the key. After turning one on, run `blumkin auth login` once to consent to the new scopes. Google has no equivalent toggles: its consent covers what blumkin does.
+
+| Key | Unlocks | Tenant admin consent |
+|-----|---------|----------------------|
+| `docs_scopes` | `docs create` / `docs update` as a `.docx` in OneDrive, and the `drive` verbs (`Files.ReadWrite`) | no |
+| `files_scopes` | `chat attachments download` (`Files.Read`); listing attachments works without it | no |
+| `channel_scopes` | the `channel` and `team` reads: `list`, `last`, `thread`, `watch`, `attachments` | yes (`ChannelMessage.Read.All`) |
+| `channel_write_scopes` | `channel draft`, `send` and `react`; implies `channel_scopes` | no (`ChannelMessage.Send`) |
+| `channel_edit_scopes` | `channel edit`, `edit-draft` and `delete` of your own posts; implies `channel_scopes` | yes (`ChannelMessage.ReadWrite`) |
+| `channel_files_scopes` | `channel files list` and `mkdir`; implies `channel_scopes` | may be needed (`Files.ReadWrite.All`) |
+| `channel_member_scopes` | mentioning a guest who is a member of the team or channel; implies `channel_scopes` | yes (`TeamMember.Read.All`, `ChannelMember.Read.All`) |
+| `channel_manage_scopes` | `channel create` and `channel members`; implies `channel_scopes` | may be needed |
+| `directory_scopes` | looking up a guest's directory object id so `chat draft --user-id` can start a chat with a guest (`User.ReadBasic.All`) | no |
+
+`blumkin doctor` shows the active scope set, and a command whose toggle is off says which key to set. A personal Microsoft account (`account_type = "personal"`) cannot be granted the Teams scopes at all (see above).
+
 ### Sign-in browser
 
 On a Microsoft profile, `auth login` opens the sign-in page in the system default browser, which may be signed in to the wrong tenant when you use one browser profile per tenant. It prints the sign-in address to stderr with the account it expects (`Sign-in page (sign in as you@example.com): https://...`), so you can paste it into the right profile. To have blumkin open it there itself, set `login_browser` in the `[profiles.<name>]` table to a command: a program, its arguments and exactly one element that is just `"{url}"` (for example `["open", "-na", "Microsoft Edge", "--args", "--profile-directory=Profile 1", "{url}"]` on macOS; Chromium browsers take the profile's directory name, not its display name). It is run without a shell, so the address is a single argument. A command that fails or is missing falls back to the default browser with a note. The same applies to the consent step after a scope change, whether it comes from `auth login` or from the silent token check that precedes it. A Google profile prints its own address and, with `login_browser` set, opens its consent page through the command too (a malformed value is refused when the config loads). `blumkin doctor` warns when the command's program cannot be found.
@@ -266,11 +293,11 @@ tags = ["@personal", "personal", "google", "gmail"]
 
 `blumkin auth login` records the signed-in address as `email = "..."` in that profile the first time (display only - it is never used to pick a profile, and never rewritten afterwards). `blumkin profiles list` shows it, so two profiles are tellable apart at a glance; `blumkin doctor` warns if the profile is later signed in as a different account.
 
-`blumkin --profile NAME profiles set-email [--email ADDRESS]` records or corrects that address explicitly. Unlike the automatic fill, it overwrites an existing value, and with no `--email` it resolves the signed-in address; it is the way to fix the drift `blumkin doctor` reports. `blumkin --profile NAME profiles set-address` stores an optional physical address the same way for browser tasks that need one (see [docs/browser-tasks.md](docs/browser-tasks.md)); it is asked for at a hidden prompt, never printed back, and left out of every listing.
+`blumkin --profile NAME profiles set-email [--email ADDRESS]` records or corrects that address explicitly. Unlike the automatic fill, it overwrites an existing value, and with no `--email` it resolves the signed-in address; it is the way to fix the drift `blumkin doctor` reports. `blumkin --profile NAME profiles set-address` stores an optional physical address the same way for browser tasks that need one (see [docs/browser-tasks.md](docs/browser-tasks.md)); it is asked for at a hidden prompt (or read from standard input with `--stdin`; `--address TEXT` works but lands in shell history and `ps`, and `--clear` removes it), never printed back, and left out of every listing.
 
 Optional: set `client_id` in toml as well; when omitted it is read from the JSON. Keep the client JSON mode `0600` and outside the repo.
 
-Optional non-secret overrides (issue #368): `google_auth_uri`, `google_token_uri`, and `google_redirect_uris` may also be set in toml, each taking precedence over the same field in the Desktop client JSON, which in turn takes precedence over blumkin's own defaults (`https://accounts.google.com/o/oauth2/auth`, `https://oauth2.googleapis.com/token`, `["http://localhost"]`). Most setups never need these — they exist for non-standard endpoints/redirects.
+Optional non-secret overrides (issue #368): `google_auth_uri`, `google_token_uri`, and `google_redirect_uris` may also be set in toml, each taking precedence over the same field in the Desktop client JSON, which in turn takes precedence over blumkin's own defaults (`https://accounts.google.com/o/oauth2/auth`, `https://oauth2.googleapis.com/token`, `["http://localhost"]`). Most setups never need these — they exist for non-standard endpoints/redirects. `blumkin auth setup` takes the same three as `--auth-uri`, `--token-uri` and `--redirect-uri` (repeatable), for a Google profile only.
 
 **Optional: vault `client_secret` in the OS keychain instead of a file (issue #368).** `client_secret` is never accepted in toml, but it no longer has to live in the Desktop client JSON either. The guided path does both the ingest-and-split in one step:
 
@@ -330,7 +357,17 @@ A photo is prepared before it is read: turned upright by its EXIF orientation, s
 
 For chores with no API, such as filing an expense report or filling in a time sheet, blumkin drives a browser **you** sign in to. You create a dedicated profile (`blumkin browser profile create expense-report`), launch it (`blumkin browser launch expense-report`) and sign in by hand; blumkin never sees your credentials. An agent then fills in the form and uploads your receipts over the Chrome DevTools Protocol (Playwright), and **stops before submitting**: the task ends by telling you what to review and which button to press.
 
-Chrome, Edge and Chromium are supported; set `[browser] default = "edge"` in `config.toml` (Chrome is used when it is unset or not installed), and declare what each task may click under `[browser.tasks.<task>]`. The ready-made skills are `expense-report` and `time-sheet`. Setup, the command list, the receipt tools and what blumkin refuses are in [`docs/browser-tasks.md`](./docs/browser-tasks.md), and the threat model is in [`docs/SECURITY-AT-A-GLANCE.md`](./docs/SECURITY-AT-A-GLANCE.md).
+Chrome, Edge and Chromium are supported; set `[browser] default = "edge"` in `config.toml` (Chrome is used when it is unset or not installed; a work or school account needs Edge), and declare what each task may click under `[browser.tasks.<task>]`. `blumkin browser init-task` writes a starting policy from a built-in template (`expense-report`, `time-sheet`, `teams-transcript` or `generic` for a plain web app). The ready-made skills are `expense-report`, `time-sheet` and `teams-transcript`.
+
+What a task policy can say, beyond the allowed hosts and controls:
+
+- `allowed_links` lets a task click record links that run script (a list of `Time Period *` rows), and `browser_args` adds switches to every launch (for example a DNS host-resolver rule or DNS-over-HTTPS); only an allow-list of switches is accepted, and a config with any other is refused when it loads.
+- `require_browser_account` names the account the browser profile itself must be signed in to (the profile's own sign-in, not the web login). Every command that drives the page refuses with `browser_not_signed_in` until it is, `launch` and `status` print the account the profile holds, and `blumkin doctor` warns about a task whose profile lacks it. Pages of a site that needs the browser signed in render wrongly and lose saves otherwise.
+- Tasks of one account can share one signed-in profile with `blumkin browser profile share`.
+- A ledger tracks one trip or period across sessions (`browser ledger`), a recorded site model (`browser explore`, `browser model`) lets a later session check the page instead of rediscovering it, and `grid`, `card` and `cell` read Oracle data grids and time cards.
+- `browser screenshot` and `browser record` capture what happened, with `--mask` to cover elements first, and `browser narrate` adds a spoken cue to a recording.
+
+Setup, the command list, the receipt tools and what blumkin refuses are in [`docs/browser-tasks.md`](./docs/browser-tasks.md), and the threat model is in [`docs/SECURITY-AT-A-GLANCE.md`](./docs/SECURITY-AT-A-GLANCE.md).
 
 ## Loop and cron (unattended)
 
@@ -367,6 +404,8 @@ blumkin acts as **you** over delegated OAuth — no server, no shared secret, no
 - [`docs/agent-integration.md`](./docs/agent-integration.md) — using blumkin from Grok / Pi / Copilot CLI, and the frozen `skills list --json` contract  
 - [`docs/browser-tasks.md`](./docs/browser-tasks.md) - browser-assisted tasks: setup, commands, receipts, what is refused  
 - [`docs/loop.md`](./docs/loop.md) — unattended loop / cron runner: config, systemd, notices, kill switch  
+- [`docs/outbound-message-policy.md`](./docs/outbound-message-policy.md) — what blumkin refuses to send (bare links, fonts, recipients) and how to override  
+- [`docs/microsoft-personal-setup.md`](./docs/microsoft-personal-setup.md) — a personal Microsoft account from scratch  
 - [`docs/operator-config.md`](./docs/operator-config.md) — optional `~/.config/blumkin/*.md` operator-context files (`email-context.md`)  
 - [`docs/RELEASING.md`](./docs/RELEASING.md) — release flow, PyPI trusted publishing, rollback  
 - [`docs/google-setup.md`](./docs/google-setup.md) — Google Cloud Desktop OAuth + blumkin Google profile  
