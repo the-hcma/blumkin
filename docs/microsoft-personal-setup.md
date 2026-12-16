@@ -89,7 +89,7 @@ tags = ["@msa", "microsoft-personal", "live", "msa", "outlook"]
 blumkin --profile microsoft-personal auth login
 ```
 
-Interactive login needs a real TTY and a browser (Terminal.app, not a non-interactive agent shell). Sign in as the MSA. Do **not** open `http://localhost:<port>` yourself while the CLI is waiting, and do not run a second `auth login` at the same time - both cause `state mismatch: … vs None`.
+Interactive login needs a real TTY and a browser (Terminal.app, not a non-interactive agent shell). Sign in as the MSA; if the system default browser is signed in to another account, set `login_browser` in the profile table (see "Sign-in browser" in the README) or paste the printed sign-in address into the right browser profile. Do **not** open `http://localhost:<port>` yourself while the CLI is waiting, and do not run a second `auth login` at the same time - both cause `state mismatch: … vs None`.
 
 On success, the MSAL cache and auth record are persisted for this profile. With the default `token_storage = "auto"`, that means the OS keychain on macOS/Windows; only with an explicit `token_storage = "file"` (or on a headless Linux box with no Secret Service) do `~/.config/blumkin/profiles/microsoft-personal/msal_token_cache.json` and `auth_record.json` appear on disk (mode `0600`) instead.
 

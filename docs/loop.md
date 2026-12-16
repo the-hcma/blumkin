@@ -141,7 +141,7 @@ blumkin loop agent                         # start your agent on the waiting ite
 blumkin loop run-once receipts             # one foreground run (honors pause / kill switch)
 blumkin loop pause receipts
 blumkin loop resume receipts
-blumkin loop install-service               # systemd --user unit
+blumkin loop install-service               # systemd --user unit (--blumkin-path FILE names the blumkin executable it runs, default: the one on PATH)
 systemctl --user enable --now blumkin-loop
 blumkin loop run                           # foreground equivalent of the service
 ```
