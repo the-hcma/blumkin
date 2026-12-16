@@ -23,9 +23,9 @@ With `provider = "google"` in config, supported verbs are calendar (`today` / `v
 
 ## Where each domain lives
 
-Read the skill for the domain you are about to use; each holds that domain's commands and gotchas. `blumkin skills domains --json` lists the domains the installed build has, and `blumkin skills search TEXT --json` finds a skill by text.
+Read the skill for the domain you are about to use; each holds that domain's commands and gotchas. `blumkin skills domains --json` lists the catalog domains of the installed build, and `blumkin skills search TEXT --json` finds a skill by text. The first column also names command groups that are CLI only (`secret`, `onepassword`, `browser`, `receipts`, `loop`): they are not catalog domains, so `skills search` does not list them.
 
-| Domain | Skill | Covers |
+| Command group or catalog domain | Skill | Covers |
 | --- | --- | --- |
 | calendar, meeting | `blumkin-calendar` | the day and ranges, free/busy, create, update, RSVP, cancel, online meetings, transcription flags |
 | mail | `blumkin-mail` | inbox, search, threads, attachments, drafts, replies, forwards, send, triage, automatic reply |
