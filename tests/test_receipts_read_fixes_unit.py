@@ -773,3 +773,30 @@ def test_a_date_shape_that_ends_inside_an_amount_is_not_removed_as_a_date() -> N
     assert parse_receipt_text("Shop\nTotal EUR 10-12-18.50\n").total.value != "50.00"
     # A separated date after an amount is still a date.
     assert parse_receipt_text("Shop\nTotal 18.50 EUR 2026-12-10\n").total.value == "18.50"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Total (18.50 €) 2026-12-10",
+        "Total (CHF 1'234.50) 2026-12-10",
+        "Total (CHF 1’234.50) 2026-12-10",
+        "Total (€ 18.50) 2026-12-10",
+    ],
+)
+def test_a_dated_refund_with_a_symbol_or_grouped_amount_is_withheld(line: str) -> None:
+    fields = parse_receipt_text(f"Cafe Lisboa\n{line}\n")
+
+    assert fields.total.value is None
+    assert fields.total.confidence is Confidence.LOW
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["Total 18.50 EUR Ref 123-ABC", "Total 18.50 EUR Terminal 1-A", "Total 18.50 EUR PO 7-B"],
+)
+def test_a_hyphen_in_a_reference_number_is_not_a_minus_sign(line: str) -> None:
+    fields = parse_receipt_text(f"Cafe Lisboa\n{line}\n")
+
+    assert fields.total.value == "18.50"
+    assert fields.total.confidence is Confidence.HIGH

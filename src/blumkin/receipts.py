@@ -333,10 +333,12 @@ _MONTH_LABEL = {
 _NEGATIVE_AMOUNT = re.compile(
     r"[-\u2212\u2013\u2014]\s*[^\d\s]{0,3}\s*\d|"
     # brackets round an amount, with or without a currency code or symbol inside them
-    rf"\(\s*(?:(?:{_CODE_WORDS})\s*)?[^\d\s()]{{0,3}}\s*\d[\d .,]*(?:\s*(?:{_CODE_WORDS}))?\s*\)|"
+    rf"\(\s*(?:(?:{_CODE_WORDS})\s*)?[^\d\s()]{{0,3}}\s*\d[\d .,'\u2019\u00a0\u202f]*"
+    rf"(?:\s*(?:{_CODE_WORDS}|[^\d\s()]{{1,3}}))?\s*\)|"
     # a minus after the amount: at the end of the line, glued to the next digit-less word, or
     # spaced before a currency code (`18.50 - EUR`)
-    rf"\d\s*[-\u2212]\s*$|\d[-\u2212](?!\d)|\d\s+[-\u2212]\s*(?:{_CODE_WORDS})\b|"
+    # (a minus glued to a decimal amount, `18.50-EUR`, not to a reference such as `123-ABC`)
+    rf"\d\s*[-\u2212]\s*$|\d[.,]\d{{2}}[-\u2212](?!\d)|\d\s+[-\u2212]\s*(?:{_CODE_WORDS})\b|"
     r"\b(?:cr|credit)\b",
     re.IGNORECASE,
 )
