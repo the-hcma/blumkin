@@ -243,6 +243,10 @@ def build_server(
                         client_text(f"unknown skill: {inner} (find ids with {_SKILLS_SEARCH_TOOL})")
                     )
                 )
+            if "profile" in inner_args:
+                return _error_result(
+                    ValueError("pass `profile` next to `skill`, not inside `arguments`")
+                )
             outer_profile = raw_args.get("profile")
             tool_id, shown = inner, inner
             raw_args = dict(inner_args)
@@ -441,6 +445,17 @@ def _effective_profile(
     return None
 
 
+def _without_profile(schema: dict[str, Any]) -> dict[str, Any]:
+    """``schema`` minus the account choice: in indexed mode `profile` rides on `skills.call`."""
+    out = json.loads(json.dumps(schema))
+    out["properties"].pop("profile", None)
+    if "profile" in out.get("required", ()):
+        out["required"] = [key for key in out["required"] if key != "profile"]
+        if not out["required"]:
+            del out["required"]
+    return out
+
+
 def _describe_result(
     args: dict[str, Any],
     skills_by_id: dict[str, dict[str, Any]],
@@ -457,7 +472,7 @@ def _describe_result(
         "ok": True,
         "domain": skill["domain"],
         "id": skill["id"],
-        "input_schema": schemas[skill["id"]],
+        "input_schema": _without_profile(schemas[skill["id"]]),
         "mutates": skill["mutates"],
         "notifies_others": skill["notifies_others"],
         "scopes": skill["scopes"],
@@ -527,7 +542,9 @@ def _index_tools(*, multi: bool, profiles: list[dict[str, Any]]) -> list[types.T
             annotations=types.ToolAnnotations(
                 read_only_hint=False, destructive_hint=True, open_world_hint=True
             ),
-            _meta=None,
+            # It can run a skill that notifies people, so it asks for user interaction as the
+            # confirming flat tools do.
+            _meta={"anthropic/requiresUserInteraction": True},
         ),
     ]
 

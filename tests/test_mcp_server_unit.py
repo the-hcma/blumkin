@@ -1337,3 +1337,69 @@ def test_indexed_search_tolerates_profile_and_hints_use_the_wire_name() -> None:
     bad = _drive_server(server, lambda c: c.call_tool("skills_describe", {"skill": "no.such"}))
     text = bad.content[0].text
     assert "skills_search" in text and "skills.search" not in text
+
+
+def test_indexed_call_requires_interaction_like_the_confirming_flat_tools() -> None:
+    tools = _indexed_tools()
+    assert tools["skills.call"].meta == {"anthropic/requiresUserInteraction": True}
+
+
+def test_indexed_describe_leaves_the_account_choice_to_the_call_wrapper() -> None:
+    with _profiles(_TWO_PROFILES):
+        server = build_server(tool_mode="indexed")
+        tools = {t.name: t for t in _drive_server(server, lambda c: c.list_tools()).tools}
+        described = _drive_server(
+            server, lambda c: c.call_tool("skills.describe", {"skill": "calendar.today"})
+        )
+    assert "profile" in tools["skills.call"].input_schema["required"]
+    assert "profile" not in described.structured_content["input_schema"]["properties"]
+    assert "profile" not in described.structured_content["input_schema"].get("required", [])
+
+
+def test_indexed_call_routes_the_outer_profile_and_requires_it_for_many_accounts() -> None:
+    prov = SimpleNamespace(calendar_today=AsyncMock(return_value={"events": []}))
+    captured: dict[str, Any] = {}
+
+    def _fake_load_config(*, profile: str | None = None) -> Any:
+        captured["profile"] = profile
+        return _CFG
+
+    with (
+        _profiles(_TWO_PROFILES),
+        patch("blumkin.mcp_server.load_config", side_effect=_fake_load_config),
+        patch("blumkin.skills.dispatch.get_provider", return_value=prov),
+    ):
+        server = build_server(tool_mode="indexed")
+        ok = _drive_server(
+            server,
+            lambda c: c.call_tool(
+                "skills.call", {"skill": "calendar.today", "arguments": {}, "profile": "work"}
+            ),
+        )
+        missing = _drive_server(
+            server,
+            lambda c: c.call_tool("skills.call", {"skill": "calendar.today", "arguments": {}}),
+        )
+        inside = _drive_server(
+            server,
+            lambda c: c.call_tool(
+                "skills.call", {"skill": "calendar.today", "arguments": {"profile": "work"}}
+            ),
+        )
+    assert ok.is_error is False and captured["profile"] == "work"
+    assert missing.is_error is True
+    assert "personal" in missing.structured_content["message"]
+    assert inside.is_error is True
+
+
+def test_indexed_pinned_server_rejects_an_explicit_profile() -> None:
+    with _profiles(_TWO_PROFILES):
+        server = build_server(profile="work", tool_mode="indexed")
+        result = _drive_server(
+            server,
+            lambda c: c.call_tool(
+                "skills.call", {"skill": "calendar.today", "arguments": {}, "profile": "personal"}
+            ),
+        )
+    assert result.is_error is True
+    assert "pinned" in result.structured_content["message"]
