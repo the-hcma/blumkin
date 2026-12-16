@@ -377,9 +377,28 @@ _UNDOCUMENTED_OPTIONS: dict[str, set[str]] = {
 }
 
 
+def _without_comment(text: str) -> str:
+    """`text` up to a trailing ` # comment`, a `#` inside quotes being part of a value."""
+    quote = ""
+    for index, char in enumerate(text):
+        if quote:
+            quote = "" if char == quote else quote
+        elif char in "'\"":
+            quote = char
+        elif char == "#" and index > 0 and text[index - 1].isspace():
+            if index + 1 == len(text) or text[index + 1].isspace():
+                return text[:index].rstrip()
+    return text
+
+
+def _is_command(command: click.Command) -> bool:
+    """A command, or a group that runs by itself (`mail attachments`) and so takes options."""
+    return not isinstance(command, click.Group) or command.invoke_without_command
+
+
 def _words_of(shown: str) -> list[str]:
     """The words of a shown command, with a quoted value kept whole (it may hold a `--x`)."""
-    text = re.split(r"\s+#\s", shown, maxsplit=1)[0]
+    text = _without_comment(shown)
     try:
         return shlex.split(text)[1:]
     except ValueError:
@@ -388,11 +407,11 @@ def _words_of(shown: str) -> list[str]:
 
 def _options_shown_in(span: str) -> tuple[tuple[str, ...], set[str]] | None:
     """(command path, options) a `blumkin ...` line shows for a command, a quoted value ignored."""
-    text = re.split(r"\s+#\s", span, maxsplit=1)[0]
+    text = _without_comment(span)
     # a quoted value is one word and never an option (it stays, so `--profile 'a b' drive` resolves)
     text = re.sub(r"'[^']*'|\"[^\"]*\"", "QUOTED", text)
     resolved = _resolve(text.split()[1:])
-    if resolved is None or isinstance(resolved[0], click.Group):
+    if resolved is None or not _is_command(resolved[0]):
         return None
     return resolved[1], set(_OPTION.findall(" ".join(resolved[2])))
 
@@ -420,7 +439,7 @@ def _untied_options() -> list[tuple[str, str]]:
     lines = [line for doc in _DOCS for line in doc.read_text(encoding="utf-8").splitlines()]
     text = "\n".join(lines)
     shown = _shown_options()
-    commands = [(p, c) for p, c in _walk(main) if p and not isinstance(c, click.Group)]
+    commands = [(p, c) for p, c in _walk(main) if p and _is_command(c)]
     uses = Counter(name for _, command in commands for _, name in _option_names(command))
 
     def mentioned(name: str, haystack: str) -> bool:
@@ -466,7 +485,7 @@ def test_every_option_a_command_has_is_named_in_a_skill_or_guide() -> None:
 
 
 def test_the_undocumented_option_backlog_has_no_stale_entries() -> None:
-    commands = {" ".join(p): c for p, c in _walk(main) if p and not isinstance(c, click.Group)}
+    commands = {" ".join(p): c for p, c in _walk(main) if p and _is_command(c)}
     untied = set(_untied_options())
     stale = [
         f"{words} {option}"
@@ -494,15 +513,24 @@ def _choice_problems(name: str, shown: str) -> list[str]:
         if isinstance(param, click.Option) and isinstance(param.type, click.Choice)
         for spelling in param.opts
     }
+    arity = {
+        spelling: 0 if param.is_flag else param.nargs
+        for param in command.params
+        if isinstance(param, click.Option)
+        for spelling in (*param.opts, *param.secondary_opts)
+    }
     problems = []
-    for index, word in enumerate(rest):
-        flag, equals, value = word.partition("=")
-        if flag not in choices:
+    index = 0
+    while index < len(rest):
+        flag, equals, value = rest[index].partition("=")
+        if flag not in arity:
+            index += 1
             continue
-        if not equals:
-            if index + 1 >= len(rest):
-                continue
-            value = rest[index + 1]
+        taken = rest[index + 1 : index + 1 + arity[flag]] if not equals else []
+        index += 1 + len(taken)  # an option's argument is never read as the next option
+        if flag not in choices or not (equals or taken):
+            continue
+        value = value if equals else taken[0]
         # A placeholder (`<x>`, `{x}`, `$X`, `[x]`, `A|B`, `...`) is not a concrete value.
         if re.search(r"[<>\[\]{}|$]|\.\.\.", value):
             continue
@@ -539,6 +567,10 @@ def test_every_choice_value_a_skill_or_guide_shows_is_one_of_the_choices() -> No
         ("blumkin drive list --order 5", False),
         ("blumkin drive list --order newest!", False),
         ("blumkin drive list --order a|b", True),
+        ('blumkin drive list --folder "Reports # 2026" --order newest', False),
+        ('blumkin drive list --folder "Reports # 2026" --order name', True),
+        ("blumkin drive list --order newest   # a comment", False),
+        ("blumkin drive list --folder '--order=newest' --order name", True),
         ("blumkin drive list --order ...", True),  # placeholders are skipped
         ("blumkin drive list --order $ORDER", True),
         ("blumkin drive list --order {order}", True),
@@ -605,3 +637,8 @@ def test_a_quoted_value_that_holds_an_option_is_not_that_option() -> None:
         "--order",
         "name",
     ]
+
+
+def test_a_group_that_runs_by_itself_has_its_options_checked() -> None:
+    assert _options_shown_in("blumkin mail attachments --id X --bogus") is not None
+    assert any(path == ("mail", "attachments") for path, c in _walk(main) if _is_command(c))
