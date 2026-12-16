@@ -14,6 +14,8 @@ checks fail the build instead of waiting for a person to remember (see `.agents/
 from __future__ import annotations
 
 import re
+import shlex
+from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -332,3 +334,311 @@ def test_the_readme_says_what_every_wired_completion_completes() -> None:
             missing.append(f"{word} ({completer.__name__})")  # type: ignore[attr-defined]
 
     assert missing == [], f"The README's Shell completion section does not mention: {missing}"
+
+
+def _option_names(command: click.Command) -> Iterator[tuple[click.Option, str]]:
+    for param in command.params:
+        if isinstance(param, click.Option):
+            for name in (*param.opts, *param.secondary_opts):
+                if name.startswith("--"):
+                    yield param, name
+
+
+#: Options a command has that no skill or guide ties to that command yet, as
+#: `"command words": {"--option"}`. This is the backlog the check found: document an option where
+#: an agent looks and delete its entry; a new option must not be added here without a reason.
+#: (`--json` is covered by the preamble each skill opens with and its own test below.)
+_UNDOCUMENTED_OPTIONS: dict[str, set[str]] = {
+    "auth setup": {"--from-file", "--stdin"},
+    "receipts find": {"--limit"},
+    "calendar today": {"--date"},
+    "calendar view": {"--fields"},
+    "calendar freebusy": {"--fields"},
+    "calendar suggest": {"--limit"},
+    "calendar accept": {"--tz"},
+    "calendar decline": {"--tz"},
+    "calendar tentative": {"--tz"},
+    "calendar update": {"--body-type"},
+    "channel watch": {"--interval"},
+    "chat watch": {"--interval"},
+    "mail update-draft": {"--body-file", "--no-signature", "--subject"},
+    "docs create": {"--body", "--format"},
+    "docs update": {"--body", "--format"},
+    "people context": {"--name"},
+    "people resolve": {"--top"},
+    "secret put": {"--value"},
+    "calendar get": {"--body-type"},
+    "calendar check": {"--tz"},
+    "calendar cancel": {"--calendar"},
+    "calendar create": {"--body-type"},
+    "mail attachments download": {"--all"},
+    "mail export": {"--name"},
+    "drive list": {"--query", "--top"},
+}
+
+
+def _without_comment(text: str) -> str:
+    """`text` up to a trailing ` # comment`, a `#` inside quotes being part of a value."""
+    quote = ""
+    for index, char in enumerate(text):
+        if quote:
+            quote = "" if char == quote else quote
+        elif char in "'\"":
+            quote = char
+        elif char == "#" and index > 0 and text[index - 1].isspace():
+            if index + 1 == len(text) or text[index + 1].isspace():
+                return text[:index].rstrip()
+    return text
+
+
+def _is_command(command: click.Command) -> bool:
+    """A command, or a group that runs by itself (`mail attachments`) and so takes options."""
+    return not isinstance(command, click.Group) or command.invoke_without_command
+
+
+def _words_of(shown: str) -> list[str]:
+    """The words of a shown command, with a quoted value kept whole (it may hold a `--x`)."""
+    text = _without_comment(shown)
+    try:
+        return shlex.split(text)[1:]
+    except ValueError:
+        return text.split()[1:]
+
+
+def _options_shown_in(span: str) -> tuple[tuple[str, ...], set[str]] | None:
+    """(command path, options) a `blumkin ...` line shows for a command, a quoted value ignored."""
+    text = _without_comment(span)
+    # a quoted value is one word and never an option (it stays, so `--profile 'a b' drive` resolves)
+    text = re.sub(r"'[^']*'|\"[^\"]*\"", "QUOTED", text)
+    resolved = _resolve(text.split()[1:])
+    if resolved is None or not _is_command(resolved[0]):
+        return None
+    return resolved[1], set(_OPTION.findall(" ".join(resolved[2])))
+
+
+def _shown_options() -> dict[tuple[str, ...], set[str]]:
+    """The options each command is shown with in a `blumkin ...` line of a document."""
+    shown: dict[tuple[str, ...], set[str]] = {}
+    for _, span in _shown_commands():
+        found = _options_shown_in(span)
+        if found is not None:
+            shown.setdefault(found[0], set()).update(found[1])
+    return shown
+
+
+def _untied_options() -> list[tuple[str, str]]:
+    """(command words, option) pairs no document ties to the command, backlog ignored.
+
+    An option is tied when a shown `blumkin ...` line uses it with the command, when no other
+    command has the name and a document mentions it, or when a line holds both the option and
+    the command's full words (`drive list`) in the same paragraph (one line, by the repo's
+    formatting rule). That last rule is a heuristic, not proof: a paragraph that names the
+    command and another command's option passes, so prefer showing the option in a command line.
+    Full words, not the last word, so another group's `list` does not count.
+    """
+    lines = [line for doc in _DOCS for line in doc.read_text(encoding="utf-8").splitlines()]
+    text = "\n".join(lines)
+    shown = _shown_options()
+    commands = [(p, c) for p, c in _walk(main) if p and _is_command(c)]
+    uses = Counter(name for _, command in commands for _, name in _option_names(command))
+
+    def mentioned(name: str, haystack: str) -> bool:
+        return bool(re.search(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])", haystack))
+
+    untied = []
+    for path, command in commands:
+        words = r"\s+".join(map(re.escape, path))
+        spellings_of: dict[int, list[str]] = {}
+        for param, name in _option_names(command):
+            spellings_of.setdefault(id(param), []).append(name)
+        for spellings in spellings_of.values():  # `--x / --no-x` is one option
+            if "--json" in spellings:
+                continue
+            if any(name in shown.get(path, set()) for name in spellings):
+                continue
+            if all(uses[name] == 1 for name in spellings) and any(
+                mentioned(name, text) for name in spellings
+            ):
+                continue
+            if any(
+                mentioned(name, line) and re.search(rf"(?<![\w-]){words}(?![\w-])", line)
+                for name in spellings
+                for line in lines
+            ):
+                continue
+            untied.append((" ".join(path), spellings[0]))
+    return untied
+
+
+def test_every_option_a_command_has_is_named_in_a_skill_or_guide() -> None:
+    missing = [
+        f"{words} {option}"
+        for words, option in _untied_options()
+        if option not in _UNDOCUMENTED_OPTIONS.get(words, set())
+    ]
+
+    assert missing == [], (
+        "These command options are not tied to their command in a skill, guide or the README: "
+        "document each where an agent would look for it, or list it in _UNDOCUMENTED_OPTIONS "
+        f"with a reason: {missing}"
+    )
+
+
+def test_the_undocumented_option_backlog_has_no_stale_entries() -> None:
+    commands = {" ".join(p): c for p, c in _walk(main) if p and _is_command(c)}
+    untied = set(_untied_options())
+    stale = [
+        f"{words} {option}"
+        for words, options in _UNDOCUMENTED_OPTIONS.items()
+        for option in options
+        if words not in commands
+        or option not in _options_of(commands[words])
+        or (words, option) not in untied
+    ]
+
+    assert stale == [], (
+        f"These backlog entries are gone or now documented: delete them from the list: {stale}"
+    )
+
+
+def _choice_problems(name: str, shown: str) -> list[str]:
+    """A value shown for a choice option that is not one of its choices."""
+    resolved = _resolve(_words_of(shown))
+    if resolved is None:
+        return []
+    command, path, rest = resolved
+    choices = {
+        spelling: (param.type.choices, param.type.case_sensitive)
+        for param in command.params
+        if isinstance(param, click.Option) and isinstance(param.type, click.Choice)
+        for spelling in param.opts
+    }
+    arity = {
+        spelling: 0 if param.is_flag else param.nargs
+        for param in command.params
+        if isinstance(param, click.Option)
+        for spelling in (*param.opts, *param.secondary_opts)
+    }
+    problems = []
+    index = 0
+    while index < len(rest):
+        flag, equals, value = rest[index].partition("=")
+        if flag not in arity:
+            index += 1
+            continue
+        taken = rest[index + 1 : index + 1 + arity[flag]] if not equals else []
+        index += 1 + len(taken)  # an option's argument is never read as the next option
+        if flag not in choices or not (equals or taken):
+            continue
+        value = value if equals else taken[0]
+        # A placeholder (`<x>`, `{x}`, `$X`, `[x]`, `A|B`, `...`) is not a concrete value.
+        if re.search(r"[<>\[\]{}|$]|\.\.\.", value):
+            continue
+        accepted, case_sensitive = choices[flag]
+        known = set(accepted) if case_sensitive else {c.casefold() for c in accepted}
+        if (value if case_sensitive else value.casefold()) not in known and not re.fullmatch(
+            r"[A-Z][A-Z0-9_]*", value
+        ):
+            problems.append(
+                f"{name}: `{shown}`: {value!r} is not a choice of {flag} "
+                f"({', '.join(map(str, accepted))}) on {' '.join(path)}"
+            )
+    return problems
+
+
+def test_every_choice_value_a_skill_or_guide_shows_is_one_of_the_choices() -> None:
+    problems = [
+        problem for name, shown in _shown_commands() for problem in _choice_problems(name, shown)
+    ]
+
+    assert problems == [], "Docs show a value the option does not accept:\n" + "\n".join(
+        sorted(set(problems))
+    )
+
+
+@pytest.mark.parametrize(
+    ("shown", "ok"),
+    [
+        ("blumkin drive list --order name", True),
+        ("blumkin drive list --order=modified", True),
+        ("blumkin drive list --order newest", False),
+        ("blumkin drive list --order Name", True),  # `--order` is not case sensitive
+        ("blumkin drive list --order Newest", False),
+        ("blumkin drive list --order 5", False),
+        ("blumkin drive list --order newest!", False),
+        ("blumkin drive list --order a|b", True),
+        ('blumkin drive list --folder "Reports # 2026" --order newest', False),
+        ('blumkin drive list --folder "Reports # 2026" --order name', True),
+        ("blumkin drive list --order newest   # a comment", False),
+        ("blumkin drive list --folder '--order=newest' --order name", True),
+        ("blumkin drive list --order ...", True),  # placeholders are skipped
+        ("blumkin drive list --order $ORDER", True),
+        ("blumkin drive list --order {order}", True),
+        ("blumkin drive list --order <order>", True),
+        ("blumkin drive list --order ORDER", True),
+        ("blumkin drive list --top 5", True),
+        ('blumkin drive list --folder "Trips --order newest" --order name', True),
+        ("blumkin drive list --folder 'Trips --order newest' --order newest", False),
+    ],
+)
+def test_the_choice_check_rejects_a_value_that_is_not_a_choice(shown: str, ok: bool) -> None:
+    assert (_choice_problems("x.md", shown) == []) is ok
+
+
+_JSON_EXCEPTIONS = re.compile(r"`([a-z][a-z -]*?)`(?: and `([a-z][a-z -]*?)`)? do not\)")
+
+
+def test_a_skill_preamble_that_lists_commands_without_json_names_only_such_commands() -> None:
+    """`add --json where the command takes it (`secret run` and `secret copy` do not)`."""
+    problems = []
+    for skill in sorted((_ROOT / ".agents" / "skills").glob("*/SKILL.md")):
+        for match in _JSON_EXCEPTIONS.finditer(skill.read_text(encoding="utf-8")):
+            for words in filter(None, match.groups()):
+                resolved = _resolve(words.split())
+                if resolved is None or isinstance(resolved[0], click.Group) or resolved[2]:
+                    problems.append(f"{skill.parent.name}: `{words}` is not a command")
+                elif "--json" in _options_of(resolved[0]):
+                    problems.append(f"{skill.parent.name}: `{words}` does take --json")
+
+    assert problems == [], "\n".join(problems)
+    assert any(
+        _JSON_EXCEPTIONS.search(s.read_text(encoding="utf-8"))
+        for s in (_ROOT / ".agents" / "skills").glob("*/SKILL.md")
+    ), "the --json preamble this test reads has moved: update the pattern"
+
+
+def test_a_quoted_value_is_not_a_shown_option() -> None:
+    assert _options_shown_in("blumkin mail draft --subject '--not-an-option'") == (
+        ("mail", "draft"),
+        {"--subject"},
+    )
+    assert _options_shown_in('blumkin drive list --folder "Trips --order newest" --order name') == (
+        ("drive", "list"),
+        {"--folder", "--order"},
+    )
+    assert _options_shown_in("blumkin --profile 'personal work' drive list --order name") == (
+        ("drive", "list"),
+        {"--order"},
+    )
+    assert _options_shown_in("blumkin drive list --folder 'a --order b'") == (
+        ("drive", "list"),
+        {"--folder"},
+    )
+
+
+def test_a_quoted_value_that_holds_an_option_is_not_that_option() -> None:
+    shown = 'blumkin drive list --folder "Trips --order newest" --order name'
+
+    assert _words_of(shown) == [
+        "drive",
+        "list",
+        "--folder",
+        "Trips --order newest",
+        "--order",
+        "name",
+    ]
+
+
+def test_a_group_that_runs_by_itself_has_its_options_checked() -> None:
+    assert _options_shown_in("blumkin mail attachments --id X --bogus") is not None
+    assert any(path == ("mail", "attachments") for path, c in _walk(main) if _is_command(c))
