@@ -106,8 +106,11 @@ TEMPLATES: dict[str, TaskTemplate] = {
             '"you@example.com"` under `[browser.tasks.{task}]` so every command that '
             "drives the page refuses until "
             "it is (issue #873).",
-            "Launch the browser and open the form: `blumkin browser launch {task} --open` (needs "
-            "`--form-url` here or `form_url` in config.toml), then sign in by hand.",
+            "Launch the browser without `--open`: `blumkin browser launch {task}`, sign in by hand "
+            "through the profile icon in its window, then open the form with `blumkin browser "
+            "launch {task} --open` (needs `--form-url` here or `form_url` in config.toml) or "
+            "`blumkin browser goto {task} <form-url>`; with `require_browser_account` set, opening "
+            "the form refuses until the browser is signed in.",
             "Record each page and dialog the flow passes through, one at a time: stay on the "
             "page, then `blumkin browser explore observe {task} PAGE` (it adds the page to the "
             "same draft, or to the stored model); then `blumkin browser explore save {task} "
@@ -193,8 +196,11 @@ TEMPLATES: dict[str, TaskTemplate] = {
             '"you@example.com"` under `[browser.tasks.{task}]` so every command that '
             "drives the page refuses until "
             "it is (issue #873).",
-            "Launch the browser and open the card: `blumkin browser launch {task} --open` (needs "
-            "`--form-url` here or `form_url` in config.toml). If the sign-in page offers an "
+            "Launch the browser without `--open`: `blumkin browser launch {task}`, sign in to the "
+            "browser through the profile icon in its window, then open the card with `blumkin "
+            "browser launch {task} --open` (needs `--form-url` here or `form_url` in "
+            "config.toml) or `blumkin browser goto {task} <form-url>`. If the sign-in page offers "
+            "an "
             "account chooser, `blumkin browser sign-in {task}` clicks your work account's tile "
             "(the template set `sign_in_account = true`); sign in by hand for any password or "
             "MFA code.",
