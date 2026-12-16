@@ -710,6 +710,9 @@ def test_a_date_on_a_card_line_does_not_make_the_card_charge_a_refund() -> None:
     fields = parse_receipt_text(text)
 
     assert fields.total.value == "18.50"
+    # Read from the card line, not guessed as "the largest amount": no refund was inferred.
+    assert "largest amount" not in fields.total.note
+    assert fields.total.confidence is not Confidence.NONE
 
 
 @pytest.mark.parametrize("name", ["Copy Express", "Copy Corner", "Copy Shop 24"])
@@ -725,3 +728,13 @@ def test_copy_marker_lines_are_not_a_vendor(heading: str) -> None:
 def test_a_date_shape_inside_an_amount_is_not_removed_as_a_date() -> None:
     # `118.50-10-12`: dropping `50-10-12` as a date would leave a total of 118.
     assert parse_receipt_text("Shop\nTotal 118.50-10-12\n").total.value is None
+
+
+@pytest.mark.parametrize("name", ["Store-Mart Supercenter", "Vendor-One Supplies"])
+def test_a_hyphen_after_a_label_word_is_part_of_the_name(name: str) -> None:
+    assert parse_receipt_text(f"{name}\nTotal 4.00\n").vendor.value == name
+
+
+@pytest.mark.parametrize("heading", ["Receipt: Refund", "Receipt: Sale", "Receipt: Paid"])
+def test_receipt_status_headings_are_not_a_vendor(heading: str) -> None:
+    assert parse_receipt_text(f"{heading}\nCorner Cafe\nTotal 4.00\n").vendor.value == "Corner Cafe"

@@ -349,11 +349,12 @@ _DASHED_DATE = re.compile(
 _NOISE_LETTERS = "OoIlSBZ|"
 #: A letterhead line that names the vendor after a label (`Merchant: Cafe Lisboa`).
 _VENDOR_LABEL = re.compile(
-    r"^\s*(?P<label>merchant|receipt|store|vendor)\s*[:-]\s*(?P<name>\S.*)$", re.IGNORECASE
+    r"^\s*(?P<label>merchant|receipt|store|vendor)\s*:\s*(?P<name>\S.*)$", re.IGNORECASE
 )
 #: After `Receipt:` a name is taken only when it is not an identifier or a copy marker.
 _NOT_A_RECEIPT_NAME = re.compile(
-    r"\d|\b(?:copy|customer|duplicate|merchant|no|number|original|reprint|reprinted)\b",
+    r"\d|\b(?:copy|credit|customer|duplicate|merchant|no|number|original|paid|refund|reprint|"
+    r"reprinted|return|returns|sale|summary|tax|void|voided)\b",
     re.IGNORECASE,
 )
 #: A card line that is a balance or a reference, not a payment (`Gift card balance $2.00`).
