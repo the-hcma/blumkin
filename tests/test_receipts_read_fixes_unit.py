@@ -782,6 +782,10 @@ def test_a_date_shape_that_ends_inside_an_amount_is_not_removed_as_a_date() -> N
         "Total (CHF 1'234.50) 2026-12-10",
         "Total (CHF 1’234.50) 2026-12-10",
         "Total (€ 18.50) 2026-12-10",
+        "Total (18.50 CA$) 2026-12-10",
+        "Total (18.50 US$) 2026-12-10",
+        "Total (18.50 NZ$) 2026-12-10",
+        "Total (18.50 MX$) 2026-12-10",
     ],
 )
 def test_a_dated_refund_with_a_symbol_or_grouped_amount_is_withheld(line: str) -> None:
