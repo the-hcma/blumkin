@@ -23,16 +23,34 @@
   },
   "files": [
     "skills/blumkin/**",
+    "skills/blumkin-browser/**",
+    "skills/blumkin-calendar/**",
+    "skills/blumkin-channels/**",
+    "skills/blumkin-chat/**",
+    "skills/blumkin-files/**",
+    "skills/blumkin-loop/**",
+    "skills/blumkin-mail/**",
+    "skills/blumkin-people/**",
+    "skills/blumkin-secrets/**",
     "package.json",
     "README.md"
   ],
   "scripts": {
-    "prepack": "rm -rf skills && mkdir -p skills && cp -R ../../.agents/skills/blumkin skills/blumkin",
+    "prepack": "rm -rf skills && mkdir -p skills && for n in blumkin blumkin-browser blumkin-calendar blumkin-channels blumkin-chat blumkin-files blumkin-loop blumkin-mail blumkin-people blumkin-secrets; do cp -R ../../.agents/skills/$n skills/$n; done",
     "postpack": "rm -rf skills && ln -s ../../.agents/skills skills"
   },
   "pi": {
     "skills": [
-      "./skills/blumkin"
+      "./skills/blumkin",
+      "./skills/blumkin-browser",
+      "./skills/blumkin-calendar",
+      "./skills/blumkin-channels",
+      "./skills/blumkin-chat",
+      "./skills/blumkin-files",
+      "./skills/blumkin-loop",
+      "./skills/blumkin-mail",
+      "./skills/blumkin-people",
+      "./skills/blumkin-secrets"
     ]
   }
 }

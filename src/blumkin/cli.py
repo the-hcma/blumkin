@@ -11763,6 +11763,14 @@ def _stdio_is_tty() -> bool:
 )
 @click.option("--only", "only", multiple=True, help="Register `--only PREFIX` (repeatable).")
 @click.option(
+    "--tool-mode",
+    "tool_mode",
+    type=click.Choice(["flat", "indexed"]),
+    default="flat",
+    show_default=True,
+    help="Register `--tool-mode indexed`: three search/describe/call tools, not one per skill.",
+)
+@click.option(
     "--yes", "yes", is_flag=True, help="Apply without the per-client prompt (needs --scope)."
 )
 @click.option(
@@ -11777,6 +11785,7 @@ def mcp_install_cmd(
     profile: str | None,
     read_only: bool,
     only: tuple[str, ...],
+    tool_mode: str,
     yes: bool,
     force: bool,
     as_json_flag: bool,
@@ -11844,7 +11853,9 @@ def mcp_install_cmd(
         ).strip()
         only = tuple(raw_only.split()) if raw_only else ()
 
-    serve = mi.ServeSpec(profile=profile, read_only=read_only, only=tuple(only))
+    serve = mi.ServeSpec(
+        profile=profile, read_only=read_only, only=tuple(only), tool_mode=tool_mode
+    )
     binary, on_path = mi.resolve_binary()
     if not as_json:
         if mi.dev_launcher() is not None:

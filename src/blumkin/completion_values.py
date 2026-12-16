@@ -245,10 +245,11 @@ def narration_voices(
 ) -> list[CompletionItem]:
     """Voices for `--voice`: the installed Kokoro voices, else the ones macOS `say` lists."""
     from blumkin.browser.narration import SayEngine, get_engine
+    from blumkin.browser.narration_kokoro import KokoroEngine
 
     try:
         engine = get_engine("auto", config_dir())
-        names = engine.voices() if hasattr(engine, "voices") else SayEngine().voice_names()
+        names = engine.voices() if isinstance(engine, KokoroEngine) else SayEngine().voice_names()
     except Exception:  # noqa: BLE001 - completion must never break the shell
         return []
     wanted = incomplete.casefold()

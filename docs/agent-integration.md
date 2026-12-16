@@ -412,7 +412,7 @@ Within schema version 1, these hold for a skill that already exists:
 | `summary` | **May be reworded** — never match on it |
 | `scopes` | **May change** when Graph requirements do — re-read rather than caching |
 
-Whole skills may be added. Fields may be added to any object. A change that breaks the promises above bumps `version`.
+Whole skills may be added. Fields may be added to any object (`domain`, the first part of the id, was added this way in 1.26). A change that breaks the promises above bumps `version`.
 
 Two consequences worth designing for:
 
@@ -432,6 +432,10 @@ Argument names and types are pinned in full for the skills quoted in this guide,
 Running the server needs no extra install step: `mcp` is a core dependency of `blumkin` (as of 1.4.0).
 
 Auth is unchanged — run `blumkin auth login` on a TTY once; every registered server shares the same `~/.config/blumkin/` token cache. The host spawns `blumkin mcp serve` as a child process and reaps it when the session ends; there is no daemon.
+
+### Indexed mode: three tools instead of one per skill
+
+The flat server lists about ninety tools, which is more than some clients handle well and a lot of context for an agent that needs two of them. `blumkin mcp serve --tool-mode indexed` (and `blumkin mcp install --tool-mode indexed`, which registers it) lists only `skills.search`, `skills.describe` and `skills.call`, plus `profiles.list`. `skills.search` with no arguments returns the domains (`mail`, `calendar`, `chat`, ...) and their counts, with `domain` the skills of one domain, with `query` the skills whose id or summary holds the text. `skills.describe` returns one skill's input schema, flags and scopes. `skills.call` runs a skill by id with `arguments` shaped as that schema says, through the same checks as a flat tool: an unknown argument is refused, a boolean must be a real boolean, a skill that notifies people needs `confirm: true` inside `arguments`, and `--read-only` and `--only` still decide which skills exist at all. The server instructions carry the domain index, so an agent starts with the map. The default stays flat, and the flat tools keep their annotations (read-only, destructive); the generic `skills.call` cannot know in advance, so it is marked as possibly changing data and a client asks for approval as for any write. The same discovery is on the command line: `blumkin skills domains`, `blumkin skills list --domain mail` and `blumkin skills search TEXT`.
 
 ### Dev sessions: serve the checkout
 
