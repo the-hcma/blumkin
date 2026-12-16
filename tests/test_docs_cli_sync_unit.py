@@ -14,6 +14,8 @@ checks fail the build instead of waiting for a person to remember (see `.agents/
 from __future__ import annotations
 
 import re
+import shlex
+from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -342,39 +344,105 @@ def _option_names(command: click.Command) -> Iterator[tuple[click.Option, str]]:
                     yield param, name
 
 
-#: Options a command has that no skill or guide names, as `"command words": {"--option"}`.
-#: Empty on purpose: document the option where an agent looks, or list it here with a reason.
-_UNDOCUMENTED_OPTIONS: dict[str, set[str]] = {}
+#: Options a command has that no skill or guide ties to that command yet, as
+#: `"command words": {"--option"}`. This is the backlog the check found: document an option where
+#: an agent looks and delete its entry; a new option must not be added here without a reason.
+#: (`--json` is covered by the preamble each skill opens with and its own test below.)
+_UNDOCUMENTED_OPTIONS: dict[str, set[str]] = {
+    "auth setup": {"--from-file", "--stdin"},
+    "receipts find": {"--limit"},
+    "calendar today": {"--date"},
+    "calendar view": {"--fields"},
+    "calendar freebusy": {"--fields"},
+    "calendar suggest": {"--limit"},
+    "calendar accept": {"--tz"},
+    "calendar decline": {"--tz"},
+    "calendar tentative": {"--tz"},
+    "calendar update": {"--body-type"},
+    "channel watch": {"--interval"},
+    "chat watch": {"--interval"},
+    "mail update-draft": {"--body-file", "--no-signature", "--subject"},
+    "docs create": {"--format"},
+    "docs update": {"--format"},
+    "people context": {"--name"},
+    "people resolve": {"--top"},
+    "secret put": {"--value"},
+}
+
+
+def _shown_options() -> dict[tuple[str, ...], set[str]]:
+    """The options each command is shown with in a `blumkin ...` line of a document."""
+    shown: dict[tuple[str, ...], set[str]] = {}
+    for _, span in _shown_commands():
+        resolved = _resolve(re.split(r"\s+#\s", span, maxsplit=1)[0].split()[1:])
+        if resolved is None or isinstance(resolved[0], click.Group):
+            continue
+        shown.setdefault(resolved[1], set()).update(_OPTION.findall(" ".join(resolved[2])))
+    return shown
 
 
 def test_every_option_a_command_has_is_named_in_a_skill_or_guide() -> None:
-    text = "\n".join(doc.read_text(encoding="utf-8") for doc in _DOCS)
+    """A name two commands share must be tied to this one: shown with it, or beside its name."""
+    lines = [line for doc in _DOCS for line in doc.read_text(encoding="utf-8").splitlines()]
+    text = "\n".join(lines)
+    shown = _shown_options()
+    commands = [(p, c) for p, c in _walk(main) if p and not isinstance(c, click.Group)]
+    uses = Counter(name for _, command in commands for _, name in _option_names(command))
+
+    def mentioned(name: str, haystack: str) -> bool:
+        return bool(re.search(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])", haystack))
+
     missing = []
-    for path, command in _walk(main):
-        if not path or isinstance(command, click.Group):
-            continue
+    for path, command in commands:
         allowed = _UNDOCUMENTED_OPTIONS.get(" ".join(path), set())
-        names: dict[int, list[str]] = {}
+        spellings_of: dict[int, list[str]] = {}
         for param, name in _option_names(command):
-            names.setdefault(id(param), []).append(name)
-        for spellings in names.values():  # `--x / --no-x` is one option: either spelling counts
-            named = any(
-                re.search(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])", text)
+            spellings_of.setdefault(id(param), []).append(name)
+        for spellings in spellings_of.values():  # `--x / --no-x` is one option
+            if "--json" in spellings or allowed & set(spellings):
+                continue
+            if any(name in shown.get(path, set()) for name in spellings):
+                continue
+            if all(uses[name] == 1 for name in spellings) and any(
+                mentioned(name, text) for name in spellings
+            ):
+                continue
+            if any(
+                mentioned(name, line) and mentioned(path[-1], line)
                 for name in spellings
-            )
-            if not named and not allowed & set(spellings):
-                missing.append(f"{' '.join(path)} {spellings[0]}")
+                for line in lines
+            ):
+                continue
+            missing.append(f"{' '.join(path)} {spellings[0]}")
 
     assert missing == [], (
-        "These command options are in no skill, guide or the README: name each where an agent "
-        f"would look for it, or list it in _UNDOCUMENTED_OPTIONS with a reason: {missing}"
+        "These command options are not tied to their command in a skill, guide or the README: "
+        "document each where an agent would look for it, or list it in _UNDOCUMENTED_OPTIONS "
+        f"with a reason: {missing}"
+    )
+
+
+def test_the_undocumented_option_backlog_has_no_stale_entries() -> None:
+    commands = {" ".join(p): c for p, c in _walk(main) if p and not isinstance(c, click.Group)}
+    stale = [
+        f"{words} {option}"
+        for words, options in _UNDOCUMENTED_OPTIONS.items()
+        for option in options
+        if words not in commands or option not in _options_of(commands[words])
+    ]
+
+    assert stale == [], (
+        f"These backlog entries name a command or option that no longer exists: {stale}"
     )
 
 
 def _choice_problems(name: str, shown: str) -> list[str]:
     """A value shown for a choice option that is not one of its choices."""
     text = re.split(r"\s+#\s", shown, maxsplit=1)[0]
-    tokens = text.split()[1:]
+    try:
+        tokens = shlex.split(text)[1:]  # a quoted value stays one word, even if it holds `--x`
+    except ValueError:
+        tokens = text.split()[1:]
     resolved = _resolve(tokens)
     if resolved is None:
         return []
@@ -394,7 +462,6 @@ def _choice_problems(name: str, shown: str) -> list[str]:
             if index + 1 >= len(rest):
                 continue
             value = rest[index + 1]
-        value = value.strip("'\"")
         # A placeholder (`<x>`, `A|B`, `...`) or a list of alternatives is not a concrete value.
         if not re.fullmatch(r"[a-z0-9][\w.-]*", value, re.IGNORECASE):
             continue
@@ -425,6 +492,8 @@ def test_every_choice_value_a_skill_or_guide_shows_is_one_of_the_choices() -> No
         ("blumkin drive list --order <order>", True),
         ("blumkin drive list --order ORDER", True),
         ("blumkin drive list --top 5", True),
+        ('blumkin drive list --folder "Trips --order newest" --order name', True),
+        ("blumkin drive list --folder 'Trips --order newest' --order newest", False),
     ],
 )
 def test_the_choice_check_rejects_a_value_that_is_not_a_choice(shown: str, ok: bool) -> None:
