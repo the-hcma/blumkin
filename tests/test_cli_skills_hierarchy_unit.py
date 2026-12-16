@@ -48,3 +48,10 @@ def test_plain_text_output() -> None:
     assert out.exit_code == 0 and "mail.draft:" in out.output
     out = CliRunner().invoke(main, ["skills", "domains"])
     assert out.exit_code == 0 and "mail" in out.output
+
+
+def test_describe_and_list_return_the_same_skill_fields() -> None:
+    described = _json("describe", "calendar.today")
+    listed = next(s for s in _json("list")["skills"] if s["id"] == "calendar.today")
+    assert {k: v for k, v in described.items() if k != "ok"} == listed
+    assert described["domain"] == "calendar"

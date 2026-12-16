@@ -294,7 +294,13 @@ from blumkin.receipts import (
 )
 from blumkin.repository_status import current_status
 from blumkin.secret_store import macos_keychain_missing
-from blumkin.skills import describe_skill, search_skills, skill_domains, skills_catalog
+from blumkin.skills import (
+    describe_skill,
+    search_skills,
+    skill_domain,
+    skill_domains,
+    skills_catalog,
+)
 from blumkin.skills.calendar import (
     format_calendar_get_human,
     format_calendar_list_human,
@@ -7502,6 +7508,7 @@ def skills_describe(ctx: click.Context, skill_id: str, as_json_flag: bool) -> No
     payload: dict[str, Any] = {
         "args": list(skill.args),
         "cli": list(skill.cli),
+        "domain": skill_domain(skill.id),
         "id": skill.id,
         "mutates": skill.mutates,
         "notifies_others": skill.notifies_others,

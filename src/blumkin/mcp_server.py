@@ -172,7 +172,11 @@ def build_server(
 
     names = {tool.name for tool in tools}
     if indexed:
-        index_tools = _index_tools(multi=multi, profiles=profiles)
+        index_tools = _index_tools(
+            multi=multi,
+            profiles=profiles,
+            skills=[s for s in skills_catalog()["skills"] if s["id"] in names],
+        )
         keep = [t for t in tools if t.name == _PROFILES_LIST_TOOL]
         listed = [_client_tool(t, tool_names, client_text) for t in [*index_tools, *keep]]
     else:
@@ -481,7 +485,9 @@ def _describe_result(
     return _json_result(body)
 
 
-def _index_tools(*, multi: bool, profiles: list[dict[str, Any]]) -> list[types.Tool]:
+def _index_tools(
+    *, multi: bool, profiles: list[dict[str, Any]], skills: list[dict[str, Any]]
+) -> list[types.Tool]:
     profile_prop: dict[str, Any] = {}
     if multi and profiles:
         profile_prop["profile"] = {
@@ -491,6 +497,10 @@ def _index_tools(*, multi: bool, profiles: list[dict[str, Any]]) -> list[types.T
         }
     read = types.ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=True)
     call_required = ["skill", *(["profile"] if profile_prop else [])]
+    # Conservative while any callable skill writes or notifies; honest when none does
+    # (`--read-only`, or an `--only` of reads).
+    writes = any(s["mutates"] for s in skills)
+    notifies = any(_needs_confirm(s) or s["notifies_others"] for s in skills)
     return [
         types.Tool(
             name=_SKILLS_SEARCH_TOOL,
@@ -540,11 +550,11 @@ def _index_tools(*, multi: bool, profiles: list[dict[str, Any]]) -> list[types.T
                 "required": call_required,
             },
             annotations=types.ToolAnnotations(
-                read_only_hint=False, destructive_hint=True, open_world_hint=True
+                read_only_hint=not writes, destructive_hint=notifies, open_world_hint=True
             ),
             # It can run a skill that notifies people, so it asks for user interaction as the
             # confirming flat tools do.
-            _meta={"anthropic/requiresUserInteraction": True},
+            _meta={"anthropic/requiresUserInteraction": True} if notifies else None,
         ),
     ]
 
@@ -733,8 +743,9 @@ def _with_index(
     text = rewrite(
         f"Skills are indexed, not listed one by one. Find one with {_SKILLS_SEARCH_TOOL} "
         f"(domains: {listed}), read its arguments with {_SKILLS_DESCRIBE_TOOL}, then run it "
-        f"with {_SKILLS_CALL_TOOL}. Only {_SKILLS_CALL_TOOL} acts as an account, so only it needs "
-        "`profile`; search and describe touch no account."
+        f"with {_SKILLS_CALL_TOOL}. {_SKILLS_SEARCH_TOOL} and {_SKILLS_DESCRIBE_TOOL} touch no "
+        "account, so they need no `profile`; the account rules above apply to "
+        f"{_SKILLS_CALL_TOOL}, which takes `profile` next to `skill`."
     )
     return f"{base}\n\n{text}" if base else text
 

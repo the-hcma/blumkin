@@ -25,7 +25,7 @@ Session:
 
 Read (these change nothing on the page):
 
-- `blumkin browser read TASK` is the page's text; `--aria` is the ARIA snapshot (roles and accessible names, no field values); `--within ROLE[:NAME]` keeps one subtree such as `dialog` or `menu` (a menu drawn outside the page's own tree is found too); `--frame N` reads a child frame (`blumkin browser frames TASK` numbers them). Long pages come in windows (`--offset`, `--limit`).
+- `blumkin browser read TASK` is the page's text; `--aria` is the ARIA snapshot (roles and accessible names, no field values); `--within ROLE[:NAME]` (only together with `--aria`) keeps one subtree such as `dialog` or `menu` (a menu drawn outside the page's own tree is found too); `--frame N` reads a child frame (`blumkin browser frames TASK` numbers them). Long pages come in windows (`--offset`, `--limit`).
 - `blumkin browser grid TASK` lists a data grid's rows and the `--nth` of each field in a cell (that number counts one exact role and name, so pass it with `--role ROLE --exact --nth N` to `fill`, `press`, `select` or `options`: without `--exact` a name such as `Date` also matches `Flight Date` and the number picks another field); `blumkin browser inspect TASK LABEL` gives facts about one element (class, visibility, state); `blumkin browser options TASK LABEL` lists a dropdown's options and chooses none; `blumkin browser verify TASK LABEL EXPECTED` checks a field without printing its value.
 
 Act (declared controls only, one at a time, reading the page after each change):

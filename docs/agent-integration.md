@@ -68,17 +68,17 @@ To use blumkin from sessions in *other* repos, install it as a personal skill. T
 
 ```bash
 mkdir -p ~/.agents/skills
-ln -s ~/work/ai/blumkin/.agents/skills/blumkin ~/.agents/skills/blumkin
+for skill in ~/work/ai/blumkin/.agents/skills/blumkin*; do ln -s "$skill" ~/.agents/skills/"$(basename "$skill")"; done
 ```
 
 **Copy** — pinned, and survives moving or deleting the clone:
 
 ```bash
 mkdir -p ~/.agents/skills
-cp -R ~/work/ai/blumkin/.agents/skills/blumkin ~/.agents/skills/blumkin
+cp -R ~/work/ai/blumkin/.agents/skills/blumkin* ~/.agents/skills/
 ```
 
-Prefer the symlink unless you need the skill to outlive the clone; a copy goes stale silently as commands are added. Verify with `ls ~/.agents/skills/blumkin/` and by asking a session in an unrelated repo what's on your calendar.
+Prefer the symlink unless you need the skill to outlive the clone; a copy goes stale silently as commands are added. The `blumkin*` pattern takes the index skill and every domain skill (`blumkin-calendar`, `blumkin-mail`, ...), which the index points at; the `blumkin-dev` skill comes along and is only for working in a checkout. Verify with `ls ~/.agents/skills/` and by asking a session in an unrelated repo what's on your calendar.
 
 Both skills come from the same source file, so in a session inside this repo they normally say the same thing and precedence does not matter. That holds exactly as long as they agree — a symlink keeps them identical, while a copy can drift behind the project skill without any visible sign. If a session in this repo behaves differently from one outside it, suspect a stale copy first and refresh it by re-running the `cp -R` above.
 

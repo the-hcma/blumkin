@@ -89,3 +89,21 @@ def test_flow_completer_offers_the_saved_models_flows(monkeypatch) -> None:
     monkeypatch.setattr("blumkin.browser.model.resolve_store", lambda setup: None)
     monkeypatch.setattr("blumkin.config.load_browser_setup", lambda: None)
     assert _values("blumkin browser model flows demo a") == ["add-line"]
+
+
+def test_say_voice_names_keep_qualified_names_and_short_aliases() -> None:
+    from blumkin.browser.narration import say_voice_names
+
+    listing = (
+        "Ava (Premium)       en_US    # Hello, my name is Ava.\n"
+        "Eddy (English (US)) en_US    # Hello, my name is Eddy.\n"
+        "Eddy (German (Germany)) de_DE    # Hallo, ich heisse Eddy.\n"
+        "Samantha            en_US    # Hello.\n"
+        "garbage line without a marker\n"
+    )
+    names = say_voice_names(listing)
+    assert "Ava (Premium)" in names and "Ava" in names
+    assert "Eddy (English (US))" in names and "Eddy (German (Germany))" in names
+    assert names.count("Eddy") == 1  # the short alias once
+    assert names == sorted(names)
+    assert say_voice_names("") == []

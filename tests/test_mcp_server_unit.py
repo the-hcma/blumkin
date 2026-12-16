@@ -1403,3 +1403,23 @@ def test_indexed_pinned_server_rejects_an_explicit_profile() -> None:
         )
     assert result.is_error is True
     assert "pinned" in result.structured_content["message"]
+
+
+def test_indexed_call_annotations_follow_the_callable_skills() -> None:
+    flat_all = _indexed_tools()["skills.call"]
+    assert flat_all.annotations.read_only_hint is False
+    assert flat_all.annotations.destructive_hint is True
+    assert flat_all.meta == {"anthropic/requiresUserInteraction": True}
+    reads = _indexed_tools(read_only=True)["skills.call"]
+    assert reads.annotations.read_only_hint is True
+    assert reads.annotations.destructive_hint is False
+    assert reads.meta is None
+
+
+def test_indexed_instructions_do_not_demand_profile_of_a_pinned_server() -> None:
+    with _profiles(_TWO_PROFILES):
+        pinned = build_server(profile="work", tool_mode="indexed").instructions or ""
+        many = build_server(tool_mode="indexed").instructions or ""
+    assert "pinned" in pinned and "needs `profile`" not in pinned
+    assert "no `profile`" in pinned  # search and describe need none
+    assert "must set `profile`" in many

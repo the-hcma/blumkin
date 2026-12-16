@@ -28,8 +28,8 @@ Read the skill for the domain you are about to use; each holds that domain's com
 | Command group or catalog domain | Skill | Covers |
 | --- | --- | --- |
 | calendar, meeting | `blumkin-calendar` | the day and ranges, free/busy, create, update, RSVP, cancel, online meetings, transcription flags |
-| mail | `blumkin-mail` | inbox, search, threads, attachments, drafts, replies, forwards, send, triage, automatic reply |
-| chat | `blumkin-chat` | Teams and Google Chat: find, read, draft, send, edit, delete, react |
+| mail | `blumkin-mail` (also read `blumkin-calendar` before proposing a meeting time in a message) | inbox, search, threads, attachments, drafts, replies, forwards, send, triage, automatic reply |
+| chat | `blumkin-chat` (also read `blumkin-calendar` before proposing a meeting time in a message) | Teams and Google Chat: find, read, draft, send, edit, delete, react |
 | channel, team | `blumkin-channels` | Teams channels: read, watch, draft, post, files, members |
 | drive, docs | `blumkin-files` | drive items, local document and OCR reads, document create and update |
 | people | `blumkin-people` | a name to an address, before any invite or message |

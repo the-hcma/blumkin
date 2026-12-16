@@ -56,3 +56,9 @@ def test_the_pi_package_ships_every_domain_skill() -> None:
     manifest = json.loads((_ROOT / "integrations" / "pi" / "package.json").read_text())
     shipped = {Path(p).name for p in manifest["pi"]["skills"]}
     assert shipped == _DOMAIN_SKILLS | {"blumkin"}
+
+
+def test_the_personal_install_steps_take_every_domain_skill() -> None:
+    guide = (_ROOT / "docs" / "agent-integration.md").read_text(encoding="utf-8")
+    section = guide.split("### Personal skill (any repo)", 1)[1].split("\n---\n", 1)[0]
+    assert "blumkin*" in section
