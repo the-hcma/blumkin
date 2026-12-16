@@ -1,0 +1,65 @@
+"""The offline skills-setup evaluation (`evals/skills_setups.py`): its tasks and its scoring."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+
+from blumkin.skills import describe_skill
+
+_PATH = Path(__file__).resolve().parent.parent / "evals" / "skills_setups.py"
+_SPEC = importlib.util.spec_from_file_location("skills_setups_eval", _PATH)
+assert _SPEC is not None and _SPEC.loader is not None
+evals = importlib.util.module_from_spec(_SPEC)
+sys.modules["skills_setups_eval"] = evals
+_SPEC.loader.exec_module(evals)
+
+_TASKS = evals.load_tasks()
+
+
+def test_the_task_list_is_checked_in_and_covers_the_set_the_issue_asked_for() -> None:
+    ids = {task["id"] for task in _TASKS}
+
+    assert {"draft-mail", "free-time", "react-to-chat", "read-receipt", "list-domain-skills"} <= ids
+
+
+@pytest.mark.parametrize("task", _TASKS, ids=lambda t: t["id"])
+def test_every_task_names_real_skills_and_a_real_skill_file(task: dict) -> None:
+    for skill_id in task["accept"]:
+        assert describe_skill(skill_id) is not None, skill_id
+    assert (_PATH.parent.parent / ".agents" / "skills" / task["skill_file"] / "SKILL.md").exists()
+    assert task["queries"], "a task needs at least one search query"
+
+
+@pytest.mark.parametrize("task", _TASKS, ids=lambda t: t["id"])
+def test_every_task_is_reachable_in_every_setup(task: dict) -> None:
+    row = evals.measure_task(task)
+
+    assert row["indexed"]["reachable"] is True, "the queries never find an accepted skill"
+    assert row["skills-only"]["reachable"] is True, "no skill shows the command"
+    assert row["flat"]["reachable"] is (None if task.get("flat_na") else True)
+
+
+def test_the_indexed_setup_costs_far_less_context_than_the_flat_tool_list() -> None:
+    assert evals.indexed_context() * 10 < evals.flat_context()
+
+
+def test_a_run_is_scored_on_first_choice_turns_and_wrong_choices() -> None:
+    task = {"accept": ["mail.draft"]}
+
+    assert evals.score_run(task, ["mail.draft"]) == {
+        "first_choice": "mail.draft",
+        "first_choice_correct": True,
+        "turns": 1,
+        "wrong_choices": 0,
+    }
+    assert evals.score_run(task, ["mail.send-draft", "mail.draft", "mail.get"]) == {
+        "first_choice": "mail.send-draft",
+        "first_choice_correct": False,
+        "turns": 3,
+        "wrong_choices": 2,
+    }
+    assert evals.score_run(task, [])["first_choice"] is None
