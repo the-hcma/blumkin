@@ -389,7 +389,8 @@ def _words_of(shown: str) -> list[str]:
 def _options_shown_in(span: str) -> tuple[tuple[str, ...], set[str]] | None:
     """(command path, options) a `blumkin ...` line shows for a command, a quoted value ignored."""
     text = re.split(r"\s+#\s", span, maxsplit=1)[0]
-    text = re.sub(r"'[^']*'|\"[^\"]*\"", "", text)  # a quoted value is never an option
+    # a quoted value is one word and never an option (it stays, so `--profile 'a b' drive` resolves)
+    text = re.sub(r"'[^']*'|\"[^\"]*\"", "QUOTED", text)
     resolved = _resolve(text.split()[1:])
     if resolved is None or isinstance(resolved[0], click.Group):
         return None
@@ -503,7 +504,7 @@ def _choice_problems(name: str, shown: str) -> list[str]:
                 continue
             value = rest[index + 1]
         # A placeholder (`<x>`, `A|B`, `...`) or a list of alternatives is not a concrete value.
-        if not re.fullmatch(r"[a-z0-9][\w.-]*", value, re.IGNORECASE):
+        if re.search(r"[<>\[\]|]|\.\.\.", value):
             continue
         accepted, case_sensitive = choices[flag]
         known = set(accepted) if case_sensitive else {c.casefold() for c in accepted}
@@ -535,7 +536,10 @@ def test_every_choice_value_a_skill_or_guide_shows_is_one_of_the_choices() -> No
         ("blumkin drive list --order newest", False),
         ("blumkin drive list --order Name", True),  # `--order` is not case sensitive
         ("blumkin drive list --order Newest", False),
-        ("blumkin drive list --order 5", False),  # digits are a value, not a placeholder
+        ("blumkin drive list --order 5", False),
+        ("blumkin drive list --order newest!", False),
+        ("blumkin drive list --order a|b", True),
+        ("blumkin drive list --order ...", True),  # digits are a value, not a placeholder
         ("blumkin drive list --order <order>", True),
         ("blumkin drive list --order ORDER", True),
         ("blumkin drive list --top 5", True),
@@ -577,6 +581,10 @@ def test_a_quoted_value_is_not_a_shown_option() -> None:
     assert _options_shown_in('blumkin drive list --folder "Trips --order newest" --order name') == (
         ("drive", "list"),
         {"--folder", "--order"},
+    )
+    assert _options_shown_in("blumkin --profile 'personal work' drive list --order name") == (
+        ("drive", "list"),
+        {"--order"},
     )
     assert _options_shown_in("blumkin drive list --folder 'a --order b'") == (
         ("drive", "list"),
