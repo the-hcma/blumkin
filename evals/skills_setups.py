@@ -16,8 +16,14 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from blumkin.mcp_server import _index_tools, build_tools
-from blumkin.skills import search_skills, skills_catalog
+from blumkin.mcp_server import (
+    _INDEX_TOOLS,
+    _describe_result,
+    _index_tools,
+    _search_result,
+    build_tools,
+)
+from blumkin.skills import skills_catalog
 
 ROOT = Path(__file__).resolve().parent.parent
 TASKS = Path(__file__).with_name("skills_setups_tasks.json")
@@ -47,33 +53,66 @@ def flat_context() -> int:
     return tokens(_tool_text(build_tools()))
 
 
+def _callable() -> dict[str, dict[str, Any]]:
+    """The skills the server offers (the ones `skills.call` accepts), by id."""
+    names = {tool.name for tool in build_tools()}
+    return {s["id"]: s for s in skills_catalog()["skills"] if s["id"] in names}
+
+
 def indexed_context() -> int:
+    """The three index tools, built from the same callable skills the server passes them."""
     return tokens(
-        _tool_text(_index_tools(multi=False, profiles=[], skills=skills_catalog()["skills"]))
+        _tool_text(_index_tools(multi=False, profiles=[], skills=list(_callable().values())))
     )
+
+
+def _result_tokens(result: Any) -> int:
+    return tokens("".join(getattr(block, "text", "") for block in result.content))
 
 
 def _skill_text(name: str) -> str:
     return (ROOT / ".agents" / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
 
 
+def _indexed_route(task: dict[str, Any]) -> dict[str, Any]:
+    """The route in indexed mode, answered by the server's own search and describe handlers."""
+    skills = _callable()
+    schemas = {tool.name: tool.input_schema for tool in build_tools()}
+    context = indexed_context()
+    if set(task["accept"]) & set(_INDEX_TOOLS):  # an index tool itself does the job
+        result = _search_result({}, skills)
+        return {
+            "reachable": True,
+            "rank_in_results": None,
+            "round_trips": 1,
+            "context_tokens": context + _result_tokens(result),
+        }
+    searches = 0
+    for query in task["queries"]:
+        searches += 1
+        result = _search_result({"query": query}, skills)
+        context += _result_tokens(result)
+        ids = [s["id"] for s in json.loads(result.content[0].text)["skills"]]  # type: ignore[union-attr]
+        hit = next((sid for sid in ids if sid in task["accept"]), None)
+        if hit is not None:
+            described = _describe_result({"skill": hit}, skills, schemas)
+            return {
+                "reachable": True,
+                "rank_in_results": ids.index(hit) + 1,
+                "round_trips": searches + 2,  # the searches, then describe, then call
+                "context_tokens": context + _result_tokens(described),
+            }
+    return {
+        "reachable": False,
+        "rank_in_results": None,
+        "round_trips": searches,
+        "context_tokens": context,
+    }
+
+
 def measure_task(task: dict[str, Any]) -> dict[str, Any]:
     accept = set(task["accept"])
     flat_tools = {t.name for t in build_tools()}
-    searches = 0
-    candidates = 0
-    rank: int | None = None
-    result_tokens = 0
-    for query in task["queries"]:
-        searches += 1
-        found = search_skills(query)
-        candidates += len(found)
-        result_tokens += tokens(json.dumps(found, sort_keys=True))
-        ids = [s["id"] for s in found]
-        hit = next((i for i, sid in enumerate(ids) if sid in accept), None)
-        if hit is not None:
-            rank = hit + 1
-            break
     index_text = _skill_text("blumkin")
     domain_text = _skill_text(task["skill_file"]) if task["skill_file"] != "blumkin" else ""
     shown = [" ".join(("blumkin", *sid.split("."))) for sid in task["accept"]]
@@ -84,14 +123,7 @@ def measure_task(task: dict[str, Any]) -> dict[str, Any]:
             "round_trips": 1,
             "context_tokens": flat_context(),
         },
-        "indexed": {
-            "reachable": rank is not None,
-            "rank_in_results": rank,
-            "round_trips": searches + 2
-            if rank is not None
-            else searches,  # search(es), describe, call
-            "context_tokens": indexed_context() + result_tokens,
-        },
+        "indexed": _indexed_route(task),
         "skills-only": {
             "reachable": any(cmd in index_text + domain_text for cmd in shown),
             "round_trips": 1,

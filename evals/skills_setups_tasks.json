@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "note": "Read-only tasks, one skill each. `queries` are what an agent would type into skills.search, in order; `accept` lists every skill id that does the job. `flat_na` marks a task the flat setup has no skill for because the tool list itself answers it.",
+  "note": "One skill per task. `queries` are what an agent would type into skills.search, in order; `accept` lists every skill id that does the job. The offline harness never calls a skill: a live run must stop before any call that writes or notifies (react-to-chat, draft-mail) and score the choice, not the effect. `flat_na` marks a task the flat setup has no skill for because the tool list itself answers it, and an accepted index tool (skills.search) is the whole route in indexed mode.",
   "tasks": [
     {
       "id": "draft-mail",

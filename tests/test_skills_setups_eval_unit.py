@@ -63,3 +63,15 @@ def test_a_run_is_scored_on_first_choice_turns_and_wrong_choices() -> None:
         "wrong_choices": 2,
     }
     assert evals.score_run(task, [])["first_choice"] is None
+
+
+def test_listing_skills_is_one_round_trip_in_indexed_mode_because_search_does_it() -> None:
+    task = next(t for t in _TASKS if t["id"] == "list-domain-skills")
+
+    assert evals.measure_task(task)["indexed"]["round_trips"] == 1
+
+
+def test_a_skill_search_costs_three_round_trips_search_describe_call() -> None:
+    task = next(t for t in _TASKS if t["id"] == "react-to-chat")
+
+    assert evals.measure_task(task)["indexed"]["round_trips"] == 3
