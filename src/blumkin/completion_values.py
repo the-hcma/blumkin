@@ -29,6 +29,17 @@ def loop_trigger_names(
     return [CompletionItem(name) for name in names if name.startswith(incomplete)]
 
 
+def skill_ids(ctx: click.Context, param: click.Parameter, incomplete: str) -> list[CompletionItem]:
+    """Skill ids for `skills describe` (the in-code catalog: nothing is read or fetched)."""
+    from blumkin.skills import SKILLS
+
+    return [
+        CompletionItem(skill.id, help=skill.summary)
+        for skill in sorted(SKILLS, key=lambda item: item.id)
+        if skill.id.startswith(incomplete)
+    ]
+
+
 def task_names(ctx: click.Context, param: click.Parameter, incomplete: str) -> list[CompletionItem]:
     """Task template names from the config and active profile `tasks/` directories."""
     try:
@@ -328,6 +339,7 @@ _WIRING: tuple[tuple[str, str, object, tuple[tuple[str, ...], ...]], ...] = (
     ("option", "--within", within_roles, (("browser",),)),
     ("option", "--mask", mask_roles, (("browser",),)),
     ("option", "--profile", profile_names, ()),
+    ("argument", "skill_id", skill_ids, (("skills", "describe"),)),
     ("option", "--tz", time_zones, ()),
     ("option", "--folder", mail_folders, (("mail", "list"),)),
     # Recipients only: `mail move --to` is a destination folder, not an address.

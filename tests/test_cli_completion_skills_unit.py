@@ -1,0 +1,37 @@
+"""Shell completion of the skill id for `blumkin skills describe`."""
+
+from __future__ import annotations
+
+from click.testing import CliRunner
+
+from blumkin.cli import main
+from blumkin.skills import SKILLS
+
+
+def _values(words: str) -> list[str]:
+    result = CliRunner().invoke(
+        main,
+        [],
+        env={
+            "_BLUMKIN_COMPLETE": "bash_complete",
+            "COMP_WORDS": words,
+            "COMP_CWORD": str(len(words.split()) - (0 if words.endswith(" ") else 1)),
+        },
+        prog_name="blumkin",
+    )
+    assert result.exit_code == 0, result.output
+    return [line.split(",", 1)[-1] for line in result.output.splitlines() if line]
+
+
+def test_skills_describe_completes_a_skill_id_by_prefix() -> None:
+    values = _values("blumkin skills describe calendar.c")
+    assert "calendar.create" in values
+    assert all(value.startswith("calendar.c") for value in values)
+
+
+def test_skills_describe_offers_every_skill_id_with_no_prefix() -> None:
+    assert set(_values("blumkin skills describe ")) == {skill.id for skill in SKILLS}
+
+
+def test_a_prefix_no_skill_has_completes_nothing() -> None:
+    assert _values("blumkin skills describe zzz") == []
