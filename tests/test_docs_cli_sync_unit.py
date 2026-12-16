@@ -503,8 +503,8 @@ def _choice_problems(name: str, shown: str) -> list[str]:
             if index + 1 >= len(rest):
                 continue
             value = rest[index + 1]
-        # A placeholder (`<x>`, `A|B`, `...`) or a list of alternatives is not a concrete value.
-        if re.search(r"[<>\[\]|]|\.\.\.", value):
+        # A placeholder (`<x>`, `{x}`, `$X`, `[x]`, `A|B`, `...`) is not a concrete value.
+        if re.search(r"[<>\[\]{}|$]|\.\.\.", value):
             continue
         accepted, case_sensitive = choices[flag]
         known = set(accepted) if case_sensitive else {c.casefold() for c in accepted}
@@ -539,7 +539,9 @@ def test_every_choice_value_a_skill_or_guide_shows_is_one_of_the_choices() -> No
         ("blumkin drive list --order 5", False),
         ("blumkin drive list --order newest!", False),
         ("blumkin drive list --order a|b", True),
-        ("blumkin drive list --order ...", True),  # digits are a value, not a placeholder
+        ("blumkin drive list --order ...", True),  # placeholders are skipped
+        ("blumkin drive list --order $ORDER", True),
+        ("blumkin drive list --order {order}", True),
         ("blumkin drive list --order <order>", True),
         ("blumkin drive list --order ORDER", True),
         ("blumkin drive list --top 5", True),
