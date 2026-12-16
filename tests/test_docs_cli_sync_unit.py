@@ -478,7 +478,7 @@ def _choice_problems(name: str, shown: str) -> list[str]:
         return []
     command, path, rest = resolved
     choices = {
-        spelling: param.type.choices
+        spelling: (param.type.choices, param.type.case_sensitive)
         for param in command.params
         if isinstance(param, click.Option) and isinstance(param.type, click.Choice)
         for spelling in param.opts
@@ -495,10 +495,12 @@ def _choice_problems(name: str, shown: str) -> list[str]:
         # A placeholder (`<x>`, `A|B`, `...`) or a list of alternatives is not a concrete value.
         if not re.fullmatch(r"[a-z0-9][\w.-]*", value, re.IGNORECASE):
             continue
-        if value not in choices[flag] and value.upper() != value:
+        accepted, case_sensitive = choices[flag]
+        known = set(accepted) if case_sensitive else {c.casefold() for c in accepted}
+        if (value if case_sensitive else value.casefold()) not in known and value.upper() != value:
             problems.append(
                 f"{name}: `{shown}`: {value!r} is not a choice of {flag} "
-                f"({', '.join(map(str, choices[flag]))}) on {' '.join(path)}"
+                f"({', '.join(map(str, accepted))}) on {' '.join(path)}"
             )
     return problems
 
@@ -519,6 +521,8 @@ def test_every_choice_value_a_skill_or_guide_shows_is_one_of_the_choices() -> No
         ("blumkin drive list --order name", True),
         ("blumkin drive list --order=modified", True),
         ("blumkin drive list --order newest", False),
+        ("blumkin drive list --order Name", True),  # `--order` is not case sensitive
+        ("blumkin drive list --order Newest", False),
         ("blumkin drive list --order <order>", True),
         ("blumkin drive list --order ORDER", True),
         ("blumkin drive list --top 5", True),
