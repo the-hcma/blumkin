@@ -60,3 +60,32 @@ def test_voice_and_flow_and_vault_completers_never_break_without_config(
         "blumkin secret list --vault ",
     ):
         assert isinstance(_values(words), list)
+
+
+def test_vault_completer_offers_the_profiles_vaults(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        "blumkin.completion_values.load_config",
+        lambda profile=None: SimpleNamespace(onepassword_vaults=("Engineering", "Ops")),
+    )
+    assert _values("blumkin secret list --vault E") == ["Engineering"]
+    assert set(_values("blumkin secret list --vault ")) == {"Engineering", "Ops"}
+
+
+def test_voice_completer_follows_the_engine_choice(monkeypatch) -> None:
+    from blumkin.browser import narration
+
+    monkeypatch.setattr(narration.SayEngine, "voice_names", lambda self: ["Samantha", "Daniel"])
+    values = _values("blumkin browser record stop demo --engine say --voice S")
+    assert values == ["Samantha"]
+
+
+def test_flow_completer_offers_the_saved_models_flows(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    model = SimpleNamespace(flows=[SimpleNamespace(name="add-line"), SimpleNamespace(name="save")])
+    monkeypatch.setattr("blumkin.browser.model.load_model", lambda store, task: model)
+    monkeypatch.setattr("blumkin.browser.model.resolve_store", lambda setup: None)
+    monkeypatch.setattr("blumkin.config.load_browser_setup", lambda: None)
+    assert _values("blumkin browser model flows demo a") == ["add-line"]
