@@ -133,22 +133,30 @@ def measure_task(task: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def score_run(task: dict[str, Any], calls: list[str]) -> dict[str, Any]:
-    """Score a recorded live run: `calls` are the skill ids the agent used, in order.
+_DISCOVERY = ("skills.search", "skills.describe")
 
-    Calls to the index tools (`skills.search`, `skills.describe`, `skills.call`) count as turns
-    and never as wrong choices or a wrong first choice, so the indexed setup is not penalised for its route.
+
+def score_run(task: dict[str, Any], calls: list[str]) -> dict[str, Any]:
+    """Score a recorded live run, `calls` being what the agent invoked, in order.
+
+    A call is a skill id (`chat.react`, or a CLI verb for a skills-only run), or
+    `skills.call:ID` for a call through the indexed mode, so the skill it names is the choice.
+    `skills.search` and `skills.describe` only find and describe: they are turns, never choices.
+    The run `reached` the task when an accepted skill was chosen at all.
     """
     accept = set(task["accept"])
-    first = calls[0] if calls else None
+    chosen = [
+        call.removeprefix("skills.call:")
+        for call in calls
+        if call not in _DISCOVERY and call != "skills.call"
+    ]
+    first = chosen[0] if chosen else None
     return {
         "first_choice": first,
-        "first_choice_correct": first in accept or first in _INDEX_TOOLS,
+        "first_choice_correct": first in accept,
+        "reached": any(choice in accept for choice in chosen),
         "turns": len(calls),
-        # the index tools only find and describe: using them is a turn, not a wrong choice
-        "wrong_choices": sum(
-            1 for call in calls if call not in accept and call not in _INDEX_TOOLS
-        ),
+        "wrong_choices": sum(1 for choice in chosen if choice not in accept),
     }
 
 

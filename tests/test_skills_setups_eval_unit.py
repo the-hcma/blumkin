@@ -53,16 +53,42 @@ def test_a_run_is_scored_on_first_choice_turns_and_wrong_choices() -> None:
     assert evals.score_run(task, ["mail.draft"]) == {
         "first_choice": "mail.draft",
         "first_choice_correct": True,
+        "reached": True,
         "turns": 1,
         "wrong_choices": 0,
     }
     assert evals.score_run(task, ["mail.send-draft", "mail.draft", "mail.get"]) == {
         "first_choice": "mail.send-draft",
         "first_choice_correct": False,
+        "reached": True,
         "turns": 3,
         "wrong_choices": 2,
     }
-    assert evals.score_run(task, [])["first_choice"] is None
+    empty = evals.score_run(task, [])
+    assert empty["first_choice"] is None
+    assert empty["reached"] is False
+
+
+def test_an_indexed_run_is_scored_on_the_skill_its_call_names() -> None:
+    task = {"accept": ["chat.react"]}
+
+    right = evals.score_run(task, ["skills.search", "skills.describe", "skills.call:chat.react"])
+    assert right["first_choice"] == "chat.react"
+    assert right["reached"] is True
+    assert (right["turns"], right["wrong_choices"]) == (3, 0)
+
+    wrong = evals.score_run(task, ["skills.search", "skills.call:chat.send"])
+    assert wrong["first_choice_correct"] is False
+    assert wrong["reached"] is False
+    assert wrong["wrong_choices"] == 1
+
+
+def test_a_run_that_only_searches_has_not_reached_the_task() -> None:
+    result = evals.score_run({"accept": ["chat.react"]}, ["skills.search"])
+
+    assert result["reached"] is False
+    assert result["first_choice"] is None
+    assert result["wrong_choices"] == 0
 
 
 def test_listing_skills_is_one_round_trip_in_indexed_mode_because_search_does_it() -> None:
@@ -78,14 +104,3 @@ def test_a_skill_search_costs_three_round_trips_search_describe_call() -> None:
     task = next(t for t in _TASKS if t["id"] == "react-to-chat")
 
     assert evals.measure_task(task)["indexed"]["round_trips"] == 3
-
-
-def test_index_tool_calls_are_turns_but_not_wrong_choices() -> None:
-    task = {"accept": ["chat.react"]}
-
-    assert evals.score_run(task, ["skills.search", "skills.describe", "skills.call"]) == {
-        "first_choice": "skills.search",
-        "first_choice_correct": True,
-        "turns": 3,
-        "wrong_choices": 0,
-    }
