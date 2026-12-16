@@ -587,3 +587,231 @@ def test_trailing_credit_void_and_reversal_in_the_lower_scoring_read_keep_both_r
 def test_a_trailing_credit_card_is_still_not_a_credit() -> None:
     assert not docs_read._has_negative_evidence("TOTAL USD 12.50 CREDIT CARD")
     assert docs_read._has_negative_evidence("TOTAL USD 12.50 CREDIT")
+
+
+# --- issue #1018: a date on the total line, and a labelled vendor ------------------------------
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Total 18.50 EUR 2026-12-10",
+        "Total 18.50 EUR 10-12-2026",
+        "Total: EUR 18.50 on 2026-12-10",
+    ],
+)
+def test_a_date_on_the_total_line_is_not_a_minus_sign(line: str) -> None:
+    fields = parse_receipt_text(f"Cafe Lisboa\n{line}\n")
+
+    assert fields.total.value == "18.50"
+    assert fields.total.confidence is Confidence.HIGH
+
+
+@pytest.mark.parametrize(
+    "line", ["Total -18.50 EUR", "Total (18.50) EUR", "Total 18.50- EUR 2026-12-10"]
+)
+def test_a_real_negative_total_is_still_withheld_even_with_a_date(line: str) -> None:
+    fields = parse_receipt_text(f"Cafe Lisboa\n{line}\n")
+
+    assert fields.total.value is None
+    assert fields.total.confidence is Confidence.LOW
+
+
+@pytest.mark.parametrize("label", ["Receipt", "Vendor", "Merchant", "Store"])
+def test_a_labelled_vendor_line_gives_the_name_after_the_label(label: str) -> None:
+    fields = parse_receipt_text(f"{label}: Cafe Lisboa\nTotal 18.50 EUR 2026-12-10\n")
+
+    assert fields.vendor.value == "Cafe Lisboa"
+    assert fields.vendor.confidence is Confidence.LOW
+
+
+def test_a_receipt_number_line_is_still_not_a_vendor() -> None:
+    fields = parse_receipt_text("Receipt: 100234\nCorner Cafe\nTotal 4.00\n")
+
+    assert fields.vendor.value == "Corner Cafe"
+
+
+def test_the_receipt_from_issue_1018_reads_all_four_fields() -> None:
+    fields = parse_receipt_text("Receipt: Cafe Lisboa\nTotal 18.50 EUR 2026-12-10")
+
+    assert (fields.vendor.value, fields.total.value) == ("Cafe Lisboa", "18.50")
+    assert (fields.currency.value, fields.date.value) == ("EUR", "2026-12-10")
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["Total 18.50 EUR 10-Dec", "Total 18.50 2026-12-10", "Total 18.50 EUR 10/12/2026"],
+)
+def test_other_date_shapes_on_the_total_line_do_not_change_the_total(line: str) -> None:
+    fields = parse_receipt_text(f"Cafe Lisboa\n{line}\n")
+
+    assert fields.total.value == "18.50"
+    assert fields.total.confidence is Confidence.HIGH
+
+
+def test_a_trailing_minus_before_a_later_annotation_is_still_withheld() -> None:
+    fields = parse_receipt_text("Cafe Lisboa\nTotal 18.50- EUR on 2026-12-10\n")
+
+    assert fields.total.value is None
+    assert fields.total.confidence is Confidence.LOW
+
+
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "Receipt #ABCDEF12",
+        "Receipt - Customer Copy",
+        "Receipt: Duplicate",
+        "Receipt: Reprint",
+        "Receipt: ABCDEF12",
+        "Merchant Copy",
+    ],
+)
+def test_receipt_headings_that_are_not_names_stay_out_of_the_vendor(heading: str) -> None:
+    fields = parse_receipt_text(f"{heading}\nCorner Cafe\nTotal 4.00\n")
+
+    assert fields.vendor.value == "Corner Cafe"
+
+
+@pytest.mark.parametrize("line", ["Total 18.50 - thank you", "Total 18.50 EUR - see you soon"])
+def test_a_dash_used_as_a_separator_is_not_a_minus_sign(line: str) -> None:
+    fields = parse_receipt_text(f"Cafe Lisboa\n{line}\n")
+
+    assert fields.total.value == "18.50"
+    assert fields.total.confidence is Confidence.HIGH
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["Total 18.50-CREDIT", "Total 18.50-EUR 2026-12-10", "Total 18.50-EUR 10-Dec"],
+)
+def test_a_minus_or_credit_stuck_to_the_amount_is_withheld_even_with_a_date(line: str) -> None:
+    fields = parse_receipt_text(f"Cafe Lisboa\n{line}\n")
+
+    assert fields.total.value is None
+    assert fields.total.confidence is Confidence.LOW
+
+
+def test_only_month_names_count_as_a_day_month_date() -> None:
+    assert parse_receipt_text("Shop\nTotal 18.50 10-Dec\n").total.value == "18.50"
+    # `10-Foo` is no date, so its hyphen still counts as a minus sign and the total is withheld.
+    assert parse_receipt_text("Shop\nTotal 18.50 10-Foo\n").total.value is None
+
+
+def test_a_business_name_with_copy_in_it_is_still_a_vendor() -> None:
+    fields = parse_receipt_text("The Local Copy Shop\nTotal 4.00\n")
+
+    assert fields.vendor.value == "The Local Copy Shop"
+
+
+def test_a_date_on_a_card_line_does_not_make_the_card_charge_a_refund() -> None:
+    text = "Cafe Lisboa\nTotl 18.50\nVISA 18.50 10-Dec\n"
+
+    fields = parse_receipt_text(text)
+
+    assert fields.total.value == "18.50"
+    # Read from the card line, not guessed as "the largest amount": no refund was inferred.
+    assert "largest amount" not in fields.total.note
+    assert fields.total.confidence is not Confidence.NONE
+
+
+@pytest.mark.parametrize("name", ["Copy Express", "Copy Corner", "Copy Shop 24"])
+def test_a_business_name_starting_with_copy_is_a_vendor(name: str) -> None:
+    assert parse_receipt_text(f"{name}\nTotal 4.00\n").vendor.value == name
+
+
+@pytest.mark.parametrize("heading", ["Copy", "Merchant Copy", "Customer Copy", "Your copy"])
+def test_copy_marker_lines_are_not_a_vendor(heading: str) -> None:
+    assert parse_receipt_text(f"{heading}\nCorner Cafe\nTotal 4.00\n").vendor.value == "Corner Cafe"
+
+
+def test_a_date_shape_inside_an_amount_is_not_removed_as_a_date() -> None:
+    # `118.50-10-12`: dropping `50-10-12` as a date would leave a total of 118.
+    assert parse_receipt_text("Shop\nTotal 118.50-10-12\n").total.value is None
+
+
+@pytest.mark.parametrize("name", ["Store-Mart Supercenter", "Vendor-One Supplies"])
+def test_a_hyphen_after_a_label_word_is_part_of_the_name(name: str) -> None:
+    assert parse_receipt_text(f"{name}\nTotal 4.00\n").vendor.value == name
+
+
+@pytest.mark.parametrize("heading", ["Receipt: Refund", "Receipt: Sale", "Receipt: Paid"])
+def test_receipt_status_headings_are_not_a_vendor(heading: str) -> None:
+    assert parse_receipt_text(f"{heading}\nCorner Cafe\nTotal 4.00\n").vendor.value == "Corner Cafe"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Total 18.50 - EUR 2026-12-10",
+        "Total (18.50 EUR) 2026-12-10",
+        "Total (EUR 18.50) 2026-12-10",
+        "Total 18.50 - EUR",
+        "Total (18.50 EUR)",
+    ],
+)
+def test_a_refund_with_a_currency_is_withheld_with_or_without_a_date(line: str) -> None:
+    fields = parse_receipt_text(f"Cafe Lisboa\n{line}\n")
+
+    assert fields.total.value is None
+    assert fields.total.confidence is Confidence.LOW
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["Studio 54", "The Original Pancake House", "Cafe No 5", "Sale Street Bakery"],
+)
+def test_a_labelled_name_holding_a_digit_or_a_marker_word_is_still_a_name(name: str) -> None:
+    fields = parse_receipt_text(f"Receipt: {name}\nTotal 4.00\n")
+
+    assert fields.vendor.value == name
+    assert fields.vendor.confidence is Confidence.LOW
+
+
+def test_a_date_shape_that_ends_inside_an_amount_is_not_removed_as_a_date() -> None:
+    # `10-12-18.50`: dropping `10-12-18` as a date would leave `.50` and a total of 50.00.
+    assert parse_receipt_text("Shop\nTotal EUR 10-12-18.50\n").total.value != "50.00"
+    # A separated date after an amount is still a date.
+    assert parse_receipt_text("Shop\nTotal 18.50 EUR 2026-12-10\n").total.value == "18.50"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Total (18.50 €) 2026-12-10",
+        "Total (CHF 1'234.50) 2026-12-10",
+        "Total (CHF 1’234.50) 2026-12-10",
+        "Total (€ 18.50) 2026-12-10",
+        "Total (18.50 CA$) 2026-12-10",
+        "Total (18.50 US$) 2026-12-10",
+        "Total (18.50 NZ$) 2026-12-10",
+        "Total (18.50 MX$) 2026-12-10",
+    ],
+)
+def test_a_dated_refund_with_a_symbol_or_grouped_amount_is_withheld(line: str) -> None:
+    fields = parse_receipt_text(f"Cafe Lisboa\n{line}\n")
+
+    assert fields.total.value is None
+    assert fields.total.confidence is Confidence.LOW
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["Total 18.50 EUR Ref 123-ABC", "Total 18.50 EUR Terminal 1-A", "Total 18.50 EUR PO 7-B"],
+)
+def test_a_hyphen_in_a_reference_number_is_not_a_minus_sign(line: str) -> None:
+    fields = parse_receipt_text(f"Cafe Lisboa\n{line}\n")
+
+    assert fields.total.value == "18.50"
+    assert fields.total.confidence is Confidence.HIGH
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["Total EUR 18.50 (2 pax)", "Total EUR 18.50 (2 kg)", "Total EUR 18.50 (20%)"],
+)
+def test_a_quantity_or_percentage_note_in_brackets_is_not_a_refund(line: str) -> None:
+    fields = parse_receipt_text(f"Cafe Lisboa\n{line}\n")
+
+    assert fields.total.value == "18.50"
+    assert fields.total.confidence is Confidence.HIGH

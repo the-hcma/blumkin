@@ -331,11 +331,44 @@ _MONTH_LABEL = {
     12: "December",
 }
 _NEGATIVE_AMOUNT = re.compile(
-    r"[-\u2212\u2013\u2014]\s*[^\d\s]{0,3}\s*\d|\(\s*[^\d\s()]{0,3}\s*\d[\d .,]*\)|"
-    r"\d\s*[-\u2212]\s*$|\b(?:cr|credit)\b",
+    r"[-\u2212\u2013\u2014]\s*[^\d\s]{0,3}\s*\d|"
+    # brackets round an amount, with or without a currency code or symbol inside them
+    rf"\(\s*(?:(?:{_CODE_WORDS})\s*)?[^\d\s()]{{0,3}}\s*\d[\d .,'\u2019\u00a0\u202f]*"
+    rf"(?:\s*(?:{_CODE_WORDS}|(?:US|CA|C|AU|A|NZ|R|MX)\$|[$\u20ac\u00a3\u00a5\u20b9]))?\s*\)|"
+    # a minus after the amount: at the end of the line, glued to the next digit-less word, or
+    # spaced before a currency code (`18.50 - EUR`)
+    # (a minus glued to a decimal amount, `18.50-EUR`, not to a reference such as `123-ABC`)
+    rf"\d\s*[-\u2212]\s*$|\d[.,]\d{{2}}[-\u2212](?!\d)|\d\s+[-\u2212]\s*(?:{_CODE_WORDS})\b|"
+    r"\b(?:cr|credit)\b",
+    re.IGNORECASE,
+)
+_MONTH_NAME = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|"
+    r"sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+)
+#: A dash-separated date (`2026-12-10`, `10-12-2026`, `10-Dec`): its hyphens are not minus
+#: signs. It never starts inside a longer number (`118.50-10-12` is not the date `50-10-12`) and
+#: never ends inside a decimal one (`10-12-18.50` is not the date `10-12-18`).
+_DASHED_DATE = re.compile(
+    rf"(?<![\d.,])\b(?:\d{{4}}-\d{{1,2}}-\d{{1,2}}|\d{{1,2}}-\d{{1,2}}-\d{{2,4}}|"
+    rf"\d{{1,2}}-{_MONTH_NAME}(?:-\d{{2,4}})?)\b(?![.,]\d)",
     re.IGNORECASE,
 )
 _NOISE_LETTERS = "OoIlSBZ|"
+#: A letterhead line that names the vendor after a label (`Merchant: Cafe Lisboa`).
+_VENDOR_LABEL = re.compile(
+    r"^\s*(?P<label>merchant|receipt|store|vendor)\s*:\s*(?P<name>\S.*)$", re.IGNORECASE
+)
+#: After `Receipt:` a value that is an identifier or a complete status or copy marker is not a
+#: name: `Receipt: ABCDEF12`, `Receipt: Customer Copy`, `Receipt: Sale`. A name that merely holds a
+#: digit or one of these words (`Studio 54`, `The Original Pancake House`) is still a name.
+_NOT_A_RECEIPT_NAME = re.compile(
+    r"#?\s*[A-Z0-9][A-Z0-9-]*\d[A-Z0-9-]*|"  # one token with a digit: an identifier
+    r"(?:(?:bank|cardholder|customer|duplicate|merchant|original|reprinted?|store)\s+)*"
+    r"(?:copy|credit|duplicate|no\.?|number|paid|refund|reprint(?:ed)?|return(?:s|ed)?|sale|"
+    r"summary|tax|void(?:ed)?)",
+    re.IGNORECASE,
+)
 #: A card line that is a balance or a reference, not a payment (`Gift card balance $2.00`).
 _NOT_PAID_LINE = re.compile(
     r"\b(?:balance|gift|remaining|reward|rewards|points?|saving|savings)\b", re.IGNORECASE
@@ -377,7 +410,10 @@ _TOTAL_LINE = re.compile(
     r"\b(?:amount\s+due|balance\s+due|grand\s+total|total\s+amount|total(?:\s+due)?)\b"
 )
 _VENDOR_SKIP = re.compile(
-    r"receipt|invoice|order|tel\b|phone|www\.|http|@|thank|welcome|\d{3}[-. ]\d{3,4}|"
+    r"receipt|invoice|order|tel\b|phone|www\.|http|@|thank|welcome|"
+    r"^\s*(?:(?:bank|cardholder|customer|merchant|store|your)\s+)copy\b|^\s*copy\s*$|"
+    r"\b(?:cardholder|customer|merchant)\s+copy\b|^\s*(?:duplicate|reprint(?:ed)?)\b|"
+    r"\d{3}[-. ]\d{3,4}|"
     r"^\s*tip\b|this is your|charge summary|^\s*your\s+(?:charge|ride|total|trip)\b|"
     r"^\s*(?:hi|hello|dear)\b|"
     r"^\s*(?:amex|cash|change|mastercard|sub\s*-?\s*total|tax|total|visa)\b|\d[.,]\d{2}\b",
@@ -698,7 +734,8 @@ def _paid_amounts(text: str) -> list[str]:
     """
     on_payment: list[str] = []
     elsewhere: set[str] = set()
-    for raw in text.splitlines():
+    for line in text.splitlines():
+        raw = _DASHED_DATE.sub(" ", line)  # a date is neither an amount nor a minus sign
         amounts = [_parse_amount(run) for run in _AMOUNT_RUN.findall(raw)]
         clear = [a.value for a in amounts if a.value and a.has_decimals and not a.doubtful]
         if len(clear) != 1:
@@ -725,10 +762,17 @@ def _parse_vendor(text: str, sender: str | None = None) -> ReceiptField:
         )
     for raw in text.splitlines():
         line = raw.strip()
+        labelled = _VENDOR_LABEL.match(line)
+        if labelled is not None:
+            line = labelled.group("name").strip()
+            if labelled.group("label").casefold() == "receipt" and _NOT_A_RECEIPT_NAME.fullmatch(
+                line
+            ):
+                continue
         letters = sum(char.isalpha() for char in line)
         if not 2 <= len(line) <= 60 or letters < 2 or letters / len(line) < 0.6:
             continue
-        if _VENDOR_SKIP.search(line):
+        if _VENDOR_SKIP.search(line if labelled is not None else raw.strip()):
             continue
         return ReceiptField(confidence=Confidence.LOW, value=line)
     if sender:
@@ -768,6 +812,9 @@ def _refund_check(field: ReceiptField, refund: bool) -> ReceiptField:
 
 def _total_on_line(raw: str, after_keyword: str) -> _Amount | None:
     """The amount on one total line, or a doubtful marker when the line cannot be trusted."""
+    # A date on the line (`2026-12-10`, `10-Dec`) is neither an amount nor a minus sign.
+    raw = _DASHED_DATE.sub(" ", raw)
+    after_keyword = _DASHED_DATE.sub(" ", after_keyword)
     found = [(match, _parse_amount(match.group())) for match in _AMOUNT_RUN.finditer(raw)]
     if not found:
         return None
