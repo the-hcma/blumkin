@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 
 from blumkin import __version__
 from blumkin.browser.actions import host_allowed, sign_in_hosts_for
+from blumkin.browser.browser_account import require_browser_account
 from blumkin.browser.commands import require_profile
 from blumkin.browser.explore import (
     DraftNotFoundError,
@@ -46,10 +47,17 @@ from blumkin.browser.model import (
     save_model,
     update_draft,
 )
-from blumkin.browser.profiles import validate_task_name
+from blumkin.browser.profiles import BrowserProfile, validate_task_name
 from blumkin.config import BrowserSetup
 
 _MAX_HEADING_CHARS = 100
+
+
+def _require_signed_in(config: BrowserSetup, task: str, profile: BrowserProfile) -> None:
+    """Refuse an exploration step when the task's `require_browser_account` is not met (#1009)."""
+    declared = config.browser.tasks.get(task)
+    if declared is not None and declared.require_browser_account:
+        require_browser_account(profile.path, task, declared.require_browser_account)
 
 
 def declared_controls(config: BrowserSetup, task: str) -> tuple[str, ...]:
@@ -67,6 +75,7 @@ def explore_click(
     # The same refusal `browser click` gives a pattern that is too loose, before the browser.
     validate_control_patterns(declared, extra_deny)
     profile = require_profile(config.config_dir, task)
+    _require_signed_in(config, task, profile)
     # A step is recorded after the click, so a models folder that would be refused must be
     # found out before the browser is touched, not after a state-changing click.
     store = resolve_store(config) if page_id is not None else None
@@ -184,6 +193,7 @@ def explore_observe(
     if landmarks:
         validate_dialog_landmarks(landmarks, extra_deny)
     profile = require_profile(config.config_dir, task)
+    _require_signed_in(config, task, profile)
     with contextlib.closing(attach_exploring(profile, allowed_hosts=hosts)) as driver:
         driver.mark_window(task, hosts, sign_in_hosts_for(config, task))
         explorer = Explorer(driver, TerminalConfirmer(), allowed_hosts=hosts, extra_deny=extra_deny)

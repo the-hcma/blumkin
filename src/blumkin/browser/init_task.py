@@ -100,8 +100,17 @@ TEMPLATES: dict[str, TaskTemplate] = {
             "(the attachments dialog, the location search) can be clicked inside the report "
             "form; read the safety limits in docs/browser-tasks.md and remove the line if your "
             "form submits through its own script.",
-            "Launch the browser and open the form: `blumkin browser launch {task} --open` (needs "
-            "`--form-url` here or `form_url` in config.toml), then sign in by hand.",
+            "Oracle Fusion needs the browser itself signed in to your work account (the profile "
+            "icon in its window, not only the web page), and a work or school account needs "
+            'Edge: set `[browser] default = "edge"` and `require_browser_account = '
+            '"you@example.com"` under `[browser.tasks.{task}]` so every command that '
+            "drives the page refuses until "
+            "it is (issue #873).",
+            "Launch the browser without `--open`: `blumkin browser launch {task}`, sign in by hand "
+            "through the profile icon in its window, then open the form with `blumkin browser "
+            "launch {task} --open` (needs `--form-url` here or `form_url` in config.toml) or "
+            "`blumkin browser goto {task} <form-url>`; with `require_browser_account` set, opening "
+            "the form refuses until the browser is signed in.",
             "Record each page and dialog the flow passes through, one at a time: stay on the "
             "page, then `blumkin browser explore observe {task} PAGE` (it adds the page to the "
             "same draft, or to the stored model); then `blumkin browser explore save {task} "
@@ -181,8 +190,17 @@ TEMPLATES: dict[str, TaskTemplate] = {
             "finalizing name, and `Submit` and `Clear Time Card` stay refused.",
             "Put the values that are yours (the project, task and time reporting code, the "
             "period and its anchor day, the default hours) in your task definition, not here.",
-            "Launch the browser and open the card: `blumkin browser launch {task} --open` (needs "
-            "`--form-url` here or `form_url` in config.toml). If the sign-in page offers an "
+            "Oracle Fusion needs the browser itself signed in to your work account (the profile "
+            "icon in its window, not only the web page), and a work or school account needs "
+            'Edge: set `[browser] default = "edge"` and `require_browser_account = '
+            '"you@example.com"` under `[browser.tasks.{task}]` so every command that '
+            "drives the page refuses until "
+            "it is (issue #873).",
+            "Launch the browser without `--open`: `blumkin browser launch {task}`, sign in to the "
+            "browser through the profile icon in its window, then open the card with `blumkin "
+            "browser launch {task} --open` (needs `--form-url` here or `form_url` in "
+            "config.toml) or `blumkin browser goto {task} <form-url>`. If the sign-in page offers "
+            "an "
             "account chooser, `blumkin browser sign-in {task}` clicks your work account's tile "
             "(the template set `sign_in_account = true`); sign in by hand for any password or "
             "MFA code.",

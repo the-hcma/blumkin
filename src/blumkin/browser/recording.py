@@ -40,6 +40,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from blumkin.browser.browser_account import (
+    BrowserAccountError,
+    require_browser_account,
+    require_task_signed_in,
+)
 from blumkin.browser.capture import (
     CAPTURE_NOTE,
     MASKS_MAX,
@@ -1143,6 +1148,7 @@ def start_recording(
     profile = load_profile(config.config_dir, task)
     if profile is None:
         raise TaskNotFoundError(f"Expected an existing browser profile for task {task!r}, got none")
+    require_task_signed_in(config, task, profile)
     directory = captures_dir(config.config_dir, task)
     prune_captures(directory, 24 * 3600.0)
     state: dict[str, Any] = {"pid": 0, "session": "", "started": now(), "task": task}
@@ -1163,6 +1169,7 @@ def start_recording(
         "hosts": list(_declared_hosts(config, task)),
         "masks": [list(mask) for mask in covered],
         "max_seconds": RECORD_MAX_SECONDS,
+        "require_browser_account": _required_account(config, task),
         "sign_in_hosts": list(sign_in_hosts_for(config, task)),
         "task": task,
     }
@@ -1350,6 +1357,7 @@ def clip_recording(
     profile = load_profile(config.config_dir, task)
     if profile is None:
         raise TaskNotFoundError(f"Expected an existing browser profile for task {task!r}, got none")
+    require_task_signed_in(config, task, profile)
     directory = captures_dir(config.config_dir, task)
     prune_captures(directory, 24 * 3600.0)
     started = now()
@@ -1543,6 +1551,12 @@ def recording_status(
     }
 
 
+def _required_account(config: Any, task: str) -> str:
+    """The task's `require_browser_account` ("" when it sets none), for the worker to check."""
+    declared = config.browser.tasks.get(task)
+    return declared.require_browser_account if declared is not None else ""
+
+
 def worker_main(session_dir: Path) -> int:
     """Entry point of the worker process: record until told to stop."""
     meta = json.loads((session_dir / "meta.json").read_text())
@@ -1550,6 +1564,14 @@ def worker_main(session_dir: Path) -> int:
     if profile is None:
         print(f"no browser profile for task {meta['task']!r}", file=sys.stderr)
         return 2
+    # The worker loads the profile again, so the requirement is checked on what it attaches to.
+    required = str(meta.get("require_browser_account", ""))
+    if required:
+        try:
+            require_browser_account(profile.path, meta["task"], required)
+        except BrowserAccountError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
     stopping = {"now": False}
 
     def on_term(_signal: int, _frame: Any) -> None:

@@ -270,6 +270,11 @@ class BrowserTaskPolicy:
     #: names, so one common word cannot mark a whole page. A list of such lists names several
     #: popups (attachments, the expense location search): each group is tried on its own.
     dialog_landmarks: tuple[tuple[str, ...], ...] = ()
+    #: The account the browser itself (its profile sign-in, not the web page) must be signed in
+    #: to before the task opens a page: `launch --open` and `goto` refuse otherwise (#1009).
+    #: Empty (the default): not checked. An Oracle Fusion form saved unreliably in a profile
+    #: that lacked it (#873).
+    require_browser_account: str = ""
     #: Off by default: let a `dialog_confirm` button that is a submit control be clicked in a
     #: popup found by `dialog_landmarks` even though the popup sits inside the page's own form
     #: (Oracle ADF draws its popup `OK` as a submit button in the report's form). The popup is
@@ -893,6 +898,7 @@ _TASK_POLICY_KEYS = frozenset(
         "extra_deny_names",
         "form_url",
         "profile",
+        "require_browser_account",
         "sign_in_account",
         "sign_in_hosts",
         "upload_dirs",
@@ -1250,6 +1256,15 @@ def _browser_task_policies(raw: Any) -> dict[str, BrowserTaskPolicy]:
                 f"{prefix}.profile must be the name of a [browser.profiles.NAME] table in "
                 f"config.toml, got {shared_name!r}"
             )
+        needs_browser_account = table.get("require_browser_account", "")
+        if not isinstance(needs_browser_account, str) or (
+            needs_browser_account.strip()
+            and not ACCOUNT_ADDRESS_SYNTAX.fullmatch(needs_browser_account.strip())
+        ):
+            raise ProviderConfigError(
+                f"{prefix}.require_browser_account must be an account address such as "
+                f"you@example.com in config.toml, got {needs_browser_account!r}"
+            )
         task_account = table.get("account", "")
         if not isinstance(task_account, str):
             raise ProviderConfigError(
@@ -1263,6 +1278,7 @@ def _browser_task_policies(raw: Any) -> dict[str, BrowserTaskPolicy]:
             allowed_hosts=hosts,
             block_background_writes=strict,
             browser_args=_browser_args(table.get("browser_args"), f"{prefix}.browser_args"),
+            require_browser_account=needs_browser_account.strip(),
             sign_in_account=picks_account,
             use_profile_address=wants_address,
             allowed_controls=_string_list(

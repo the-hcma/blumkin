@@ -1124,6 +1124,9 @@ you can tell which window an agent is driving. Sign in
 by hand in the window that opens; blumkin never sees your credentials. Running
 it again while the browser is open reports `already_running` and changes nothing.
 Uses `[browser] default` from config.toml, falling back to Chrome.
+The output says which accounts the browser itself is signed in to; a task that sets
+`require_browser_account` in config.toml refuses `--open` (and `goto`) until the browser profile is
+signed in to that account (`browser_not_signed_in`).
 `--open` opens the task's `form_url` (set in `[browser.tasks.TASK]`) right away and waits
 through the sign-in redirect while you sign in by hand, as `browser goto` does, so there is
 nothing to tell the agent: it carries on when the page reaches an allowed host. Any other

@@ -29,6 +29,7 @@ from blumkin.browser.aria_view import (
     scope,
     window,
 )
+from blumkin.browser.browser_account import require_browser_account, require_task_signed_in
 from blumkin.browser.card import (
     NotATimeCardError,
     normalize_day_label,
@@ -1026,7 +1027,7 @@ def sign_in_task(
             )
         return payload
 
-    return _with_driver(config, task, act, check_before=False)
+    return _with_driver(config, task, act, check_before=False, check_browser_account=False)
 
 
 def handoff_task(
@@ -3110,6 +3111,7 @@ def _watched_requests(config: BrowserSetup, task: str, seconds: float) -> dict[s
     profile = load_profile(config.config_dir, task)
     if profile is None:
         raise TaskNotFoundError(f"Expected an existing browser profile for task {task!r}, got none")
+    require_task_signed_in(config, task, profile)
     page = attach(profile, open_page=False, register=False, timeout_s=DEFAULT_ACTION_TIMEOUT_S)
     try:
         _require_allowed_url(page.url, task, hosts, "acting")
@@ -3126,16 +3128,24 @@ def _with_driver(
     *,
     check_after: bool = False,
     check_before: bool = True,
+    check_browser_account: bool = True,
 ) -> dict[str, Any]:
     """Run `act` on the task's guarded browser, keeping the page on the task's allowed hosts.
 
     With `allowed_hosts` declared, the page must be on one before `act` (so a redirect or
     link that left them cannot be typed into or read) and, for actions that navigate, after it.
+    Every action first requires the task's `require_browser_account` (#1009) of the very profile
+    that is then attached, so no form command runs in an unsigned browser and a profile moved in
+    between is never unchecked. `sign-in` passes `check_browser_account=False`: its account
+    picker is how an unsigned profile gets signed in. `launch` and `status` do not come through
+    here at all.
     """
     profile = load_profile(config.config_dir, task)
     if profile is None:
         raise TaskNotFoundError(f"Expected an existing browser profile for task {task!r}, got none")
     declared = config.browser.tasks.get(task)
+    if check_browser_account and declared is not None and declared.require_browser_account:
+        require_browser_account(profile.path, task, declared.require_browser_account)
     hosts = declared.allowed_hosts if declared else ()
     sign_in_hosts = sign_in_hosts_for(config, task)
     driver = attach_guarded(profile, _policy_for(config, task))

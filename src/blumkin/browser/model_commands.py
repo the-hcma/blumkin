@@ -13,6 +13,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from blumkin.browser.actions import host_allowed, sign_in_hosts_for
+from blumkin.browser.browser_account import require_task_signed_in
 from blumkin.browser.commands import require_profile
 from blumkin.browser.drift import (
     Finding,
@@ -64,6 +65,7 @@ def model_check(
         known = ", ".join(p.page_id for p in model.pages)
         raise PageIdError(f"Expected one of the model's pages ({known}), got {page_id!r}")
     profile = require_profile(config.config_dir, task)
+    require_task_signed_in(config, task, profile)
     with contextlib.closing(attach_exploring(profile, allowed_hosts=hosts)) as driver:
         driver.mark_window(task, hosts, sign_in_hosts_for(config, task))
         explorer = Explorer(driver, TerminalConfirmer(), allowed_hosts=hosts, extra_deny=extra_deny)
