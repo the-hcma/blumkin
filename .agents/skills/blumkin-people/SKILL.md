@@ -5,9 +5,9 @@ description: >-
 ---
 # Blumkin people
 
-Part of the `blumkin` skill set: read the `blumkin` skill first for the cold start (binary, profiles, auth), the confirmation rule for anything that notifies someone, and the authoring style. Every command here is run as `blumkin ...` on `PATH` with `--json`.
+Part of the `blumkin` skill set: read the `blumkin` skill first for the cold start (binary, profiles, auth), the confirmation rule for anything that notifies someone, and the authoring style. Every command here is run as `blumkin ...` on `PATH`; add `--json` where the command takes it (`blumkin COMMAND --help` says; `secret run` and `secret copy` do not).
 
-- People (names -> address): blumkin never turns a name into an address for you; `--to` / `--cc` / `--with` are email-only.
+- People (names -> address): blumkin never turns a name into an address for you; `mail --to` / `--cc` / `--bcc` and `calendar --with` are email-only; `chat --with` takes a name and finds the chat itself.
   1. `blumkin people context --json` — the operator's `email-context.md` (name, aliases, email, notes). Fuzzy-match the user's phrasing against it yourself. An entry with `conflict: true` has clashing copies across files — ask the user, do not pick one.
   2. If nothing fits, `blumkin people resolve --name "Display Name" --json` (Microsoft: Graph directory, needs `wo1162425_scopes`; Google: contacts plus the Workspace directory, no flag needed).
   3. **Confirm the concrete recipient(s) with the user** ("draft to Sam — sam@example.com?") before you compose or invite.

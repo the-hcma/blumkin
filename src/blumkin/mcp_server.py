@@ -224,7 +224,7 @@ def build_server(
         if indexed and tool_id == _SKILLS_SEARCH_TOOL:
             return _search_result(raw_args, skills_by_id)
         if indexed and tool_id == _SKILLS_DESCRIBE_TOOL:
-            return _describe_result(raw_args, skills_by_id, schemas)
+            return _describe_result(raw_args, skills_by_id, schemas, client_text)
         if indexed and tool_id == _SKILLS_CALL_TOOL:
             stray = sorted(set(raw_args) - {"arguments", "profile", "skill"})
             if stray:
@@ -239,7 +239,9 @@ def build_server(
                 )
             if inner not in names or inner == _PROFILES_LIST_TOOL:
                 return _error_result(
-                    LookupError(f"unknown skill: {inner} (find ids with {_SKILLS_SEARCH_TOOL})")
+                    LookupError(
+                        client_text(f"unknown skill: {inner} (find ids with {_SKILLS_SEARCH_TOOL})")
+                    )
                 )
             outer_profile = raw_args.get("profile")
             tool_id, shown = inner, inner
@@ -440,13 +442,16 @@ def _effective_profile(
 
 
 def _describe_result(
-    args: dict[str, Any], skills_by_id: dict[str, dict[str, Any]], schemas: dict[str, Any]
+    args: dict[str, Any],
+    skills_by_id: dict[str, dict[str, Any]],
+    schemas: dict[str, Any],
+    rewrite: Callable[[str], str] = lambda text: text,
 ) -> types.CallToolResult:
     skill_id = args.get("skill")
     skill = skills_by_id.get(skill_id) if isinstance(skill_id, str) else None
     if skill is None:
         return _error_result(
-            LookupError(f"unknown skill: {skill_id} (find ids with {_SKILLS_SEARCH_TOOL})")
+            LookupError(rewrite(f"unknown skill: {skill_id} (find ids with {_SKILLS_SEARCH_TOOL})"))
         )
     body: dict[str, Any] = {
         "ok": True,
@@ -658,10 +663,10 @@ def _profiles_list_tool() -> types.Tool:
 def _search_result(
     args: dict[str, Any], skills_by_id: dict[str, dict[str, Any]]
 ) -> types.CallToolResult:
-    unknown = sorted(set(args) - {"domain", "query"})
+    unknown = sorted(set(args) - {"domain", "profile", "query"})
     if unknown:
         return _error_result(
-            _unknown_argument_error(_SKILLS_SEARCH_TOOL, unknown, {"domain", "query"})
+            _unknown_argument_error(_SKILLS_SEARCH_TOOL, unknown, {"domain", "profile", "query"})
         )
     query, domain = args.get("query"), args.get("domain")
     if not all(v is None or isinstance(v, str) for v in (query, domain)):
@@ -711,7 +716,8 @@ def _with_index(
     text = rewrite(
         f"Skills are indexed, not listed one by one. Find one with {_SKILLS_SEARCH_TOOL} "
         f"(domains: {listed}), read its arguments with {_SKILLS_DESCRIBE_TOOL}, then run it "
-        f"with {_SKILLS_CALL_TOOL}."
+        f"with {_SKILLS_CALL_TOOL}. Only {_SKILLS_CALL_TOOL} acts as an account, so only it needs "
+        "`profile`; search and describe touch no account."
     )
     return f"{base}\n\n{text}" if base else text
 

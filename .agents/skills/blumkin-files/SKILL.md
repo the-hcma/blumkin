@@ -5,7 +5,7 @@ description: >-
 ---
 # Blumkin files and documents
 
-Part of the `blumkin` skill set: read the `blumkin` skill first for the cold start (binary, profiles, auth), the confirmation rule for anything that notifies someone, and the authoring style. Every command here is run as `blumkin ...` on `PATH` with `--json`.
+Part of the `blumkin` skill set: read the `blumkin` skill first for the cold start (binary, profiles, auth), the confirmation rule for anything that notifies someone, and the authoring style. Every command here is run as `blumkin ...` on `PATH`; add `--json` where the command takes it (`blumkin COMMAND --help` says; `secret run` and `secret copy` do not).
 
 ## Drive
 

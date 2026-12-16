@@ -5,7 +5,7 @@ description: >-
 ---
 # Blumkin browser tasks
 
-Part of the `blumkin` skill set: read the `blumkin` skill first for the cold start (binary, profiles, auth), the confirmation rule for anything that notifies someone, and the authoring style. Every command here is run as `blumkin ...` on `PATH` with `--json`.
+Part of the `blumkin` skill set: read the `blumkin` skill first for the cold start (binary, profiles, auth), the confirmation rule for anything that notifies someone, and the authoring style. Every command here is run as `blumkin ...` on `PATH`; add `--json` where the command takes it (`blumkin COMMAND --help` says; `secret run` and `secret copy` do not).
 
 For work that has no API, such as filing an expense report or filling in a time sheet, use the skills in `.agents/skills/expense-report` and `.agents/skills/time-sheet`. To capture a Teams meeting transcript, use `.agents/skills/teams-transcript`.
 

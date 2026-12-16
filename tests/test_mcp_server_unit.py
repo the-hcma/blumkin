@@ -1323,3 +1323,12 @@ def test_indexed_underscore_names_keep_skill_ids_dotted_in_hints() -> None:
     )
     assert result.is_error
     assert "calendar.update" in result.content[0].text
+
+
+def test_indexed_search_tolerates_profile_and_hints_use_the_wire_name() -> None:
+    ok = _indexed_call("skills.search", {"query": "draft", "profile": "work"})
+    assert not ok.is_error
+    server = build_server(tool_mode="indexed", tool_names="underscore")
+    bad = _drive_server(server, lambda c: c.call_tool("skills_describe", {"skill": "no.such"}))
+    text = bad.content[0].text
+    assert "skills_search" in text and "skills.search" not in text
