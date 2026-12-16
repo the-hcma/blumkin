@@ -233,7 +233,7 @@ Microsoft token cache files (under `profiles/<name>/`):
 
 ### Optional Microsoft scope add-ons
 
-Some Microsoft features need Graph scopes beyond the base set. Each is an opt-in boolean key in the `[profiles.<name>]` table (default `false`), so a profile asks for nothing it does not use, and a command whose toggle is off fails closed before any Graph call with a usage error (exit 2) that names the key; the one exception is `files_scopes`, where `chat attachments download` exits 4 with `missing_scope` and the share URL. After turning one on, run `blumkin auth login` once to consent to the new scopes. Google has no equivalent toggles: its consent covers what blumkin does.
+Some Microsoft features need Graph scopes beyond the base set. Each is an opt-in boolean key in the `[profiles.<name>]` table (default `false`), so a profile asks for nothing it does not use, and a command whose toggle is off fails closed with an error that names the key. For the `channel` and `team` commands that is a usage error (exit 2) before any Graph call. Three toggles behave differently: with `files_scopes` off, `chat attachments download` exits 4 with `missing_scope` and the share URL; with `channel_member_scopes` off, a mention of a guest is refused only after the directory lookup found no match, and the refusal says how to turn the toggle on; and `directory_scopes` is checked at the point a guest has to be looked up, so `chat draft --user-id` is refused up front but adding a guest by name to a group chat fails after the person lookup. After turning one on, run `blumkin auth login` once to consent to the new scopes. Google has no equivalent toggles: its consent covers what blumkin does.
 
 | Key | Unlocks | Tenant admin consent |
 |-----|---------|----------------------|
