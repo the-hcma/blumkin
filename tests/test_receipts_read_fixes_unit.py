@@ -766,3 +766,10 @@ def test_a_labelled_name_holding_a_digit_or_a_marker_word_is_still_a_name(name: 
 
     assert fields.vendor.value == name
     assert fields.vendor.confidence is Confidence.LOW
+
+
+def test_a_date_shape_that_ends_inside_an_amount_is_not_removed_as_a_date() -> None:
+    # `10-12-18.50`: dropping `10-12-18` as a date would leave `.50` and a total of 50.00.
+    assert parse_receipt_text("Shop\nTotal EUR 10-12-18.50\n").total.value != "50.00"
+    # A separated date after an amount is still a date.
+    assert parse_receipt_text("Shop\nTotal 18.50 EUR 2026-12-10\n").total.value == "18.50"

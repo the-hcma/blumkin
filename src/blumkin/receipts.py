@@ -345,10 +345,11 @@ _MONTH_NAME = (
     r"sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
 )
 #: A dash-separated date (`2026-12-10`, `10-12-2026`, `10-Dec`): its hyphens are not minus
-#: signs. It never starts inside a longer number (`118.50-10-12` is not the date `50-10-12`).
+#: signs. It never starts inside a longer number (`118.50-10-12` is not the date `50-10-12`) and
+#: never ends inside a decimal one (`10-12-18.50` is not the date `10-12-18`).
 _DASHED_DATE = re.compile(
     rf"(?<![\d.,])\b(?:\d{{4}}-\d{{1,2}}-\d{{1,2}}|\d{{1,2}}-\d{{1,2}}-\d{{2,4}}|"
-    rf"\d{{1,2}}-{_MONTH_NAME}(?:-\d{{2,4}})?)\b",
+    rf"\d{{1,2}}-{_MONTH_NAME}(?:-\d{{2,4}})?)\b(?![.,]\d)",
     re.IGNORECASE,
 )
 _NOISE_LETTERS = "OoIlSBZ|"
