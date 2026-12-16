@@ -1271,8 +1271,13 @@ def test_indexed_call_dispatches_like_the_flat_tool() -> None:
 
 
 def test_indexed_call_keeps_the_consent_gate_and_unknown_checks() -> None:
-    gated = _indexed_call("skills.call", {"skill": "mail.send-draft", "arguments": {}})
-    assert gated.is_error
+    with patch("blumkin.mcp_server.load_config", return_value=_CFG):
+        gated = _indexed_call(
+            "skills.call", {"skill": "chat.send", "arguments": {"draft_id": "d1"}}
+        )
+    assert gated.is_error is True
+    assert gated.structured_content["error"] == "usage_error"
+    assert "--yes is required" in gated.structured_content["message"]
     unknown = _indexed_call("skills.call", {"skill": "no.such", "arguments": {}})
     assert unknown.is_error
     bad_arg = _indexed_call("skills.call", {"skill": "calendar.today", "arguments": {"zzz": 1}})
