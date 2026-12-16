@@ -128,7 +128,7 @@ def run_once(
     handlers: HandlerMap | None = None,
     honor_pause: bool = True,
 ) -> dict[str, Any]:
-    """Execute one trigger now (manual dry run / enqueue-equivalent)."""
+    """Execute one trigger now (a real run with the trigger's normal effects, not a dry run)."""
     result = run_trigger(setup, name, handlers=handlers, honor_pause=honor_pause)
     return result.as_dict()
 
@@ -173,7 +173,7 @@ def run_foreground(
 
     Polls mailbox profiles for loop triggers, drains the work queue, then due
     cron triggers (catch-up at most once per due time), dispatching each through
-    `run_trigger`. `run-once` still runs inline for a manual dry run. Exits on
+    `run_trigger`. `run-once` still runs inline for a manual run of one trigger. Exits on
     SIGTERM/SIGINT or `should_stop`.
     """
     stop = {"flag": False}

@@ -148,7 +148,9 @@ BESPOKE_SKILLS: frozenset[str] = frozenset(
         "mail.signature",
         "mcp.serve",
         "skills.describe",
+        "skills.domains",
         "skills.list",
+        "skills.search",
     }
 )
 
@@ -2845,6 +2847,12 @@ SKILLS: list[SkillSpec] = [
                 "type": "enum",
                 "values": ["dotted", "underscore"],
             },
+            {
+                "name": "--tool-mode",
+                "required": False,
+                "type": "enum",
+                "values": ["flat", "indexed"],
+            },
         ],
     ),
     SkillSpec(
@@ -2935,13 +2943,46 @@ SKILLS: list[SkillSpec] = [
         args=[{"name": "skill-id", "required": True, "type": "string"}],
     ),
     SkillSpec(
+        id="skills.domains",
+        cli=["blumkin", "skills", "domains"],
+        summary="List the skill domains with how many skills each holds",
+        mutates=False,
+        notifies_others=False,
+        scopes=[],
+        args=[],
+    ),
+    SkillSpec(
         id="skills.list",
         cli=["blumkin", "skills", "list"],
         summary="List Blumkin skills for agent discovery",
         mutates=False,
         notifies_others=False,
         scopes=[],
-        args=[],
+        args=[
+            {
+                "name": "--domain",
+                "required": False,
+                "type": "string",
+                "note": "only skills in this domain (see skills domains)",
+            }
+        ],
+    ),
+    SkillSpec(
+        id="skills.search",
+        cli=["blumkin", "skills", "search"],
+        summary="Find skills whose id or summary contains a text",
+        mutates=False,
+        notifies_others=False,
+        scopes=[],
+        args=[
+            {"name": "query", "required": True, "type": "string"},
+            {
+                "name": "--domain",
+                "required": False,
+                "type": "string",
+                "note": "only skills in this domain",
+            },
+        ],
     ),
     SkillSpec(
         id="tasks.create",
@@ -3183,6 +3224,39 @@ def describe_skill(skill_id: str) -> SkillSpec | None:
     return None
 
 
+def skill_domain(skill_id: str) -> str:
+    """The domain of a skill: the first segment of its dotted id (``mail`` for ``mail.draft``)."""
+    return skill_id.split(".", 1)[0]
+
+
+def skill_domains() -> list[dict[str, Any]]:
+    """Every domain, sorted, with how many skills it holds and a sample of their ids."""
+    grouped: dict[str, list[str]] = {}
+    for skill in SKILLS:
+        grouped.setdefault(skill_domain(skill.id), []).append(skill.id)
+    return [
+        {
+            "count": len(ids),
+            "domain": domain,
+            "summary": "Skills: "
+            + ", ".join(i.split(".", 1)[-1] for i in sorted(ids)[:6])
+            + (", ..." if len(ids) > 6 else ""),
+        }
+        for domain, ids in sorted(grouped.items())
+    ]
+
+
+def search_skills(query: str, *, domain: str | None = None) -> list[dict[str, Any]]:
+    """Catalog entries whose id or summary contains ``query`` (case-insensitive)."""
+    needle = query.strip().lower()
+    return [
+        skill
+        for skill in skills_catalog()["skills"]
+        if (domain is None or skill["domain"] == domain)
+        and (needle in skill["id"].lower() or needle in skill["summary"].lower())
+    ]
+
+
 def skills_catalog() -> dict[str, Any]:
     package, commit = get_build_info()
     return {
@@ -3192,6 +3266,7 @@ def skills_catalog() -> dict[str, Any]:
             {
                 "args": list(skill.args),
                 "cli": list(skill.cli),
+                "domain": skill_domain(skill.id),
                 "id": skill.id,
                 "mutates": skill.mutates,
                 "notifies_others": skill.notifies_others,

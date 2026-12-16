@@ -1261,3 +1261,10 @@ def test_a_dev_run_registers_the_launcher_not_a_blumkin_on_path(
     assert mi.resolve_binary() == (str(launcher), False)
     monkeypatch.setenv("BLUMKIN_DEV_LAUNCHER", str(tmp_path / "missing"))
     assert mi.resolve_binary() == ("blumkin", True)
+
+
+def test_serve_spec_registers_the_indexed_tool_mode_only_when_asked() -> None:
+    from blumkin.mcp_install import ServeSpec
+
+    assert ServeSpec().args() == ["mcp", "serve"]
+    assert ServeSpec(tool_mode="indexed").args() == ["mcp", "serve", "--tool-mode", "indexed"]

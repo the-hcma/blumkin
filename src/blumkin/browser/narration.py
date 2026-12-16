@@ -123,6 +123,23 @@ class Engine(Protocol):
     def synthesize(self, text: str, *, voice: str, speed: float, out: Path) -> None: ...
 
 
+def say_voice_names(listing: str) -> list[str]:
+    """Voice names from `say -v ?` output: each full listed name and its short alias, sorted.
+
+    `say` lists a voice as `Eddy (English (US))` yet takes `-v Eddy`, and the same short name
+    can be several voices (`Eddy` in more than one language), so both forms are offered.
+    """
+    names: set[str] = set()
+    for line in listing.splitlines():
+        match = _SAY_VOICE_LINE.match(line)
+        if match is None:
+            continue
+        full = match.group(1).strip()
+        names.add(full)
+        names.add(full.split(" (")[0])
+    return sorted(names)
+
+
 class SayEngine:
     """The macOS `say` command: offline, built in, with no setup.
 
@@ -140,6 +157,16 @@ class SayEngine:
             raise NarrationError(
                 "Expected the macOS `say` command for narration, got none on this machine"
             )
+
+    def voice_names(self) -> list[str]:
+        """The voices `say` lists, by the short name it takes after `-v` (empty if unreadable)."""
+        try:
+            done = subprocess.run(  # noqa: S603, S607 - a fixed command
+                ["say", "-v", "?"], capture_output=True, text=True, timeout=5.0, check=False
+            )
+        except OSError, subprocess.TimeoutExpired:
+            return []
+        return say_voice_names(done.stdout or "")
 
     def check_voice(self, voice: str) -> None:
         """Refuse a voice `say` does not list; a listing that cannot be read blocks nothing."""

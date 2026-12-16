@@ -57,6 +57,7 @@ class ServeSpec:
     profile: str | None = None
     read_only: bool = False
     only: tuple[str, ...] = ()
+    tool_mode: str = "flat"
 
     def args(self) -> list[str]:
         out = ["mcp", "serve"]
@@ -66,6 +67,8 @@ class ServeSpec:
             out.append("--read-only")
         for prefix in self.only:
             out += ["--only", prefix]
+        if self.tool_mode != "flat":
+            out += ["--tool-mode", self.tool_mode]
         return out
 
 

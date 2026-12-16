@@ -185,7 +185,9 @@ def test_the_command_matcher_needs_a_documentation_specific_form() -> None:
 def test_every_catalog_skill_is_in_the_blumkin_skill_or_left_out_on_purpose() -> None:
     from blumkin.skills import skills_catalog
 
-    skill = " ".join(_MAIN_SKILL.read_text().split())
+    # The index skill and every per-domain skill (`blumkin-mail`, ...) together name the commands.
+    files = [_MAIN_SKILL, *sorted(_MAIN_SKILL.parent.parent.glob("blumkin-*/SKILL.md"))]
+    skill = " ".join(" ".join(path.read_text().split()) for path in files)
     missing = []
     for entry in skills_catalog()["skills"]:
         words = [word for word in entry["cli"] if word != "blumkin"]
@@ -193,7 +195,9 @@ def test_every_catalog_skill_is_in_the_blumkin_skill_or_left_out_on_purpose() ->
             continue
         if entry["id"] not in _SKILLS_LEFT_OUT:
             missing.append(entry["id"])
-    assert not missing, f"document in .agents/skills/blumkin/SKILL.md or allowlist: {missing}"
+    assert not missing, (
+        f"document in a .agents/skills/blumkin*/SKILL.md or the allowlist: {missing}"
+    )
     assert all(reason.strip() for reason in _SKILLS_LEFT_OUT.values())
 
 

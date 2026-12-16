@@ -1206,3 +1206,220 @@ def test_blumkin_mcp_serve_over_stdio_accepts_initialize_after_an_enveloped_prob
     assert "error" not in replies[2], replies[2]
     assert replies[2]["result"]["serverInfo"]["name"]
     assert replies[3]["result"]["tools"]
+
+
+def _indexed_tools(**kwargs: Any) -> dict[str, Any]:
+    server = build_server(tool_mode="indexed", **kwargs)
+    return {t.name: t for t in _drive_server(server, lambda c: c.list_tools()).tools}
+
+
+def _indexed_call(name: str, arguments: dict[str, Any], **kwargs: Any) -> Any:
+    server = build_server(tool_mode="indexed", **kwargs)
+    return _drive_server(server, lambda c: c.call_tool(name, arguments))
+
+
+def test_indexed_mode_lists_only_the_index_tools_and_profiles() -> None:
+    tools = _indexed_tools()
+    assert set(tools) == {"skills.call", "skills.describe", "skills.search", "profiles.list"}
+    assert tools["skills.search"].annotations.read_only_hint is True
+    assert tools["skills.describe"].annotations.read_only_hint is True
+    # the generic call cannot know whether it mutates or notifies: say so, never claim read-only
+    assert tools["skills.call"].annotations.read_only_hint is False
+    assert tools["skills.call"].annotations.destructive_hint is True
+
+
+def test_indexed_instructions_carry_the_domain_index() -> None:
+    server = build_server(tool_mode="indexed")
+    text = server.instructions or ""
+    assert "skills.search" in text and "mail" in text and "calendar" in text
+
+
+def test_indexed_search_finds_skills_and_respects_the_domain() -> None:
+    result = _indexed_call("skills.search", {"query": "draft", "domain": "mail"})
+    ids = [s["id"] for s in result.structured_content["skills"]]
+    assert "mail.draft" in ids and all(i.startswith("mail.") for i in ids)
+    listing = _indexed_call("skills.search", {})
+    assert listing.structured_content["domains"]
+
+
+def test_indexed_search_hides_what_read_only_cannot_call() -> None:
+    result = _indexed_call("skills.search", {"query": "send"}, read_only=True)
+    ids = [s["id"] for s in result.structured_content["skills"]]
+    assert "mail.send-draft" not in ids
+
+
+def test_indexed_describe_returns_the_input_schema() -> None:
+    result = _indexed_call("skills.describe", {"skill": "calendar.today"})
+    body = result.structured_content
+    assert body["id"] == "calendar.today"
+    assert body["input_schema"]["type"] == "object"
+    assert body["mutates"] is False
+    missing = _indexed_call("skills.describe", {"skill": "nope.nope"})
+    assert missing.is_error
+
+
+def test_indexed_call_dispatches_like_the_flat_tool() -> None:
+    prov = SimpleNamespace(calendar_today=AsyncMock(return_value={"events": []}))
+    with (
+        patch("blumkin.mcp_server.load_config", return_value=_CFG),
+        patch("blumkin.skills.dispatch.get_provider", return_value=prov),
+    ):
+        result = _indexed_call("skills.call", {"skill": "calendar.today", "arguments": {}})
+    assert result.is_error is False
+    assert result.structured_content == {"events": []}
+    assert prov.calendar_today.await_count == 1
+
+
+def test_indexed_call_keeps_the_consent_gate_and_unknown_checks() -> None:
+    with patch("blumkin.mcp_server.load_config", return_value=_CFG):
+        gated = _indexed_call(
+            "skills.call", {"skill": "chat.send", "arguments": {"draft_id": "d1"}}
+        )
+    assert gated.is_error is True
+    assert gated.structured_content["error"] == "usage_error"
+    assert "--yes is required" in gated.structured_content["message"]
+    unknown = _indexed_call("skills.call", {"skill": "no.such", "arguments": {}})
+    assert unknown.is_error
+    bad_arg = _indexed_call("skills.call", {"skill": "calendar.today", "arguments": {"zzz": 1}})
+    assert bad_arg.is_error
+
+
+def test_indexed_call_refuses_a_skill_the_flat_server_would_not_list() -> None:
+    result = _indexed_call(
+        "skills.call", {"skill": "mail.send-draft", "arguments": {"confirm": True}}, read_only=True
+    )
+    assert result.is_error
+
+
+def test_the_default_mode_is_still_flat() -> None:
+    assert "skills.search" not in _list_tools()
+
+
+def test_cli_mcp_serve_passes_tool_mode() -> None:
+    from click.testing import CliRunner
+
+    from blumkin.cli import main
+
+    captured: dict[str, Any] = {}
+    with patch("blumkin.mcp_server.serve", lambda **kw: captured.update(kw)):
+        r = CliRunner().invoke(main, ["mcp", "serve", "--tool-mode", "indexed"])
+        assert r.exit_code == 0, r.output
+        assert captured["tool_mode"] == "indexed"
+        CliRunner().invoke(main, ["mcp", "serve"])
+        assert captured["tool_mode"] == "flat"
+
+
+def test_indexed_call_refuses_a_stray_wrapper_argument() -> None:
+    result = _indexed_call(
+        "skills.call", {"skill": "calendar.today", "arguments": {}, "tz": "Pacific/Honolulu"}
+    )
+    assert result.is_error
+
+
+def test_indexed_underscore_names_keep_skill_ids_dotted_in_hints() -> None:
+    server = build_server(tool_mode="indexed", tool_names="underscore")
+    tools = {t.name: t for t in _drive_server(server, lambda c: c.list_tools()).tools}
+    assert set(tools) == {"skills_call", "skills_describe", "skills_search", "profiles_list"}
+    result = _drive_server(
+        server,
+        lambda c: c.call_tool(
+            "skills_call", {"skill": "calendar.create", "arguments": {"attendees": ["a@b.c"]}}
+        ),
+    )
+    assert result.is_error
+    assert "calendar.update" in result.content[0].text
+
+
+def test_indexed_search_tolerates_profile_and_hints_use_the_wire_name() -> None:
+    ok = _indexed_call("skills.search", {"query": "draft", "profile": "work"})
+    assert not ok.is_error
+    server = build_server(tool_mode="indexed", tool_names="underscore")
+    bad = _drive_server(server, lambda c: c.call_tool("skills_describe", {"skill": "no.such"}))
+    text = bad.content[0].text
+    assert "skills_search" in text and "skills.search" not in text
+
+
+def test_indexed_call_requires_interaction_like_the_confirming_flat_tools() -> None:
+    tools = _indexed_tools()
+    assert tools["skills.call"].meta == {"anthropic/requiresUserInteraction": True}
+
+
+def test_indexed_describe_leaves_the_account_choice_to_the_call_wrapper() -> None:
+    with _profiles(_TWO_PROFILES):
+        server = build_server(tool_mode="indexed")
+        tools = {t.name: t for t in _drive_server(server, lambda c: c.list_tools()).tools}
+        described = _drive_server(
+            server, lambda c: c.call_tool("skills.describe", {"skill": "calendar.today"})
+        )
+    assert "profile" in tools["skills.call"].input_schema["required"]
+    assert "profile" not in described.structured_content["input_schema"]["properties"]
+    assert "profile" not in described.structured_content["input_schema"].get("required", [])
+
+
+def test_indexed_call_routes_the_outer_profile_and_requires_it_for_many_accounts() -> None:
+    prov = SimpleNamespace(calendar_today=AsyncMock(return_value={"events": []}))
+    captured: dict[str, Any] = {}
+
+    def _fake_load_config(*, profile: str | None = None) -> Any:
+        captured["profile"] = profile
+        return _CFG
+
+    with (
+        _profiles(_TWO_PROFILES),
+        patch("blumkin.mcp_server.load_config", side_effect=_fake_load_config),
+        patch("blumkin.skills.dispatch.get_provider", return_value=prov),
+    ):
+        server = build_server(tool_mode="indexed")
+        ok = _drive_server(
+            server,
+            lambda c: c.call_tool(
+                "skills.call", {"skill": "calendar.today", "arguments": {}, "profile": "work"}
+            ),
+        )
+        missing = _drive_server(
+            server,
+            lambda c: c.call_tool("skills.call", {"skill": "calendar.today", "arguments": {}}),
+        )
+        inside = _drive_server(
+            server,
+            lambda c: c.call_tool(
+                "skills.call", {"skill": "calendar.today", "arguments": {"profile": "work"}}
+            ),
+        )
+    assert ok.is_error is False and captured["profile"] == "work"
+    assert missing.is_error is True
+    assert "personal" in missing.structured_content["message"]
+    assert inside.is_error is True
+
+
+def test_indexed_pinned_server_rejects_an_explicit_profile() -> None:
+    with _profiles(_TWO_PROFILES):
+        server = build_server(profile="work", tool_mode="indexed")
+        result = _drive_server(
+            server,
+            lambda c: c.call_tool(
+                "skills.call", {"skill": "calendar.today", "arguments": {}, "profile": "personal"}
+            ),
+        )
+    assert result.is_error is True
+    assert "pinned" in result.structured_content["message"]
+
+
+def test_indexed_call_annotations_follow_the_callable_skills() -> None:
+    flat_all = _indexed_tools()["skills.call"]
+    assert flat_all.annotations.read_only_hint is False
+    assert flat_all.annotations.destructive_hint is True
+    assert flat_all.meta == {"anthropic/requiresUserInteraction": True}
+    reads = _indexed_tools(read_only=True)["skills.call"]
+    assert reads.annotations.read_only_hint is True
+    assert reads.annotations.destructive_hint is False
+    assert reads.meta is None
+
+
+def test_indexed_instructions_do_not_demand_profile_of_a_pinned_server() -> None:
+    with _profiles(_TWO_PROFILES):
+        pinned = build_server(profile="work", tool_mode="indexed").instructions or ""
+        many = build_server(tool_mode="indexed").instructions or ""
+    assert "pinned" in pinned and "needs `profile`" not in pinned
+    assert "no `profile`" in pinned  # search and describe need none
+    assert "must set `profile`" in many
