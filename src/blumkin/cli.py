@@ -1554,27 +1554,33 @@ def _ask_yes_no(question: str, *, default: bool = False, err: bool = False) -> b
     return dialog.confirm(ask, question, default=default, enabled=enabled)
 
 
-def _ask_choice(question: str, choices: Sequence[str], *, default: str, err: bool = False) -> str:
+def _ask_choice(
+    question: str, choices: Sequence[str], *, default: str, err: bool = False
+) -> str | None:
     """One of `choices` through the shared dialog (issue #1028): Enter takes the default.
 
-    Ctrl+C or a closed input aborts the command (`click.Abort`); three answers that name no
-    choice are a usage error, so a later step never runs on a guess.
+    Ctrl+C or a closed input aborts the command (`click.Abort`). None means three answers named
+    no choice: each caller reports that in its own error format (`_refused_choice` words it), so
+    a later step never runs on a guess.
     """
 
     def ask(prompt: str) -> str:
         return click.prompt(prompt, default="", show_default=False, prompt_suffix="", err=err)
 
     enabled = dialog.color_enabled(sys.stderr if err else sys.stdout)
-    picked = dialog.choose(ask, question, choices, default=default, enabled=enabled)
-    if picked is None:
-        label = question.rstrip(" ?:.")
-        raise click.UsageError(f"No valid answer to {label!r}: pick one of {', '.join(choices)}.")
-    return picked
+    return dialog.choose(ask, question, choices, default=default, enabled=enabled)
 
 
-def _prompt_choice(question: str, *, type: click.Choice, default: str, err: bool = False) -> str:
+def _prompt_choice(
+    question: str, *, type: click.Choice, default: str, err: bool = False
+) -> str | None:
     """`click.prompt(question, type=click.Choice(...), default=...)` through `_ask_choice`."""
     return _ask_choice(question, list(type.choices), default=default, err=err)
+
+
+def _refused_choice(question: str, choices: Sequence[str]) -> str:
+    """The sentence for a choice question that got no valid answer."""
+    return f"No valid answer to {question.rstrip(' ?:.')!r}: pick one of {', '.join(choices)}."
 
 
 def _auth_status_next_steps(status: dict[str, Any]) -> list[str]:
@@ -3075,6 +3081,8 @@ def _collect_microsoft_setup(
             default=cfg.account_type,
             err=as_json,
         )
+        if account_type is None:
+            raise ProviderConfigError(_refused_choice("Account type", sorted(ACCOUNT_TYPES)))
     if not tenant_id:
         if not interactive:
             raise ProviderConfigError("--tenant-id is required with --yes.")
@@ -11774,19 +11782,18 @@ def _create_first_run_config_if_missing(
 
 
 def _first_run_provider(
-    flag: str | None, *, tty: bool, yes: bool, prompt: Callable[..., str]
+    flag: str | None, *, tty: bool, yes: bool, prompt: Callable[..., str | None]
 ) -> str | None:
     """The provider for a new config: the flag, else asked on a terminal, else None."""
     if flag is not None:
         return flag
     if tty and not yes:
-        return str(
-            prompt(
-                "Which provider will this profile use?",
-                type=click.Choice(["microsoft", "google"]),
-                default="microsoft",
-            )
+        picked = prompt(
+            "Which provider will this profile use?",
+            type=click.Choice(["microsoft", "google"]),
+            default="microsoft",
         )
+        return None if picked is None else str(picked)
     return None
 
 
@@ -11891,6 +11898,14 @@ def mcp_install_cmd(
             ["user", "project"],
             default="user",
         )
+        if scope is None:
+            _emit_error(
+                error="usage_error",
+                message=_refused_choice("Scope", ["user", "project"]),
+                as_json=as_json,
+                hint="Pass --scope user or --scope project.",
+            )
+            raise SystemExit(EXIT_USAGE)
 
     if profile is None and isinstance(ctx.obj, dict):
         raw = ctx.obj.get("profile")

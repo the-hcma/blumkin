@@ -371,7 +371,7 @@ def test_the_cli_choice_helper_takes_a_prefix_and_the_default(
     assert dialog.strip_ansi(seen[0]) == "Provider? (microsoft/google) [microsoft]: "
 
 
-def test_the_cli_choice_helper_refuses_after_three_wrong_answers_and_aborts_on_ctrl_c(
+def test_the_cli_choice_helper_gives_none_after_three_wrong_answers_and_aborts_on_ctrl_c(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import click
@@ -379,12 +379,11 @@ def test_the_cli_choice_helper_refuses_after_three_wrong_answers_and_aborts_on_c
     from blumkin import cli
 
     monkeypatch.setattr(click, "prompt", lambda *a, **k: "nope")
-    with pytest.raises(click.UsageError) as error:
-        cli._ask_choice("Account type", ["personal", "work"], default="work")
-    assert error.value.message == ("No valid answer to 'Account type': pick one of personal, work.")
-    with pytest.raises(click.UsageError) as error:
-        cli._ask_choice("Scope?", ["user", "project"], default="user")
-    assert "'Scope'" in error.value.message
+    assert cli._ask_choice("Scope?", ["user", "project"], default="user") is None
+    assert cli._refused_choice("Account type", ["personal", "work"]) == (
+        "No valid answer to 'Account type': pick one of personal, work."
+    )
+    assert cli._refused_choice("Scope?", ["user"]).startswith("No valid answer to 'Scope':")
 
     def interrupt(*args: object, **kwargs: object) -> str:
         raise click.Abort
@@ -392,3 +391,23 @@ def test_the_cli_choice_helper_refuses_after_three_wrong_answers_and_aborts_on_c
     monkeypatch.setattr(click, "prompt", interrupt)
     with pytest.raises(click.Abort):
         cli._ask_choice("Scope?", ["user", "project"], default="user")
+
+
+def test_wrong_answers_to_the_mcp_scope_use_the_json_error_not_a_bare_usage_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+
+    import click
+    from click.testing import CliRunner
+
+    from blumkin import cli
+
+    monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setattr(cli, "_stdio_is_tty", lambda: True)
+    monkeypatch.setattr(click, "prompt", lambda *a, **k: "nope")
+
+    result = CliRunner().invoke(cli.main, ["mcp", "install", "--client", "claude"], input="")
+
+    assert result.exit_code == cli.EXIT_USAGE, result.output
+    assert "No valid answer to 'Scope'" in result.output
+    assert "Usage:" not in result.output
