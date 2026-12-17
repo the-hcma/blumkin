@@ -272,3 +272,12 @@ def test_line_breaks_become_one_space_other_controls_are_removed_and_spacing_is_
     assert rows[2].endswith("abc")
     assert rows[3].endswith(": Q3  report.xlsx")  # two spaces typed on purpose stay two
     assert rows[4].endswith(":  draft")  # a leading space stays
+
+
+def test_the_value_columns_line_up_even_when_a_label_held_line_breaks() -> None:
+    rows = dialog.summary_lines(
+        "t", [("a\r\n  b", "one"), ("longer label", "two"), ("x", "three")], enabled=False
+    )
+
+    columns = {line.index(value) for line, value in zip(rows[1:], ("one", "two", "three"))}
+    assert len(columns) == 1, rows

@@ -146,10 +146,10 @@ def summary_lines(
     """
     on = color_enabled() if enabled is None else enabled
     colour = _TONE_COLOUR.get(tone, "cyan")
-    width = max((len(label) for label, *_ in rows), default=0) + 1
+    cleaned = [(_one_line(row[0]), _one_line(row[1])) for row in rows]
+    width = max((len(label) for label, _ in cleaned), default=0) + 1  # the labels as shown
     lines = [paint(_one_line(title), "bold", colour, enabled=on)]
-    for row in rows:
-        label, value = _one_line(row[0]), _one_line(row[1])
+    for row, (label, value) in zip(rows, cleaned, strict=True):
         if len(row) > 2 and row[2] in _TONE_COLOUR:
             value = paint(value, "bold", _TONE_COLOUR[row[2]], enabled=on)
         lines.append(
