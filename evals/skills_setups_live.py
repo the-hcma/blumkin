@@ -209,6 +209,11 @@ def _claude(extra: list[str], prompt: str, model: str, *, system: str | None = N
     done = subprocess.run(
         command, input=prompt, capture_output=True, text=True, timeout=300, check=False
     )
+    if done.returncode != 0:
+        # An empty call list from a failed run would score as "reached nothing": stop instead.
+        raise RuntimeError(
+            f"claude exited {done.returncode}: {done.stderr.strip()[:300] or '(no error text)'}"
+        )
     return done.stdout
 
 
@@ -217,12 +222,20 @@ def _skills_only(task: dict[str, Any], model: str) -> list[str]:
     if task["skill_file"] != "blumkin":
         text += "\n\n" + _skill_text(task["skill_file"])
     reply = _claude(
-        ["--tools", "", "--disable-slash-commands"],
+        # no tools, and no MCP server at all (not the user's own blumkin one)
+        ["--tools", "", "--strict-mcp-config", "--disable-slash-commands"],
         f"{SKILLS_ONLY_INSTRUCTION}\n\nTask: {task['prompt']}",
         model,
         system="You are an agent that can run the blumkin CLI. Its skills:\n\n" + text,
     )
-    lines = re.findall(r"^\s*(blumkin\b[^\n]*)$", reply, re.MULTILINE)
+    # Only fenced code blocks, as asked: a prose line that starts with "blumkin" is not a command.
+    blocks = re.findall(r"```[^\n]*\n(.*?)```", reply, re.DOTALL)
+    lines = [
+        line
+        for block in blocks
+        for line in block.splitlines()
+        if line.strip().startswith("blumkin")
+    ]
     return [line.strip().rstrip("\\").strip() for line in lines]
 
 

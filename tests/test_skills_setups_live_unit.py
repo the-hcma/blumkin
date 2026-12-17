@@ -207,3 +207,45 @@ def test_the_stub_does_not_ask_for_the_go_ahead_the_real_tools_ask_for(tmp_path:
             server.wait(timeout=30)
         assert tools
         assert all("anthropic/requiresUserInteraction" not in (t.get("_meta") or {}) for t in tools)
+
+
+def test_prose_that_starts_with_the_program_name_is_not_a_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reply = (
+        "blumkin will then list the skills, which is what I want.\n"
+        "```bash\nblumkin skills list --domain mail --json\n```\n"
+        "blumkin is the only program involved."
+    )
+    monkeypatch.setattr(live, "_claude", lambda *a, **k: reply)
+    task = {"skill_file": "blumkin", "prompt": "List the skills of the mail domain."}
+
+    assert live._skills_only(task, "sonnet") == ["blumkin skills list --domain mail --json"]
+
+
+def test_a_failed_claude_run_stops_the_evaluation_instead_of_scoring_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def failed(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(["claude"], 1, stdout="", stderr="not logged in")
+
+    monkeypatch.setattr(live.subprocess, "run", failed)
+
+    with pytest.raises(RuntimeError, match="not logged in"):
+        live._claude([], "prompt", "sonnet")
+
+
+def test_the_skills_only_run_loads_no_mcp_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[list[str]] = []
+
+    def fake(extra: list[str], prompt: str, model: str, **_: object) -> str:
+        seen.append(extra)
+        return ""
+
+    monkeypatch.setattr(live, "_claude", fake)
+
+    live._skills_only({"skill_file": "blumkin", "prompt": "p"}, "sonnet")
+
+    (flags,) = seen
+    assert "--strict-mcp-config" in flags
+    assert flags[flags.index("--tools") + 1] == ""
