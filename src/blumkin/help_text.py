@@ -4336,16 +4336,17 @@ Examples:
   blumkin secret share --vault Engineering --item "deploy key" --to alex@example.com \\
     --expires 1h --single-view
 
-Run it yourself at a terminal. It creates a 1Password share link for an existing item and shows the
-link on the terminal only: never as JSON, in a log or on the clipboard. The link is a capability,
-not the secret itself, and no item value is read for display or printed. It shows the vault, item,
-recipients, expiry and view limit, and asks you to type yes. Recipients are verified by email (each
-must prove the address to open the link); a link anyone can open needs `--anyone` and a second
-typed confirmation. --expires is 1h, 1d, 7d, 14d or 30d; without it the account's default expiry is
-used (never longer than its maximum), and the account's view limit is applied and shown. Its
-refusals are shown. The vault must be in the profile's `onepassword_vaults`. An agent cannot run
-it: ask the user to run it in their own terminal window. A service account may not be allowed to
-create links; use the desktop app sign-in if it is refused.
+Run it yourself at a terminal. It creates a 1Password share link for an existing item and shows
+the link on the terminal only: never as JSON, in a log or on the clipboard. The link is a
+capability, not the secret itself, and no item value is read for display or printed. It shows the
+vault, item, recipients, expiry and view limit, and asks `Create the link? [y/N]` (Enter means
+no). Recipients are verified by email (each must prove the address to open the link); a link
+anyone can open needs `--anyone` and a second typed confirmation. --expires is 1h, 1d, 7d, 14d or
+30d; without it the account's default expiry is used (never longer than its maximum), and the
+account's view limit is applied and shown. Its refusals are shown. The vault must be in the
+profile's `onepassword_vaults`. An agent cannot run it: ask the user to run it in their own
+terminal window. A service account may not be allowed to create links; use the desktop app sign-in
+if it is refused.
 """
 
 SKILLS_EPILOG = """

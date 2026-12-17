@@ -601,19 +601,29 @@ def test_put_shows_the_plan_requires_yes_and_asks_each_value_twice() -> None:
     assert "Engineering" in shown and "api" in shown and "password" in shown
     assert _FAKE_VALUE not in shown
     assert not any(_FAKE_VALUE in prompt for prompt in script.prompts)
-    assert script.prompts[0].startswith("Type yes")
+    assert script.prompts[0] == "Create this item? [y/N]: "
     assert len(script.prompts) == 3
 
 
-@pytest.mark.parametrize("answer", ["", "y", "no", "YES!", "yes please"])
-def test_put_without_an_exact_yes_stops_before_any_value_is_asked(answer: str) -> None:
+@pytest.mark.parametrize("answer", ["", "n", "no", "YES!", "yes please"])
+def test_put_without_a_yes_stops_before_any_value_is_asked(answer: str) -> None:
     script = _FakeTty(answer=answer)
     with pytest.raises(op_secrets.SecretError) as caught:
         op_secrets.collect_put_values(
             script.tty(), vault="Engineering", title="t", category="password", names=["password"]
         )
     assert caught.value.kind == op_secrets.KIND_ABORTED
-    assert len(script.prompts) == 1
+    assert len(script.prompts) <= 3  # a muddled answer is asked again, then counts as no
+    assert not any(prompt.startswith("Value for") for prompt in script.prompts)
+
+
+@pytest.mark.parametrize("answer", ["y", "Y", "yes"])
+def test_put_accepts_y_or_yes_and_enter_alone_is_no(answer: str) -> None:
+    script = _FakeTty(answer=answer)
+    fields = op_secrets.collect_put_values(
+        script.tty(), vault="V", title="t", category="password", names=["password"]
+    )
+    assert fields == [("password", _FAKE_VALUE)]
 
 
 def test_put_refuses_two_entries_that_differ_and_an_empty_value() -> None:

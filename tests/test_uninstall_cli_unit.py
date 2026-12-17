@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 from typing import Any
 
-import click
 from click.testing import CliRunner
 
 from blumkin import cli
@@ -210,7 +209,7 @@ def test_cli_uninstall_noninteractive_with_agent_flag_only_runs_agent(monkeypatc
 def test_cli_uninstall_interactive_decline_everything(monkeypatch) -> None:
     calls = _wire(monkeypatch)
     monkeypatch.setattr(cli, "_stdio_is_tty", lambda: True)
-    monkeypatch.setattr(click, "confirm", lambda *args, **kwargs: False)
+    monkeypatch.setattr(cli, "_ask_yes_no", lambda *args, **kwargs: False)
 
     result = _invoke(["uninstall", "--json"])
 
@@ -224,7 +223,7 @@ def test_cli_uninstall_interactive_decline_everything(monkeypatch) -> None:
 def test_cli_uninstall_interactive_confirm_everything_runs_in_category_order(monkeypatch) -> None:
     calls = _wire(monkeypatch)
     monkeypatch.setattr(cli, "_stdio_is_tty", lambda: True)
-    monkeypatch.setattr(click, "confirm", lambda *args, **kwargs: True)
+    monkeypatch.setattr(cli, "_ask_yes_no", lambda *args, **kwargs: True)
 
     result = _invoke(["uninstall", "--json"])
 

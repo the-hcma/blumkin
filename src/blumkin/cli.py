@@ -24,6 +24,7 @@ from click.shell_completion import get_completion_class
 
 from blumkin import (
     completion_values,
+    dialog,
     help_text,
     keychain_agent,
     keychain_gate,
@@ -1536,6 +1537,18 @@ def _as_json(ctx: click.Context, as_json_flag: bool) -> bool:
     value = bool(ctx.obj.get("as_json") or as_json_flag)
     ctx.obj["as_json"] = value
     return value
+
+
+def _ask_yes_no(question: str, *, default: bool = False, err: bool = False) -> bool:
+    """A yes/no question through the shared dialog (issue #1028): Enter takes the default."""
+
+    def ask(prompt: str) -> str:
+        try:
+            return click.prompt(prompt, default="", show_default=False, prompt_suffix="", err=err)
+        except click.Abort:
+            raise EOFError from None
+
+    return dialog.confirm(ask, question, default=default)
 
 
 def _auth_status_next_steps(status: dict[str, Any]) -> list[str]:
@@ -4443,7 +4456,7 @@ def browser_narration_setup(ctx: click.Context, yes: bool, as_json_flag: bool) -
         if yes:
             return True
         emit_lines(_narration_plan_lines(shown))
-        return click.confirm("Download and install it?", default=False)
+        return _ask_yes_no("Download and install it?")
 
     try:
         result = run_setup(
@@ -8287,7 +8300,7 @@ def uninstall_cmd(
     def _confirm(target: un.Target) -> bool:
         if not as_json:
             click.echo(f"{target.label}: {target.detail}")
-        return click.confirm(f"Proceed with {target.label}?", default=False, err=as_json)
+        return _ask_yes_no(f"Proceed with {target.label}?", err=as_json)
 
     def _noninteractive_skip(flag_name: str) -> str:
         return f"not confirmed (non-interactive; pass {flag_name} to include it)"
@@ -11888,7 +11901,7 @@ def mcp_install_cmd(
         if should and interactive:
             verb = {"add": "Add", "update": "Update"}.get(plan.action, "Re-write")
             suffix = "" if plan.detected else " [not detected on this machine]"
-            should = click.confirm(
+            should = _ask_yes_no(
                 f"{verb} blumkin for {plan.label} -> {plan.target}{suffix}",
                 default=plan.detected,
             )

@@ -47,7 +47,9 @@ from dataclasses import dataclass, field
 from typing import Any, BinaryIO, Protocol, TypeVar
 from urllib.parse import quote, quote_plus
 
+from blumkin import dialog
 from blumkin.config import BlumkinConfig
+from blumkin.dialog import Row
 from blumkin.extras import missing_extra_hint
 from blumkin.version import build_version
 
@@ -478,7 +480,7 @@ def collect_put_values(
     Nothing printed here contains a value. A person who does not type ``yes`` exactly ends it.
     """
     _show_put_plan(tty, vault=vault, title=title, category=category, names=names)
-    if tty.ask("Type yes to continue: ").strip() != "yes":
+    if not dialog.confirm(tty.ask, "Create this item?", default=False):
         raise SecretError(KIND_ABORTED, "Not confirmed, so nothing was written.")
     values: list[tuple[str, str]] = []
     for name in names:
@@ -506,39 +508,47 @@ def confirm_put_file(
         names=file.names,
         source="the file you named (not shown)",
     )
-    if tty.ask("Type yes to continue: ").strip() != "yes":
+    if not dialog.confirm(tty.ask, "Create this item?", default=False):
         raise SecretError(KIND_ABORTED, "Not confirmed, so nothing was written.")
     return list(file.fields)
 
 
 def confirm_share(tty: Tty, plan: SharePlan) -> None:
-    """Show what will be shared, and require ``yes`` (and for ``--anyone`` a second answer).
+    """Show what will be shared, and ask (and for ``--anyone`` require a typed second answer).
 
-    Nothing shown is an item value. Anything but the exact word ends it without a link.
+    Nothing shown is an item value. A bare Enter is no, and ``--anyone`` needs the word typed.
     """
-    tty.write("")
-    tty.write("About to create a share link for an existing 1Password item:")
-    tty.write(f"  vault:      {plan.vault_title} (id {plan.vault_id})")
-    tty.write(f"  item:       {plan.item_title} (id {plan.item_id})")
-    tty.write(
-        "  recipients: ANYONE who has the link"
-        if plan.anyone
-        else f"  recipients: {', '.join(plan.recipients)} (each must verify their email)"
-    )
-    tty.write(f"  expires:    {plan.expires}")
     if plan.single_view:
         views = "once per recipient" + (" (the account's limit)" if plan.max_views == 1 else "")
     elif plan.max_views is not None:
         views = f"at most {plan.max_views} times (the account's limit)"
     else:
         views = "any number of times"
-    tty.write(f"  view:       {views}")
-    if tty.ask("Type yes to continue: ").strip() != "yes":
+    recipients: Row = (
+        ("recipients", "ANYONE who has the link", "danger")
+        if plan.anyone
+        else (
+            "recipients",
+            f"{', '.join(plan.recipients)} (each must verify their email)",
+        )
+    )
+    tty.write("")
+    for line in dialog.summary_lines(
+        "About to create a share link for an existing 1Password item:",
+        [
+            ("vault", f"{plan.vault_title} (id {plan.vault_id})"),
+            ("item", f"{plan.item_title} (id {plan.item_id})"),
+            recipients,
+            ("expires", str(plan.expires)),
+            ("view", views),
+        ],
+        tone="danger" if plan.anyone else "warn",
+    ):
+        tty.write(line)
+    if not dialog.confirm(tty.ask, "Create the link?", default=False):
         raise SecretError(KIND_ABORTED, "Not confirmed, so no link was created.")
-    if (
-        plan.anyone
-        and tty.ask("Anyone with the link can open it. Type anyone to confirm: ").strip()
-        != "anyone"
+    if plan.anyone and not dialog.confirm_typed(
+        tty.ask, "anyone", "Anyone with the link can open it. Type anyone to confirm"
     ):
         raise SecretError(KIND_ABORTED, "Not confirmed, so no link was created.")
 
@@ -1882,14 +1892,19 @@ def _show_put_plan(
     source: str | None = None,
 ) -> None:
     """Print what `put` will create: names only, never a value."""
-    tty.write("")
-    tty.write("About to create a NEW 1Password item (an existing item is never changed):")
-    tty.write(f"  vault:    {vault}")
-    tty.write(f"  title:    {title.strip()}")
-    tty.write(f"  category: {category}")
-    tty.write(f"  fields:   {', '.join(names)}  (concealed)")
+    rows: list[Row] = [
+        ("vault", vault),
+        ("title", title.strip()),
+        ("category", category),
+        ("fields", f"{', '.join(names)}  (concealed)"),
+    ]
     if source is not None:
-        tty.write(f"  values:   from {source}")
+        rows.append(("values", f"from {source}"))
+    tty.write("")
+    for line in dialog.summary_lines(
+        "About to create a NEW 1Password item (an existing item is never changed):", rows
+    ):
+        tty.write(line)
 
 
 def _still_the_file(file: SecretFile) -> bool:
