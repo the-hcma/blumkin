@@ -133,7 +133,7 @@ def measure_task(task: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-_DISCOVERY = ("skills.search", "skills.describe")
+_DISCOVERY = ("profiles.list", "skills.describe", "skills.search")
 
 
 def score_run(task: dict[str, Any], calls: list[str]) -> dict[str, Any]:
@@ -141,7 +141,7 @@ def score_run(task: dict[str, Any], calls: list[str]) -> dict[str, Any]:
 
     A call is a skill id (`chat.react`, or a CLI verb for a skills-only run), or
     `skills.call:ID` for a call through the indexed mode, so the skill it names is the choice.
-    `skills.search` and `skills.describe` only find and describe: they are turns, not choices,
+    `profiles.list`, `skills.search` and `skills.describe` only look things up: they are turns, not choices,
     unless the task accepts them (listing a domain's skills is `skills.search` itself).
     The run `reached` the task when an accepted skill was chosen at all.
     """

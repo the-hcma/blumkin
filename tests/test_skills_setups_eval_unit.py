@@ -116,3 +116,10 @@ def test_a_task_that_accepts_a_search_is_reached_by_searching() -> None:
         True,
         0,
     )
+
+
+def test_reading_the_profiles_first_is_a_turn_not_a_wrong_choice() -> None:
+    result = evals.score_run({"accept": ["chat.react"]}, ["profiles.list", "chat.react"])
+
+    assert (result["first_choice"], result["first_choice_correct"]) == ("chat.react", True)
+    assert (result["turns"], result["wrong_choices"], result["reached"]) == (2, 0, True)
