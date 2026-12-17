@@ -2997,7 +2997,8 @@ def test_the_goto_deadline_covers_every_wait_it_contains() -> None:
         worst_case = (
             # the sign-in wait runs twice, each with its settle allowance
             2 * (wait + actions.SIGN_IN_SETTLE_MAX_S)
-            # the navigation, the network-quiet wait and the stuck-page recovery, twice
+            # the navigation, the network-quiet wait and the stuck-page recovery, with the
+            # same total again as margin (no step runs twice, but the bound must not be low)
             + 2 * (cdp.DEFAULT_ACTION_TIMEOUT_S + cdp.GOTO_IDLE_WAIT_S + cdp.STUCK_BUDGET_S)
             # the model-page wait and the one read it may still be in when its bound passes
             + actions.GOTO_LANDMARK_WAIT_S

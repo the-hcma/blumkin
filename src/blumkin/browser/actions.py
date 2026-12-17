@@ -884,9 +884,12 @@ def goto_deadline_s(sign_in_wait_s: float) -> float:
     the navigation (the action timeout), the network-quiet wait, the stuck-page recovery, and the
     model-page wait with the one page read it may still be in when its bound passes (a read is
     bounded by a call deadline that is the action timeout twice plus a slack). Summed from the
-    constants themselves, so a change to one of them moves the deadline with it, and doubled for
-    the second quiet wait and recovery pass a reload brings. A deadline below the sum would cut
-    off a slow `goto` that is still making progress.
+    constants themselves, so a change to one of them moves the deadline with it. The navigation,
+    quiet-wait and recovery total is counted twice on purpose as plain margin: none of those
+    steps runs a second time (a reload only repeats the sign-in wait, and the recovery's own
+    reload waits are inside its budget), but a deadline below the real worst case would cut off
+    a slow `goto` that is still making progress, and one that is too high only delays the
+    message.
     """
     sign_in = 2 * (sign_in_wait_s + SIGN_IN_SETTLE_MAX_S)
     one_pass = DEFAULT_ACTION_TIMEOUT_S + GOTO_IDLE_WAIT_S + STUCK_BUDGET_S
