@@ -16,7 +16,7 @@ import shutil
 import stat
 import tempfile
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
@@ -766,18 +766,18 @@ def goto_task(
         started = time.monotonic()
         try:
             with _goto_deadline(total, "open the page"):
-                return _goto_in_deadline(driver)
+                return _goto_in_deadline(driver, started)
         except BrowserActionError as exc:
-            # An expiry can land inside a handler that turns it into another error, so an error
-            # that arrives once the deadline has passed counts as the expiry too. A refusal that
-            # came well within the deadline (a blocked host, a sign-in timeout) is left as it is.
-            if not isinstance(exc, DeadlineExpired) and time.monotonic() - started < total:
+            # A refusal that came well within the deadline (a blocked host, a sign-in timeout)
+            # is left as it is, and so is a per-call expiry of a driver call: it keeps its own
+            # message, and the connection is abandoned all the same.
+            if not _is_expiry(exc, started, total):
                 raise
-            # The connection is not trusted after a deadline: it is abandoned (closing it skips
-            # the teardown calls that would wait on it) and nothing is read from the page again.
-            # The host comes from the address the driver already holds, the chain from the
-            # navigations it already recorded.
-            driver.abandon()
+            if time.monotonic() - started < total:
+                raise
+            # The whole command ran out: nothing is read from the page again. The host comes
+            # from the address the driver already holds, the chain from the navigations it
+            # already recorded.
             parts = urlsplit(driver.url)
             host = parts.hostname or "" if parts.scheme in ("http", "https") else ""
             where = f"on {host}" if host else f"on 'no host' ({_hostless_kind(parts.scheme)})"
@@ -795,14 +795,27 @@ def goto_task(
                 error.chain = chain  # type: ignore[attr-defined]
             raise error from exc
 
-    def _goto_in_deadline(driver: GuardedDriver) -> dict[str, Any]:
+    def _goto_in_deadline(driver: GuardedDriver, started: float) -> dict[str, Any]:
         pause = sleep or (lambda seconds: driver.wait_ms(round(seconds * 1000)))
         driver.track_navigations()
-        try:
+
+        @contextlib.contextmanager
+        def pass_that_abandons_on_expiry() -> Iterator[None]:
+            # The expiry is handled inside the sign-in pass, so the connection is abandoned
+            # before the pass's own cleanup (an unroute) can wait on it.
             with driver.sign_in_pass(
                 lambda host: host_allowed(host, sign_in_hosts),
                 lambda host: not hosts or host_allowed(host, hosts),
             ):
+                try:
+                    yield
+                except BrowserActionError as exc:
+                    if _is_expiry(exc, started, total):
+                        driver.abandon()
+                    raise
+
+        try:
+            with pass_that_abandons_on_expiry():
                 driver.goto(target)
                 waited = _wait_through_sign_in(
                     driver, hosts, sign_in_hosts, sign_in_wait_s, pause, now, on_sign_in
@@ -843,6 +856,13 @@ def goto_task(
         return payload
 
     return _with_driver(config, task, act, check_before=False, check_after=True)
+
+
+def _is_expiry(exc: BrowserActionError, started: float, total: float) -> bool:
+    """Whether an error is a deadline running out: a `DeadlineExpired` of any call, or any error
+    that arrives once the whole command's time has passed (an inner handler may have turned the
+    expiry into another error)."""
+    return isinstance(exc, DeadlineExpired) or time.monotonic() - started >= total
 
 
 def goto_deadline_s(sign_in_wait_s: float) -> float:

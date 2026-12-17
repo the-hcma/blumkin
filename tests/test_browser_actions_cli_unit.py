@@ -2879,6 +2879,68 @@ def test_an_expiry_that_an_inner_handler_turned_into_another_error_still_gets_th
     assert raw.abandoned == 1
 
 
+def test_an_inner_per_call_expiry_keeps_its_own_message_and_is_not_rewritten(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    from blumkin.browser.actions import goto_task
+    from blumkin.browser.cdp import DeadlineExpired
+    from blumkin.config import load_browser_setup
+
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.url_script = [_FORM]
+
+    def inner_expiry(url: str) -> None:
+        raise DeadlineExpired("Expected to finish goto within 70 seconds, got no answer")
+
+    raw.goto = inner_expiry  # type: ignore[method-assign]
+    clock = _Clock()
+
+    with pytest.raises(DeadlineExpired) as excinfo:
+        goto_task(
+            load_browser_setup(), "expense-report", _FORM,
+            sign_in_wait_s=0.0, sleep=clock.sleep, now=clock.now,
+        )  # fmt: skip
+
+    assert "within 70 seconds" in str(excinfo.value)
+    assert raw.abandoned == 1  # an expiry still means the connection is no longer trusted
+
+
+def test_the_connection_is_abandoned_before_the_sign_in_pass_cleans_up(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    import time as real_time
+
+    from blumkin.browser.actions import BrowserActionError, goto_task
+    from blumkin.config import load_browser_setup
+
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.url_script = [_FORM]
+    raw.wait_network_quiet = lambda: real_time.sleep(5)  # type: ignore[method-assign]
+    order: list[str] = []
+    real_abandon = raw.abandon
+    raw.abandon = lambda: (order.append("abandon"), real_abandon())[1]  # type: ignore[method-assign]
+    real_pass = raw.sign_in_pass
+
+    @contextlib.contextmanager
+    def tracked(*args: Any, **kwargs: Any) -> Iterator[None]:
+        try:
+            with real_pass(*args, **kwargs):
+                yield
+        finally:
+            order.append("pass-cleanup")
+
+    raw.sign_in_pass = tracked  # type: ignore[method-assign]
+    clock = _Clock()
+
+    with pytest.raises(BrowserActionError):
+        goto_task(
+            load_browser_setup(), "expense-report", _FORM,
+            sign_in_wait_s=0.0, sleep=clock.sleep, now=clock.now, deadline_s=0.3,
+        )  # fmt: skip
+
+    assert order == ["abandon", "pass-cleanup"]
+
+
 def test_an_error_well_within_the_deadline_is_not_taken_for_an_expiry(
     raw: _Raw, _config_dir: Path
 ) -> None:
