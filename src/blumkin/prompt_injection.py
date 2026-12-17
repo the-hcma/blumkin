@@ -39,8 +39,10 @@ _SNIPPET_RADIUS = 60
 _OVERRIDE_PATTERNS = [
     re.compile(pattern, re.IGNORECASE)
     for pattern in (
-        r"ignore\s+(?:all|any|the)?\s*(?:previous|prior|above)\s+instructions",
-        r"disregard\s+(?:all|any|the)?\s*(?:previous|prior|above)\s*"
+        # Possessive whitespace (`++`, `*+`): a long run of spaces must not be given back and
+        # re-split between the adjacent `\s` quantifiers, which made the scan quadratic.
+        r"ignore\s++(?:all|any|the)?\s*+(?:previous|prior|above)\s++instructions",
+        r"disregard\s++(?:all|any|the)?\s*+(?:previous|prior|above)\s*+"
         r"(?:instructions|message|prompt)s?",
         r"you\s+are\s+now\s+(?:an?\s+)?(?:unrestricted|different|new)\b",
         r"new\s+system\s+prompt\b",
