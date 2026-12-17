@@ -2823,11 +2823,58 @@ def test_a_goto_deadline_keeps_the_redirect_chain_in_its_error(
     assert getattr(excinfo.value, "chain", None)
 
 
-def test_the_goto_deadline_leaves_room_for_the_waits_it_contains() -> None:
+def test_the_goto_deadline_covers_every_wait_it_contains() -> None:
+    from blumkin.browser import actions, cdp
+
+    for wait in (0.0, 5.0, 120.0):
+        worst_case = (
+            # the sign-in wait runs twice, each with its settle allowance
+            2 * (wait + actions.SIGN_IN_SETTLE_MAX_S)
+            # the navigation, the network-quiet wait and the stuck-page recovery, twice
+            + 2 * (cdp.DEFAULT_ACTION_TIMEOUT_S + cdp.GOTO_IDLE_WAIT_S + cdp.STUCK_BUDGET_S)
+            # the model-page wait and the one read it may still be in when its bound passes
+            + actions.GOTO_LANDMARK_WAIT_S
+            + 2 * cdp.DEFAULT_ACTION_TIMEOUT_S
+            + cdp.DEADLINE_SLACK_S
+        )
+        assert actions.goto_deadline_s(wait) >= worst_case
+
+
+def test_the_goto_deadline_grows_with_the_sign_in_wait() -> None:
     from blumkin.browser.actions import goto_deadline_s
 
-    assert goto_deadline_s(0.0) < goto_deadline_s(120.0)
-    assert goto_deadline_s(120.0) >= 2 * 120.0 + 100
+    assert goto_deadline_s(120.0) - goto_deadline_s(0.0) == 2 * 120.0
+
+
+def test_a_goto_deadline_on_a_page_with_no_host_names_its_kind_and_the_redirect(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    import time as real_time
+
+    from blumkin.browser.actions import BrowserActionError, goto_task
+    from blumkin.config import load_browser_setup
+
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.url_script = ["chrome-error://chromewebdata/"]
+    real_goto = raw.goto
+
+    def hangs(url: str) -> None:
+        real_goto(url)
+        real_time.sleep(5)
+
+    raw.goto = hangs  # type: ignore[method-assign]
+    clock = _Clock()
+
+    with pytest.raises(BrowserActionError) as excinfo:
+        goto_task(
+            load_browser_setup(), "expense-report", _FORM,
+            sign_in_wait_s=0.0, sleep=clock.sleep, now=clock.now, deadline_s=0.3,
+        )  # fmt: skip
+
+    message = str(excinfo.value)
+    assert "chrome-error page" in message
+    assert "sign-in redirect" in message
+    assert "chromewebdata" not in message
 
 
 def test_a_wait_of_zero_follows_a_redirect_chain_that_is_still_advancing(

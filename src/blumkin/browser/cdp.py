@@ -4893,6 +4893,7 @@ def _deadline(seconds: float, what: str) -> Iterator[None]:
 
 
 #: The deadline helper and its error, for a caller that bounds a whole command (#1042).
+DEADLINE_SLACK_S = _DEADLINE_SLACK_S
 deadline = _deadline
 DeadlineExpired = _DeadlineExpired
 

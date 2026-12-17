@@ -37,13 +37,16 @@ from blumkin.browser.card import (
     period_day_labels,
 )
 from blumkin.browser.cdp import (
+    DEADLINE_SLACK_S,
     DEFAULT_ACTION_TIMEOUT_S,
     DEFAULT_CLICK_WAIT_S,
     DEFAULT_FRAME_WAIT_S,
     DEFAULT_SCROLL_MAX_STEPS,
     FIELD_ROLES,
+    GOTO_IDLE_WAIT_S,
     INSPECT_ROLES,
     SETTLE_EXPECT_WAIT_S,
+    STUCK_BUDGET_S,
     BrowserActionError,
     DeadlineExpired,
     FieldTarget,
@@ -171,10 +174,6 @@ DEFAULT_PICK_WAIT_S = 20.0
 GOTO_LANDMARK_SETTLED_READS = 8
 #: How long `goto` waits for a page the task's model records to show its landmarks.
 GOTO_LANDMARK_WAIT_S = 20.0
-#: Seconds `goto` allows beyond its own waits (the page load, the network-quiet waits and the
-#: stuck-page recovery each run for up to tens of seconds) before it gives up and says where
-#: the browser is (#1042).
-GOTO_DEADLINE_SLACK_S = 120.0
 
 #: Identity providers `goto` waits through. Only providers whose host is the same for everyone
 #: are built in: anyone can register an Okta, Auth0, OneLogin or Ping tenant, so those are named
@@ -773,10 +772,11 @@ def goto_task(
             # from the navigations it already recorded.
             parts = urlsplit(driver.url)
             host = parts.hostname or "" if parts.scheme in ("http", "https") else ""
+            where = f"on {host}" if host else f"on 'no host' ({_hostless_kind(parts.scheme)})"
             error = BrowserActionError(
-                f"{exc} The browser is on {host or 'a page with no web address'}; wait a few "
-                f"seconds and run `blumkin browser goto {task}` again, and if it is on a "
-                "sign-in page, sign in by hand first"
+                f"{exc} The browser is {where}; it may still be moving through a sign-in "
+                f"redirect, so wait a few seconds and run `blumkin browser goto {task}` again, "
+                "and if it is on a sign-in page, sign in by hand first"
             )
             chain = getattr(exc, "chain", None) or _chain_report(
                 driver.navigations(), hosts, sign_in_hosts
@@ -836,10 +836,21 @@ def goto_task(
 
 
 def goto_deadline_s(sign_in_wait_s: float) -> float:
-    """How long a whole `goto` may take: its sign-in wait twice (a reload can send the page back
-    through the identity provider), the settle allowance of each, and a fixed allowance."""
-    settle = SIGN_IN_SETTLE_MAX_S
-    return 2 * (sign_in_wait_s + settle) + GOTO_DEADLINE_SLACK_S
+    """How long a whole `goto` may take before it ends with where the browser is (#1042).
+
+    The sign-in wait runs twice (a reload can send the page back through the identity
+    provider), each with its settle allowance, and every other step runs once at its own bound:
+    the navigation (the action timeout), the network-quiet wait, the stuck-page recovery, and the
+    model-page wait with the one page read it may still be in when its bound passes (a read is
+    bounded by a call deadline that is the action timeout twice plus a slack). Summed from the
+    constants themselves, so a change to one of them moves the deadline with it, and doubled for
+    the second quiet wait and recovery pass a reload brings. A deadline below the sum would cut
+    off a slow `goto` that is still making progress.
+    """
+    sign_in = 2 * (sign_in_wait_s + SIGN_IN_SETTLE_MAX_S)
+    one_pass = DEFAULT_ACTION_TIMEOUT_S + GOTO_IDLE_WAIT_S + STUCK_BUDGET_S
+    model_page = GOTO_LANDMARK_WAIT_S + 2 * DEFAULT_ACTION_TIMEOUT_S + DEADLINE_SLACK_S
+    return sign_in + 2 * one_pass + model_page
 
 
 def _wait_for_model_page(
