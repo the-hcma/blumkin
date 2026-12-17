@@ -37,7 +37,7 @@ Read the skill for the domain you are about to use; each holds that domain's com
 | browser, receipts | `blumkin-browser` | the user's own browser: forms, ledger, screenshots, demo recording with narration, receipts |
 | loop, tasks | `blumkin-loop` | unattended runs and task templates |
 
-No MCP tool exists for `browser`, `receipts`, `secret`, `onepassword` or `loop`, in the flat or the indexed server: they drive a real browser window, a terminal prompt or a local process, so run them through the `blumkin` CLI (`blumkin browser --help`). An agent that has only MCP tools and finds none for these is not broken: tell the user those need the CLI on this machine.
+No MCP tool exists for `auth`, `browser`, `receipts`, `secret`, `onepassword` or `loop`, in the flat or the indexed server: they sign in, drive a real browser window, a terminal prompt or a local process, so run them through the `blumkin` CLI (`blumkin browser --help`; for `auth`, ask the user to run `blumkin auth login`). An agent that has only MCP tools and finds none for these is not broken: tell the user those need the CLI on this machine.
 
 Browser tasks built on `blumkin-browser`: `.agents/skills/expense-report` (an expense report), `.agents/skills/time-sheet` (a time sheet) and `.agents/skills/teams-transcript` (a Teams meeting transcript). With the MCP server, `blumkin mcp serve --tool-mode indexed` lists only `skills.search`, `skills.describe` and `skills.call` (plus `profiles.list`, unless `--only` leaves it out): search a domain, describe the skill, then call it.
 

@@ -64,7 +64,19 @@ def test_the_personal_install_steps_take_every_domain_skill() -> None:
     assert "blumkin*" in section
 
 
-_CLI_ONLY = ("browser", "receipts", "secret", "onepassword", "loop")
+_CLI_ONLY = ("auth", "browser", "receipts", "secret", "onepassword", "loop")
+_MCP_DOMAINS = (
+    "calendar",
+    "channel",
+    "chat",
+    "docs",
+    "drive",
+    "mail",
+    "meeting",
+    "people",
+    "tasks",
+    "team",
+)
 
 
 def test_the_index_and_the_integration_guide_name_the_domains_with_no_mcp_tool() -> None:
@@ -72,13 +84,18 @@ def test_the_index_and_the_integration_guide_name_the_domains_with_no_mcp_tool()
     guide = (_ROOT / "docs" / "agent-integration.md").read_text(encoding="utf-8")
 
     for text in (index, guide):
-        assert "No MCP tool" in text or "no MCP tool" in text
+        assert "No MCP tool" in text or "no tool for" in text
         for domain in _CLI_ONLY:
             assert f"`{domain}`" in text, domain
+    for domain in _MCP_DOMAINS:
+        assert f"`{domain}`" in guide, domain
 
 
-def test_no_cli_only_domain_has_a_registry_skill() -> None:
-    """If one gains an MCP tool, the docs above stop being true and this test says so."""
-    registry = {d["domain"] for d in skill_domains()}
+def test_the_documented_mcp_domains_are_the_ones_the_server_really_offers() -> None:
+    """The lists above are checked against the tools the server builds, not the registry."""
+    from blumkin.mcp_server import build_tools
 
-    assert registry.isdisjoint(_CLI_ONLY), sorted(registry & set(_CLI_ONLY))
+    offered = {tool.name.split(".")[0] for tool in build_tools()} - {"profiles"}
+
+    assert offered == set(_MCP_DOMAINS), sorted(offered ^ set(_MCP_DOMAINS))
+    assert offered.isdisjoint(_CLI_ONLY), sorted(offered & set(_CLI_ONLY))

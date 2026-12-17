@@ -439,7 +439,7 @@ The flat server lists about ninety tools, which is more than some clients handle
 
 ### Domains with no MCP tool
 
-The MCP server, flat or indexed, covers the provider-backed domains only: `auth`, `calendar`, `channel`, `chat`, `docs`, `drive`, `mail`, `meeting`, `people`, `tasks` and `team`. There is no tool for `browser`, `receipts`, `secret`, `onepassword` or `loop`: they drive a real browser window, a terminal prompt or a local process, so an agent runs them through the `blumkin` CLI (`blumkin browser --help`), guided by the `blumkin-browser`, `blumkin-secrets` and `blumkin-loop` skills. An agent that has only MCP tools and finds none for them is not broken; it should tell the user those need the CLI on this machine.
+The MCP server, flat or indexed, covers these domains only: `calendar`, `channel`, `chat`, `docs`, `drive`, `mail`, `meeting`, `people`, `tasks` and `team` (plus `profiles.list`). There is no tool for `auth`, `browser`, `receipts`, `secret`, `onepassword` or `loop`: signing in, a real browser window, a terminal prompt and a local process are not something an agent can do through a tool, so an agent runs them through the `blumkin` CLI (`blumkin browser --help`), guided by the `blumkin-browser`, `blumkin-secrets` and `blumkin-loop` skills, or asks the user to run `blumkin auth login`. An agent that has only MCP tools and finds none for them is not broken; it should tell the user those need the CLI on this machine.
 
 ### Dev sessions: serve the checkout
 
