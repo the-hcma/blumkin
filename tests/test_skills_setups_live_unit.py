@@ -274,3 +274,47 @@ def test_a_backslash_before_a_blank_line_does_not_swallow_the_next_command(
         "blumkin mail search --query x",
         "blumkin mail get --id y",
     ]
+
+
+def test_a_tilde_fence_and_a_longer_fence_are_read_like_a_backtick_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reply = (
+        "~~~sh\nblumkin mail search --query x\n~~~\n"
+        "````\nblumkin mail get --id y\n```\nblumkin mail list\n````\n"
+    )
+    monkeypatch.setattr(live, "_claude", lambda *a, **k: reply)
+    task = {"skill_file": "blumkin-mail", "prompt": "Find a mail."}
+
+    assert live._skills_only(task, "sonnet") == [
+        "blumkin mail search --query x",
+        "blumkin mail get --id y",
+        "blumkin mail list",
+    ]
+
+
+def test_calls_over_the_budget_are_never_recorded(tmp_path: Path) -> None:
+    calls = [("mail.list", {})] * live.CALL_LIMIT + [("mail.draft", {"to": ["a@example.com"]})]
+
+    _, record = _talk("flat", tmp_path, calls)
+
+    recorded = [json.loads(line)["call"] for line in record.read_text().splitlines()]
+    assert len(recorded) == live.CALL_LIMIT
+    assert "mail.draft" not in recorded
+
+
+def test_claude_runs_bare_from_an_empty_directory(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, object] = {}
+
+    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        seen["command"], seen["cwd"] = command, kwargs["cwd"]
+        seen["empty"] = not any(Path(str(kwargs["cwd"])).iterdir())
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(live.subprocess, "run", run)
+
+    live._claude(["--tools", ""], "prompt", "sonnet")
+
+    assert "--bare" in seen["command"]  # type: ignore[operator]
+    assert seen["empty"] is True
+    assert Path(str(seen["cwd"])).resolve() != Path.cwd().resolve()

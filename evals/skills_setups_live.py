@@ -157,12 +157,12 @@ def serve(setup: str) -> int:
         nonlocal calls
         name, args = params.name, dict(params.arguments or {})
         calls += 1
+        if calls > CALL_LIMIT:  # over budget: told to stop, and never recorded, so never scored
+            return canned("Evaluation call limit reached: stop and answer.")
         if name == "skills.call":
             note(f"skills.call:{args.get('skill', '')}")
         else:
             note(name)
-        if calls > CALL_LIMIT:
-            return canned("Evaluation call limit reached: stop and answer.")
         if name == "skills.search":
             return _search_result(args, skills)
         if name == "skills.describe":
@@ -199,16 +199,24 @@ def _claude(extra: list[str], prompt: str, model: str, *, system: str | None = N
         "--print",
         "--model",
         model,
+        "--bare",
         "--no-session-persistence",
-        "--setting-sources",
-        "",
         *extra,
     ]
     if system is not None:
         command += ["--system-prompt", system]
-    done = subprocess.run(
-        command, input=prompt, capture_output=True, text=True, timeout=300, check=False
-    )
+    # `--bare` and an empty working directory: no CLAUDE.md or AGENTS.md of this checkout, no
+    # user memory, hooks or settings, so the only guidance is the setup under test.
+    with tempfile.TemporaryDirectory() as empty:
+        done = subprocess.run(
+            command,
+            input=prompt,
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+            cwd=empty,
+        )
     if done.returncode != 0:
         # An empty call list from a failed run would score as "reached nothing": stop instead.
         raise RuntimeError(
@@ -229,16 +237,37 @@ def _skills_only(task: dict[str, Any], model: str) -> list[str]:
         system="You are an agent that can run the blumkin CLI. Its skills:\n\n" + text,
     )
     # Only fenced code blocks, as asked: a prose line that starts with "blumkin" is not a command.
-    blocks = re.findall(r"```[^\n]*\n(.*?)```", reply, re.DOTALL)
-    lines = [
-        line.strip()
-        for block in blocks
-        for line in re.sub(
-            r"[ \t]*\\[ \t]*\n[ \t]*", " ", block
-        ).splitlines()  # a `\` continues a command
-        if line.strip().startswith("blumkin")
+    return [
+        line.strip().rstrip("\\").strip()  # a dangling `\` at the very end continues nothing
+        for block in _fenced_blocks(reply)
+        for line in re.sub(r"[ \t]*\\[ \t]*\n[ \t]*", " ", block).splitlines()
+        if line.strip().startswith("blumkin")  # a `\` at a line end continues a command
     ]
-    return lines
+
+
+def _fenced_blocks(text: str) -> list[str]:
+    """The bodies of the fenced code blocks in `text`, by line.
+
+    A fence is three or more backticks or tildes; it closes on a fence of the same character at
+    least as long. An unclosed block runs to the end, as Markdown has it.
+    """
+    blocks: list[str] = []
+    body: list[str] | None = None
+    fence = ""
+    for line in text.splitlines():
+        stripped = line.strip()
+        if body is None:
+            match = re.match(r"(`{3,}|~{3,})", stripped)
+            if match:
+                fence, body = match.group(1), []
+        elif re.fullmatch(re.escape(fence[0]) + "{" + str(len(fence)) + ",}", stripped):
+            blocks.append("\n".join(body))
+            body = None
+        else:
+            body.append(line)
+    if body is not None:
+        blocks.append("\n".join(body))
+    return blocks
 
 
 if __name__ == "__main__":
