@@ -763,20 +763,30 @@ def goto_task(
     total = goto_deadline_s(sign_in_wait_s) if deadline_s is None else deadline_s
 
     def act(driver: GuardedDriver) -> dict[str, Any]:
+        started = time.monotonic()
         try:
             with _goto_deadline(total, "open the page"):
                 return _goto_in_deadline(driver)
-        except DeadlineExpired as exc:
-            # The connection is not trusted after a deadline, so nothing is read from the page
-            # again: the host comes from the address the driver already holds, and the chain
-            # from the navigations it already recorded.
+        except BrowserActionError as exc:
+            # An expiry can land inside a handler that turns it into another error, so an error
+            # that arrives once the deadline has passed counts as the expiry too. A refusal that
+            # came well within the deadline (a blocked host, a sign-in timeout) is left as it is.
+            if not isinstance(exc, DeadlineExpired) and time.monotonic() - started < total:
+                raise
+            # The connection is not trusted after a deadline: it is abandoned (closing it skips
+            # the teardown calls that would wait on it) and nothing is read from the page again.
+            # The host comes from the address the driver already holds, the chain from the
+            # navigations it already recorded.
+            driver.abandon()
             parts = urlsplit(driver.url)
             host = parts.hostname or "" if parts.scheme in ("http", "https") else ""
             where = f"on {host}" if host else f"on 'no host' ({_hostless_kind(parts.scheme)})"
             error = BrowserActionError(
-                f"{exc} The browser is {where}; it may still be moving through a sign-in "
-                f"redirect, so wait a few seconds and run `blumkin browser goto {task}` again, "
-                "and if it is on a sign-in page, sign in by hand first"
+                f"Expected to open the page within {total:g} seconds, got no answer from the "
+                f"page; the action may or may not have happened. The browser is {where}; it "
+                f"may still be moving through a sign-in redirect, so wait a few seconds and "
+                f"run `blumkin browser goto {task}` again, and if it is on a sign-in page, "
+                "sign in by hand first"
             )
             chain = getattr(exc, "chain", None) or _chain_report(
                 driver.navigations(), hosts, sign_in_hosts

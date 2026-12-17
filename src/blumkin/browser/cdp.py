@@ -816,6 +816,11 @@ class PlaywrightDriver:
             except _playwright_error():
                 return
 
+    def abandon(self) -> None:
+        """Stop trusting this connection (a command's own deadline ran out): `close` then skips
+        the teardown calls that would wait on it (#1042)."""
+        self._expired = True
+
     def close(self) -> None:
         """Disconnect from the browser; it keeps running with the user's session."""
         if self._closed:
