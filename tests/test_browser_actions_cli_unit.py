@@ -2941,6 +2941,30 @@ def test_the_connection_is_abandoned_before_the_sign_in_pass_cleans_up(
     assert order == ["abandon", "pass-cleanup"]
 
 
+def test_a_goto_that_hangs_after_the_sign_in_pass_is_abandoned_once(
+    raw: _Raw, _config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time as real_time
+
+    from blumkin.browser import actions
+    from blumkin.browser.actions import BrowserActionError, goto_task
+    from blumkin.config import load_browser_setup
+
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.url_script = [_FORM]
+    monkeypatch.setattr(actions, "_wait_for_model_page", lambda *a, **k: real_time.sleep(5))
+    clock = _Clock()
+
+    with pytest.raises(BrowserActionError) as excinfo:
+        goto_task(
+            load_browser_setup(), "expense-report", _FORM,
+            sign_in_wait_s=0.0, sleep=clock.sleep, now=clock.now, deadline_s=0.3,
+        )  # fmt: skip
+
+    assert raw.abandoned == 1
+    assert "run `blumkin browser goto expense-report` again" in str(excinfo.value)
+
+
 def test_an_error_well_within_the_deadline_is_not_taken_for_an_expiry(
     raw: _Raw, _config_dir: Path
 ) -> None:

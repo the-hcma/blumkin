@@ -762,6 +762,13 @@ def goto_task(
 
     total = goto_deadline_s(sign_in_wait_s) if deadline_s is None else deadline_s
 
+    abandoned = [False]
+
+    def abandon(driver: GuardedDriver) -> None:
+        if not abandoned[0]:
+            abandoned[0] = True
+            driver.abandon()
+
     def act(driver: GuardedDriver) -> dict[str, Any]:
         started = time.monotonic()
         try:
@@ -773,6 +780,9 @@ def goto_task(
             # message, and the connection is abandoned all the same.
             if not _is_expiry(exc, started, total):
                 raise
+            # An expiry after the sign-in pass (the model-page wait, the checks that follow)
+            # has not been abandoned by the pass: it is, once, here.
+            abandon(driver)
             if time.monotonic() - started < total:
                 raise
             # The whole command ran out: nothing is read from the page again. The host comes
@@ -811,7 +821,7 @@ def goto_task(
                     yield
                 except BrowserActionError as exc:
                     if _is_expiry(exc, started, total):
-                        driver.abandon()
+                        abandon(driver)
                     raise
 
         try:
