@@ -37,8 +37,9 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
-from blumkin import app_secrets
+from blumkin import app_secrets, dialog
 from blumkin.config import BlumkinConfig
+from blumkin.dialog import Row
 from blumkin.op_secrets import (
     KIND_ABORTED,
     KIND_AUTH,
@@ -439,16 +440,32 @@ def build_client(
 def confirm_change(tty: Tty, account_id: str, user: User, action: str) -> None:
     """Show who will lose or regain access, and require their email (or id) typed back."""
     answer = user.email or user.id
+    tone = "danger" if action == ACTION_SUSPEND else "warn"
+    rows: list[Row] = [
+        ("account", account_id),
+        ("user", f"{plain(user.email)} ({plain(user.display_name)})"),
+        ("id", plain(user.id)),
+        (
+            "state",
+            f"{user.state} -> {_TO_STATE[action]}",
+            "danger" if action == ACTION_SUSPEND else "warn",
+        ),
+    ]
     tty.write("")
-    tty.write(f"About to {action} a 1Password user:")
-    tty.write(f"  account: {account_id}")
-    tty.write(f"  user:    {plain(user.email)} ({plain(user.display_name)})")
-    tty.write(f"  id:      {plain(user.id)}")
-    tty.write(f"  state:   {user.state} -> {_TO_STATE[action]}")
+    for line in dialog.summary_lines(
+        f"About to {action} a 1Password user:",
+        rows,
+        tone=tone,
+    ):
+        tty.write(line)
     if action == ACTION_SUSPEND:
         tty.write("  They are signed out of 1Password and lose access until reactivated.")
-    typed = tty.ask(f"Type the user's {'email' if user.email else 'id'} to confirm: ").strip()
-    if typed.casefold() != answer.casefold():
+    if not dialog.confirm_typed(
+        tty.ask,
+        answer,
+        f"Type the user's {'email' if user.email else 'id'} to confirm",
+        casefold=True,
+    ):
         raise SecretError(KIND_ABORTED, f"Not confirmed, so the user was not {_PAST[action]}.")
 
 
