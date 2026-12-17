@@ -79,16 +79,24 @@ _MCP_DOMAINS = (
 )
 
 
-def test_the_index_and_the_integration_guide_name_the_domains_with_no_mcp_tool() -> None:
+def _no_mcp_paragraphs() -> tuple[str, str]:
+    """The index skill's "No MCP tool ..." paragraph and the guide's section on it."""
     index = (_SKILLS / "blumkin" / "SKILL.md").read_text(encoding="utf-8")
     guide = (_ROOT / "docs" / "agent-integration.md").read_text(encoding="utf-8")
+    paragraph = next(line for line in index.splitlines() if line.startswith("No MCP tool exists"))
+    section = guide.split("### Domains with no MCP tool", 1)[1].split("\n### ", 1)[0]
+    return paragraph, section
 
-    for text in (index, guide):
-        assert "No MCP tool" in text or "no tool for" in text
+
+def test_the_index_and_the_integration_guide_name_the_domains_with_no_mcp_tool() -> None:
+    paragraph, section = _no_mcp_paragraphs()
+
+    for text in (paragraph, section):
         for domain in _CLI_ONLY:
             assert f"`{domain}`" in text, domain
     for domain in _MCP_DOMAINS:
-        assert f"`{domain}`" in guide, domain
+        assert f"`{domain}`" in section, domain
+        assert f"`{domain}`" not in paragraph, domain  # the paragraph is about the other ones
 
 
 def test_the_documented_mcp_domains_are_the_ones_the_server_really_offers() -> None:
