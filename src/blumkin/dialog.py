@@ -147,9 +147,9 @@ def summary_lines(
     on = color_enabled() if enabled is None else enabled
     colour = _TONE_COLOUR.get(tone, "cyan")
     width = max((len(label) for label, *_ in rows), default=0) + 1
-    lines = [paint(sanitize_terminal(title), "bold", colour, enabled=on)]
+    lines = [paint(_one_line(title), "bold", colour, enabled=on)]
     for row in rows:
-        label, value = sanitize_terminal(row[0]), sanitize_terminal(row[1])
+        label, value = _one_line(row[0]), _one_line(row[1])
         if len(row) > 2 and row[2] in _TONE_COLOUR:
             value = paint(value, "bold", _TONE_COLOUR[row[2]], enabled=on)
         lines.append(
@@ -166,3 +166,12 @@ def yes_no_hint(*, default: bool) -> str:
 def _emphasise_default(hint: str, default: bool) -> str:
     letter = "Y" if default else "N"
     return hint.replace(letter, paint(letter, "bold", "green" if default else "red", enabled=True))
+
+
+def _one_line(text: str) -> str:
+    """`text` as one printable line: control characters, tabs and line breaks become one space.
+
+    A remote name may hold a carriage return (overwrites the row shown) or a newline (adds a row
+    that was never asked for); neither may change what a confirmation says.
+    """
+    return " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", sanitize_terminal(text)).split())

@@ -250,3 +250,12 @@ def test_the_cli_helper_colours_by_the_stream_the_prompt_goes_to(
     seen.clear()
     cli._ask_yes_no("Go?", err=not err)  # the other stream is not a terminal: plain
     assert "\x1b[" not in seen[0]
+
+
+@pytest.mark.parametrize("name", ["a\rb", "a\nb", "a\tb", "a\r\n  b", "a\x00b", "a\x1b[2Jb"])
+def test_a_remote_name_stays_on_one_row_whatever_control_characters_it_holds(name: str) -> None:
+    lines = dialog.summary_lines(name, [(name, name), ("other", "x")], enabled=False)
+
+    assert len(lines) == 3
+    assert all(not any(c in line for c in "\r\n\t\x1b\x00") for line in lines)
+    assert lines[1].split(": ", 1)[0].strip().startswith("a")
