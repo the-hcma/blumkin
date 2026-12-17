@@ -205,7 +205,10 @@ def test_the_cli_helper_asks_through_click_with_the_marked_default(
     assert dialog.strip_ansi(seen[0]) == f"Proceed? {dialog.yes_no_hint(default=default)}: "
 
 
-def test_the_cli_helper_reads_an_aborted_prompt_as_no(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_cli_helper_lets_an_aborted_prompt_abort_the_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ctrl+C at a question must not read as "no" and carry on to the next step."""
     import click
 
     from blumkin import cli
@@ -215,4 +218,35 @@ def test_the_cli_helper_reads_an_aborted_prompt_as_no(monkeypatch: pytest.Monkey
 
     monkeypatch.setattr(click, "prompt", prompt)
 
-    assert cli._ask_yes_no("Proceed?", default=True) is False
+    with pytest.raises(click.Abort):
+        cli._ask_yes_no("Proceed?", default=True)
+
+
+@pytest.mark.parametrize(("err", "tty_stream"), [(False, "stdout"), (True, "stderr")])
+def test_the_cli_helper_colours_by_the_stream_the_prompt_goes_to(
+    monkeypatch: pytest.MonkeyPatch, err: bool, tty_stream: str
+) -> None:
+    import sys
+
+    import click
+
+    from blumkin import cli
+
+    for name in ("NO_COLOR", "BLUMKIN_COLOR"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.setattr(sys, "stdout", _Stream(tty_stream == "stdout"))
+    monkeypatch.setattr(sys, "stderr", _Stream(tty_stream == "stderr"))
+    seen: list[str] = []
+
+    def prompt(text: str, **_: object) -> str:
+        seen.append(text)
+        return "n"
+
+    monkeypatch.setattr(click, "prompt", prompt)
+
+    cli._ask_yes_no("Go?", err=err)  # the stream it writes to is the terminal: colour
+    assert "\x1b[" in seen[0]
+    seen.clear()
+    cli._ask_yes_no("Go?", err=not err)  # the other stream is not a terminal: plain
+    assert "\x1b[" not in seen[0]

@@ -1540,15 +1540,18 @@ def _as_json(ctx: click.Context, as_json_flag: bool) -> bool:
 
 
 def _ask_yes_no(question: str, *, default: bool = False, err: bool = False) -> bool:
-    """A yes/no question through the shared dialog (issue #1028): Enter takes the default."""
+    """A yes/no question through the shared dialog (issue #1028): Enter takes the default.
+
+    Ctrl+C or a closed input aborts the whole command (`click.Abort`), as `click.confirm` did,
+    so a later step is never run on the strength of a cancelled question. Colour follows the
+    stream the prompt is written to.
+    """
 
     def ask(prompt: str) -> str:
-        try:
-            return click.prompt(prompt, default="", show_default=False, prompt_suffix="", err=err)
-        except click.Abort:
-            raise EOFError from None
+        return click.prompt(prompt, default="", show_default=False, prompt_suffix="", err=err)
 
-    return dialog.confirm(ask, question, default=default)
+    enabled = dialog.color_enabled(sys.stderr if err else sys.stdout)
+    return dialog.confirm(ask, question, default=default, enabled=enabled)
 
 
 def _auth_status_next_steps(status: dict[str, Any]) -> list[str]:

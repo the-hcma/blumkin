@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import click
 from click.testing import CliRunner
 
 from blumkin import cli
@@ -229,6 +230,21 @@ def test_cli_uninstall_interactive_confirm_everything_runs_in_category_order(mon
 
     assert result.exit_code == EXIT_SUCCESS
     assert calls == ["agent", "mcp:grok:user", "mcp:claude:user", "package", "config", "keyring"]
+
+
+def test_cli_uninstall_ctrl_c_at_a_prompt_aborts_before_any_later_category(monkeypatch) -> None:
+    calls = _wire(monkeypatch)
+    monkeypatch.setattr(cli, "_stdio_is_tty", lambda: True)
+
+    def cancelled(*args: object, **kwargs: object) -> bool:
+        raise click.Abort
+
+    monkeypatch.setattr(cli, "_ask_yes_no", cancelled)
+
+    result = _invoke(["uninstall", "--config", "--json"])
+
+    assert result.exit_code != EXIT_SUCCESS
+    assert calls == []  # the config was not removed on the strength of a cancelled question
 
 
 def test_cli_uninstall_failure_sets_ok_false_and_exit_other(monkeypatch) -> None:

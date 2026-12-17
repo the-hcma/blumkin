@@ -7,7 +7,7 @@ never logged and never kept on this computer. So there is no command that prints
   process* (never its arguments, never a file) and masks every value in that child's output
   before it reaches the terminal, so neither a person's screen nor an agent's transcript gets it.
 - ``secret put`` takes a value only from a hidden prompt at a real terminal, after the person has
-  read what will be written and typed ``yes``. An agent cannot satisfy it, and is told to ask the
+  read what will be written and answered ``y``. An agent cannot satisfy it, and is told to ask the
   user to run it. It creates a new item and never overwrites one.
 - ``secret list`` shows titles, ids and categories only.
 - ``secret copy`` is for a person pasting into a login form: macOS only, a real terminal only,
@@ -475,9 +475,9 @@ def check_vault_allowed(config: BlumkinConfig, vault: str) -> None:
 def collect_put_values(
     tty: Tty, *, vault: str, title: str, category: str, names: Sequence[str]
 ) -> list[tuple[str, str]]:
-    """Show what will be written, require ``yes``, then read each value without echo, twice.
+    """Show what will be written, ask ``y`` or ``yes``, then read each value without echo, twice.
 
-    Nothing printed here contains a value. A person who does not type ``yes`` exactly ends it.
+    Nothing printed here contains a value. Enter, ``n`` or an unclear answer ends it.
     """
     _show_put_plan(tty, vault=vault, title=title, category=category, names=names)
     if not dialog.confirm(tty.ask, "Create this item?", default=False):
@@ -496,7 +496,7 @@ def collect_put_values(
 def confirm_put_file(
     tty: Tty, *, vault: str, title: str, category: str, file: SecretFile
 ) -> list[tuple[str, str]]:
-    """Show what the file would create (names only), require ``yes``; the file's fields.
+    """Show what the file would create (names only), ask ``y`` or ``yes``; the file's fields.
 
     The values were read from the file already and are never printed or asked for again.
     """
