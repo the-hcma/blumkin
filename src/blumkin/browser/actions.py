@@ -768,11 +768,22 @@ def goto_task(
             with _goto_deadline(total, "open the page"):
                 return _goto_in_deadline(driver)
         except DeadlineExpired as exc:
-            raise BrowserActionError(
-                f"{exc} The browser is {_describe_page(driver, sign_in_hosts, hosts)}; wait a "
-                f"few seconds and run `blumkin browser goto {task}` again, and if it is on a "
+            # The connection is not trusted after a deadline, so nothing is read from the page
+            # again: the host comes from the address the driver already holds, and the chain
+            # from the navigations it already recorded.
+            parts = urlsplit(driver.url)
+            host = parts.hostname or "" if parts.scheme in ("http", "https") else ""
+            error = BrowserActionError(
+                f"{exc} The browser is on {host or 'a page with no web address'}; wait a few "
+                f"seconds and run `blumkin browser goto {task}` again, and if it is on a "
                 "sign-in page, sign in by hand first"
-            ) from exc
+            )
+            chain = getattr(exc, "chain", None) or _chain_report(
+                driver.navigations(), hosts, sign_in_hosts
+            )
+            if len(chain) > 1:
+                error.chain = chain  # type: ignore[attr-defined]
+            raise error from exc
 
     def _goto_in_deadline(driver: GuardedDriver) -> dict[str, Any]:
         pause = sleep or (lambda seconds: driver.wait_ms(round(seconds * 1000)))

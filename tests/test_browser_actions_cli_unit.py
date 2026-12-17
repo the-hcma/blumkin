@@ -2763,8 +2763,64 @@ def test_a_goto_that_hangs_ends_within_its_deadline_and_says_where_the_browser_i
     assert real_time.monotonic() - started < 3
     message = str(excinfo.value)
     assert "within 0.3 seconds" in message
-    assert "page on erp.example.com" in message
+    assert "The browser is on erp.example.com" in message
     assert "run `blumkin browser goto expense-report` again" in message
+
+
+def test_a_goto_deadline_does_not_touch_the_page_again_and_names_the_last_host(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    import time as real_time
+
+    from blumkin.browser.actions import BrowserActionError, goto_task
+    from blumkin.config import load_browser_setup
+
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.url_script = [_IDP]
+    raw.wait_network_quiet = lambda: real_time.sleep(5)  # type: ignore[method-assign]
+    real_goto = raw.goto
+
+    def hangs_on_the_identity_provider(url: str) -> None:
+        real_goto(url)
+        real_time.sleep(5)
+
+    raw.goto = hangs_on_the_identity_provider  # type: ignore[method-assign]
+    titles: list[int] = []
+    raw.title = lambda: titles.append(1) or "Sign in"  # type: ignore[method-assign,func-returns-value]
+    clock = _Clock()
+
+    with pytest.raises(BrowserActionError) as excinfo:
+        goto_task(
+            load_browser_setup(), "expense-report", _FORM,
+            sign_in_wait_s=0.0, sleep=clock.sleep, now=clock.now, deadline_s=0.3,
+        )  # fmt: skip
+
+    assert titles == []  # the connection is not reused after the deadline
+    assert "login.microsoftonline.com" in str(excinfo.value)
+    assert "Sign in" not in str(excinfo.value)
+
+
+def test_a_goto_deadline_keeps_the_redirect_chain_in_its_error(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    import time as real_time
+
+    from blumkin.browser.actions import BrowserActionError, goto_task
+    from blumkin.config import load_browser_setup
+
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.url_script = [_FORM]
+    raw.wait_network_quiet = lambda: real_time.sleep(5)  # type: ignore[method-assign]
+    raw.navigations = lambda: (_IDP, _FORM)  # type: ignore[method-assign]
+    clock = _Clock()
+
+    with pytest.raises(BrowserActionError) as excinfo:
+        goto_task(
+            load_browser_setup(), "expense-report", _FORM,
+            sign_in_wait_s=0.0, sleep=clock.sleep, now=clock.now, deadline_s=0.3,
+        )  # fmt: skip
+
+    assert getattr(excinfo.value, "chain", None)
 
 
 def test_the_goto_deadline_leaves_room_for_the_waits_it_contains() -> None:
