@@ -20,6 +20,7 @@ from blumkin.mcp_server import (
     _INDEX_TOOLS,
     _describe_result,
     _index_tools,
+    _profiles_list_tool,
     _search_result,
     build_tools,
 )
@@ -60,10 +61,9 @@ def _callable() -> dict[str, dict[str, Any]]:
 
 
 def indexed_context() -> int:
-    """The three index tools, built from the same callable skills the server passes them."""
-    return tokens(
-        _tool_text(_index_tools(multi=False, profiles=[], skills=list(_callable().values())))
-    )
+    """The tools an indexed client lists: the three index tools and `profiles.list`."""
+    index = _index_tools(multi=False, profiles=[], skills=list(_callable().values()))
+    return tokens(_tool_text([*index, _profiles_list_tool()]))
 
 
 def _result_tokens(result: Any) -> int:

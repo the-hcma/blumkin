@@ -10,23 +10,23 @@ blumkin can be given to an agent in three ways: the flat MCP tool list (one tool
 
 ## What was measured (offline)
 
-The flat tool list is 85 tools and about 13,600 estimated tokens (an earlier measurement, counted another way, gave about 15,900); the three indexed tools are about 300. Per task, with the tokens the agent holds for that task:
+The flat tool list is 85 tools and about 13,600 estimated tokens (an earlier measurement, counted another way, gave about 15,900); the four tools an indexed client lists (the three index tools and `profiles.list`) are about 370. Per task, with the tokens the agent holds for that task:
 
 | task | flat (tokens, trips) | indexed (tokens, trips) | skills only (tokens, trips) |
 | --- | --- | --- | --- |
-| draft a mail | 13625, 1 | 1689, 3 | 6337, 1 |
-| find a free time | 13625, 1 | 676, 3 | 6952, 1 |
-| react to a chat message | 13625, 1 | 731, 3 | 6335, 1 |
-| read a receipt | 13625, 1 | 2066, 4 | 5142, 1 |
-| list a domain's skills | not applicable | 1530, 1 | 4095, 1 |
-| search mail | 13625, 1 | 911, 3 | 6337, 1 |
+| draft a mail | 13625, 1 | 1744, 3 | 6337, 1 |
+| find a free time | 13625, 1 | 731, 3 | 6952, 1 |
+| react to a chat message | 13625, 1 | 786, 3 | 6335, 1 |
+| read a receipt | 13625, 1 | 2121, 4 | 5142, 1 |
+| list a domain's skills | not applicable | 1585, 1 | 4095, 1 |
+| search mail | 13625, 1 | 966, 3 | 6337, 1 |
 
-The indexed numbers come from the server's own search and describe handlers over the skills the server offers, so they are what a client of `--tool-mode indexed` receives for these calls: the three index tools, the result of each search, and the describe of the skill found. They are for a server with one profile: with two or more, a `profile` choice is added to every flat tool and to `skills.call`, which raises the absolute numbers (the flat list the most). The server's own instruction text is not counted in either setup.
+The indexed numbers come from the server's own search and describe handlers over the skills the server offers, so they are what a client of `--tool-mode indexed` receives for these calls: the index tools and `profiles.list`, the result of each search, and the describe of the skill found. They are for a server with one profile: with two or more, a `profile` choice is added to every flat tool and to `skills.call`, which raises the absolute numbers (the flat list the most). The server's own instruction text is not counted in either setup.
 
 What the numbers say:
 
 - Every task is reachable in every setup. The flat setup has no skill for the listing task because the tool list is the listing.
-- The indexed setup holds the least context for every task, between about 700 and 2,100 tokens against 13,600 for the flat list. Its cost is round trips: a task that needs a skill is three (search, describe, call) at best, and a first query that finds nothing (`receipt` for reading a receipt) makes it four, against one for the other two. Listing a domain's skills is one trip, because `skills.search` with `domain` set does it (about 1,500 tokens for the mail domain).
+- The indexed setup holds the least context for every task, between about 700 and 2,200 tokens against 13,600 for the flat list. Its cost is round trips: a task that needs a skill is three (search, describe, call) at best, and a first query that finds nothing (`receipt` for reading a receipt) makes it four, against one for the other two. Listing a domain's skills is one trip, because `skills.search` with `domain` set does it (about 1,600 tokens for the mail domain).
 - The skills-only setup holds about the same context whichever task it serves, because it always loads the index and one domain skill.
 
 ## Not measured
