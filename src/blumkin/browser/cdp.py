@@ -1819,7 +1819,12 @@ class PlaywrightDriver:
         try:
             yield
         finally:
-            if self._on_sign_in_page(is_sign_in_host):
+            if self._expired:
+                # The connection stopped answering after a deadline: an unroute would wait on
+                # it with no bound left, and the process ends right after the command, which
+                # drops the connection and the route with it.
+                pass
+            elif self._on_sign_in_page(is_sign_in_host):
                 # The block ends mid-login (`goto --sign-in-wait 0`, or a wait that ran out):
                 # the identity provider's page posts its login form a moment later, while the
                 # command is still cleaning up, and the safety net would answer that post with an

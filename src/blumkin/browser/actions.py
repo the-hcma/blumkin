@@ -812,7 +812,8 @@ def goto_task(
         @contextlib.contextmanager
         def pass_that_abandons_on_expiry() -> Iterator[None]:
             # The expiry is handled inside the sign-in pass, so the connection is abandoned
-            # before the pass's own cleanup (an unroute) can wait on it.
+            # before the pass's own cleanup runs, and the pass skips its unroute on an
+            # abandoned connection.
             with driver.sign_in_pass(
                 lambda host: host_allowed(host, sign_in_hosts),
                 lambda host: not hosts or host_allowed(host, hosts),

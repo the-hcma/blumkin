@@ -876,6 +876,39 @@ def test_the_safety_net_does_not_touch_background_requests() -> None:
     assert _route_outcome("POST", navigation=False) == ("continue",)
 
 
+def test_a_sign_in_pass_on_an_abandoned_connection_skips_its_unroute() -> None:
+    pw, driver = _driver()
+    context = pw.browser.contexts[0]
+
+    with driver.sign_in_pass(lambda host: False):
+        driver.abandon()
+
+    assert context.unrouted == []  # no call is made on a connection that stopped answering
+
+
+def test_a_sign_in_pass_on_a_live_connection_still_unroutes() -> None:
+    pw, driver = _driver()
+    context = pw.browser.contexts[0]
+
+    with driver.sign_in_pass(lambda host: False):
+        pass
+
+    assert len(context.unrouted) == 1
+
+
+def test_abandoning_makes_the_connection_refuse_further_use_and_close_skip_the_teardown() -> None:
+    pw, driver = _driver()
+    context = pw.browser.contexts[0]
+
+    driver.abandon()
+    with pytest.raises(BrowserActionError, match="stopped answering"):
+        driver.read_text()
+    driver.close()
+
+    assert pw.browser.close_calls == 0
+    assert context.unrouted == []
+
+
 def test_the_safety_net_is_installed_once_and_released_on_detach() -> None:
     pw, driver = _driver()
     driver.block_form_submission()
