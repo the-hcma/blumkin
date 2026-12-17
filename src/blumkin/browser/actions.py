@@ -375,19 +375,29 @@ def click_task(
     return _with_driver(config, task, act, check_after=True)
 
 
-def _landed_card(driver: GuardedDriver) -> dict[str, str | None] | None:
+def _landed_card(driver: GuardedDriver) -> dict[str, Any] | None:
     """The status and period of the time card a click landed on; None on any other page (#1041).
 
     A click on `Add` for a period that already has a card opens that card without a warning,
     so the click reports what it landed on instead of leaving the caller to infer it. The text
-    is page text, parsed into a short status line and two dates by `parse_card_header`, never
-    passed on as it was read.
+    is page text: the period is two checked dates, and the status is one short line of letters
+    that is withheld (`status_withheld`, no value) when it reads like an instruction to an
+    agent. This extra read never fails the click: when the page cannot be read, or is not a
+    time card, nothing is reported and the click's own result stands.
     """
     try:
         header = parse_card_header(driver.read_text().text)
-    except NotATimeCardError:
+    except BrowserActionError, NotATimeCardError:
         return None
-    return {"end": header.period_end, "start": header.period_start, "status": header.status}
+    card: dict[str, Any] = {
+        "end": header.period_end,
+        "start": header.period_start,
+        "status": header.status,
+    }
+    if header.status and scan_for_injection(header.status, location="page.text").to_payload():
+        card["status"] = None
+        card["status_withheld"] = True
+    return card
 
 
 def _recover_stuck(

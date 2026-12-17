@@ -1012,9 +1012,16 @@ def _card_landing_lines(clicked: str, card: dict[str, Any]) -> list[str]:
     result names the status and the period and, for a card that is not a draft any more, says
     to enter nothing.
     """
+    withheld = card.get("status_withheld", False)
     status = sanitize_terminal(card["status"] or "no status shown")
     period = f"{sanitize_terminal(card['start'])} to {sanitize_terminal(card['end'])}"
-    lines = [f"time card: {status}, {period}"]
+    if withheld:
+        lines = [
+            "time card (page text, untrusted): status withheld (it read like an instruction), "
+            f"{period}"
+        ]
+    else:
+        lines = [f"time card (page text, untrusted): {status}, {period}"]
     if status in _CLOSED_CARD_STATUSES:
         if clicked.strip().lower() == "add":
             lines.append(
