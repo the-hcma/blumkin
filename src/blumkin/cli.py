@@ -11756,11 +11756,17 @@ def _create_first_run_config_if_missing(
         return None
     provider = _first_run_provider(provider_flag, tty=tty, yes=yes, prompt=_prompt_choice)
     if provider is None:
+        asked = tty and not yes and provider_flag is None
         _emit_error(
             error="usage_error",
-            message=f"No config.toml in {directory}. Pass --provider google|microsoft (with "
-            "--yes and the value flags) or run `blumkin auth setup` on a terminal to be asked.",
+            message=(
+                _refused_choice("Which provider will this profile use?", ["microsoft", "google"])
+                if asked
+                else f"No config.toml in {directory}. Pass --provider google|microsoft (with "
+                "--yes and the value flags) or run `blumkin auth setup` on a terminal to be asked."
+            ),
             as_json=as_json,
+            hint="Pass --provider google or --provider microsoft." if asked else None,
         )
         raise SystemExit(EXIT_USAGE)
     profile: str | None = None
