@@ -1087,6 +1087,11 @@ def _private_value(
     return click.prompt(prompt, hide_input=True, default="", show_default=False, err=True)
 
 
+def _refused_choice(question: str, choices: Sequence[str]) -> str:
+    """The sentence for a choice question that got no valid answer."""
+    return f"No valid answer to {question.rstrip(' ?:.')!r}: pick one of {', '.join(choices)}."
+
+
 def _rehome_message(exc: BaseException, private: bool) -> str:
     """A rehome failure's text; a private run names the kind of failure, never a path or amount."""
     if not private:
@@ -1539,6 +1544,23 @@ def _as_json(ctx: click.Context, as_json_flag: bool) -> bool:
     return value
 
 
+def _ask_choice(
+    question: str, choices: Sequence[str], *, default: str, err: bool = False
+) -> str | None:
+    """One of `choices` through the shared dialog (issue #1028): Enter takes the default.
+
+    Ctrl+C or a closed input aborts the command (`click.Abort`). None means three answers named
+    no choice: each caller reports that in its own error format (`_refused_choice` words it), so
+    a later step never runs on a guess.
+    """
+
+    def ask(prompt: str) -> str:
+        return click.prompt(prompt, default="", show_default=False, prompt_suffix="", err=err)
+
+    enabled = dialog.color_enabled(sys.stderr if err else sys.stdout)
+    return dialog.choose(ask, question, choices, default=default, enabled=enabled)
+
+
 def _ask_yes_no(question: str, *, default: bool = False, err: bool = False) -> bool:
     """A yes/no question through the shared dialog (issue #1028): Enter takes the default.
 
@@ -1709,6 +1731,13 @@ def _print_version(ctx: click.Context, _param: click.Parameter, value: bool) -> 
     if note:
         click.echo(f"note: {note}")
     ctx.exit()
+
+
+def _prompt_choice(
+    question: str, *, type: click.Choice, default: str, err: bool = False
+) -> str | None:
+    """`click.prompt(question, type=click.Choice(...), default=...)` through `_ask_choice`."""
+    return _ask_choice(question, list(type.choices), default=default, err=err)
 
 
 def _provider_config_hint(message: str) -> str | None:
@@ -3046,12 +3075,14 @@ def _collect_microsoft_setup(
     if not account_type:
         if not interactive:
             raise ProviderConfigError("--account-type is required with --yes.")
-        account_type = click.prompt(
+        account_type = _ask_choice(
             "Account type",
-            type=click.Choice(sorted(ACCOUNT_TYPES)),
+            sorted(ACCOUNT_TYPES),
             default=cfg.account_type,
             err=as_json,
         )
+        if account_type is None:
+            raise ProviderConfigError(_refused_choice("Account type", sorted(ACCOUNT_TYPES)))
     if not tenant_id:
         if not interactive:
             raise ProviderConfigError("--tenant-id is required with --yes.")
@@ -11723,13 +11754,19 @@ def _create_first_run_config_if_missing(
     directory = config_dir()
     if (directory / "config.toml").exists():
         return None
-    provider = _first_run_provider(provider_flag, tty=tty, yes=yes, prompt=click.prompt)
+    provider = _first_run_provider(provider_flag, tty=tty, yes=yes, prompt=_prompt_choice)
     if provider is None:
+        asked = tty and not yes and provider_flag is None
         _emit_error(
             error="usage_error",
-            message=f"No config.toml in {directory}. Pass --provider google|microsoft (with "
-            "--yes and the value flags) or run `blumkin auth setup` on a terminal to be asked.",
+            message=(
+                _refused_choice("Which provider will this profile use?", ["microsoft", "google"])
+                if asked
+                else f"No config.toml in {directory}. Pass --provider google|microsoft (with "
+                "--yes and the value flags) or run `blumkin auth setup` on a terminal to be asked."
+            ),
             as_json=as_json,
+            hint="Pass --provider google or --provider microsoft." if asked else None,
         )
         raise SystemExit(EXIT_USAGE)
     profile: str | None = None
@@ -11751,19 +11788,18 @@ def _create_first_run_config_if_missing(
 
 
 def _first_run_provider(
-    flag: str | None, *, tty: bool, yes: bool, prompt: Callable[..., str]
+    flag: str | None, *, tty: bool, yes: bool, prompt: Callable[..., str | None]
 ) -> str | None:
     """The provider for a new config: the flag, else asked on a terminal, else None."""
     if flag is not None:
         return flag
     if tty and not yes:
-        return str(
-            prompt(
-                "Which provider will this profile use?",
-                type=click.Choice(["microsoft", "google"]),
-                default="microsoft",
-            )
+        picked = prompt(
+            "Which provider will this profile use?",
+            type=click.Choice(["microsoft", "google"]),
+            default="microsoft",
         )
+        return None if picked is None else str(picked)
     return None
 
 
@@ -11863,11 +11899,19 @@ def mcp_install_cmd(
                 hint="Pass --scope user or --scope project.",
             )
             raise SystemExit(EXIT_USAGE)
-        scope = click.prompt(
+        scope = _ask_choice(
             "Scope (user = every repo, project = this directory)",
-            type=click.Choice(["user", "project"]),
+            ["user", "project"],
             default="user",
         )
+        if scope is None:
+            _emit_error(
+                error="usage_error",
+                message=_refused_choice("Scope", ["user", "project"]),
+                as_json=as_json,
+                hint="Pass --scope user or --scope project.",
+            )
+            raise SystemExit(EXIT_USAGE)
 
     if profile is None and isinstance(ctx.obj, dict):
         raw = ctx.obj.get("profile")
@@ -11875,7 +11919,7 @@ def mcp_install_cmd(
             profile = raw.strip()
 
     if interactive and not (read_only or only or profile):
-        read_only = click.confirm("Restrict to read-only (non-mutating) tools?", default=False)
+        read_only = _ask_yes_no("Restrict to read-only (non-mutating) tools?", default=False)
         raw_only = click.prompt(
             "Limit to skill families (space-separated prefixes, blank = all)",
             default="",

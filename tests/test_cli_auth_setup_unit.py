@@ -328,3 +328,26 @@ def test_auth_setup_google_from_file_flags_override_endpoints(tmp_path: Path, mo
     assert written.google_auth_uri == "https://file.example/auth"
     assert written.google_token_uri == "https://file.example/token"
     assert written.google_redirect_uris == ("http://localhost",)
+
+
+def test_auth_setup_microsoft_wrong_account_type_answers_are_a_setup_error(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Three answers that name no account type end the setup with its own error, not a guess."""
+    import click
+
+    _configure(tmp_path, monkeypatch, provider="microsoft")
+    monkeypatch.setattr(secret_store, "_keyring_module", lambda: _FakeKeyring())
+    monkeypatch.setattr(cli_module, "_stdio_is_tty", lambda: True)
+    answers = iter(["12345678-1234-1234-1234-123456789012"])
+
+    def prompt(text: str, **_: object) -> str:
+        return next(answers, "nope")
+
+    monkeypatch.setattr(click, "prompt", prompt)
+
+    result = CliRunner().invoke(main, ["auth", "setup"])
+
+    assert result.exit_code != EXIT_SUCCESS, result.output
+    assert "No valid answer to 'Account type'" in result.output
+    assert "Traceback" not in result.output

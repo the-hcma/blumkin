@@ -42,6 +42,37 @@ _CODES = {
 _TONE_COLOUR = {"change": "cyan", "danger": "red", "warn": "yellow"}
 
 
+def choose(
+    ask: Callable[[str], str],
+    question: str,
+    choices: Sequence[str],
+    *,
+    default: str,
+    enabled: bool | None = None,
+) -> str | None:
+    """Ask for one of `choices`; Enter takes `default`, end of input or no valid answer is None.
+
+    The choices are listed with the default in bold, as `(microsoft/google)
+    [microsoft]`. An answer is matched without regard to case, and an unambiguous prefix is
+    enough (`g` for `google`). A muddled answer is asked again (`YES_NO_ATTEMPTS` times in all).
+    """
+    if default not in choices:
+        raise ValueError(f"default {default!r} is not one of {list(choices)}")
+    on = color_enabled() if enabled is None else enabled
+    options = "/".join(choices)
+    hint = f"({options}) [{paint(default, 'bold', 'green', enabled=on)}]"
+    prompt = f"{paint(question, 'bold', enabled=on)} {hint}: "
+    for attempt in range(YES_NO_ATTEMPTS):
+        try:
+            answer = ask(prompt if attempt == 0 else f"Please pick one of {options} {hint}: ")
+        except EOFError:
+            return None
+        matched = _match_choice(answer, choices, default)
+        if matched is not None:
+            return matched
+    return None
+
+
 def color_enabled(stream: TextIO | None = None) -> bool:
     """Whether colour may be used on `stream` (stderr, where the prompts go, by default)."""
     mode = os.environ.get("BLUMKIN_COLOR", "auto").strip().lower()
@@ -166,6 +197,18 @@ def yes_no_hint(*, default: bool) -> str:
 def _emphasise_default(hint: str, default: bool) -> str:
     letter = "Y" if default else "N"
     return hint.replace(letter, paint(letter, "bold", "green" if default else "red", enabled=True))
+
+
+def _match_choice(answer: str, choices: Sequence[str], default: str) -> str | None:
+    """The choice `answer` names: blank is the default, else an exact or unique-prefix match."""
+    typed = _one_line(answer).strip().casefold()
+    if not typed:
+        return default
+    for choice in choices:
+        if choice.casefold() == typed:
+            return choice
+    starting = [choice for choice in choices if choice.casefold().startswith(typed)]
+    return starting[0] if len(starting) == 1 else None
 
 
 def _one_line(text: str) -> str:

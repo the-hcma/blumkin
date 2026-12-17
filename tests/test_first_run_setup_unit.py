@@ -256,3 +256,28 @@ def test_an_explicit_profile_flag_wins_over_the_environment_variable(
     )
     assert result.exit_code == EXIT_SUCCESS, result.output
     assert "[profiles.home]" in (fresh_dir / "config.toml").read_text()
+
+
+def test_a_refused_provider_choice_is_not_reported_as_a_missing_terminal() -> None:
+    def refuse(text: str, **kwargs: Any) -> None:
+        return None
+
+    resolve = cli_module._first_run_provider
+    assert resolve(None, tty=True, yes=False, prompt=refuse) is None
+
+
+def test_three_wrong_provider_answers_say_so_instead_of_asking_for_a_terminal(
+    fresh_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import click
+
+    monkeypatch.setattr(cli_module, "_stdio_is_tty", lambda: True)
+    monkeypatch.setattr(click, "prompt", lambda *a, **k: "nope")
+
+    result = CliRunner().invoke(main, ["auth", "setup", "--json"])
+
+    assert result.exit_code == EXIT_USAGE, result.output
+    message = json.loads(result.output)["message"]
+    assert "No valid answer to 'Which provider will this profile use'" in message
+    assert "on a terminal" not in message
+    assert not fresh_dir.exists()
