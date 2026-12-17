@@ -10,13 +10,19 @@ import json
 import os
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from click.testing import CliRunner
 
 from blumkin.browser.profiles import BrowserSession, create_profile, write_session
-from blumkin.browser.window import WindowRaiseError, raise_window, window_title
+from blumkin.browser.window import (
+    WindowRaiseError,
+    accessibility_trusted,
+    raise_window,
+    window_title,
+)
 from blumkin.cli import main
 from blumkin.exit_codes import EXIT_NOT_FOUND, EXIT_OTHER, EXIT_SUCCESS
 
@@ -632,3 +638,37 @@ def test_the_full_window_title_is_not_cut() -> None:
 
     assert len(window_title(4242, full=True, platform="darwin", run=run) or "") == 300
     assert len(window_title(4242, platform="darwin", run=run) or "") == 200
+
+
+class _Probe:
+    def __init__(self, stdout: str = "", returncode: int = 0, raises: Exception | None = None):
+        self.stdout, self.returncode, self.raises = stdout, returncode, raises
+        self.calls: list[list[str]] = []
+
+    def __call__(self, command: list[str], **_: object) -> Any:
+        self.calls.append(command)
+        if self.raises is not None:
+            raise self.raises
+        return SimpleNamespace(stdout=self.stdout, stderr="", returncode=self.returncode)
+
+
+@pytest.mark.parametrize(
+    ("stdout", "expected"), [("true\n", True), ("false\n", False), ("maybe\n", None), ("", None)]
+)
+def test_accessibility_trusted_reads_the_answer(stdout: str, expected: bool | None) -> None:
+    assert accessibility_trusted(platform="darwin", run=_Probe(stdout)) is expected
+
+
+def test_accessibility_trusted_is_unknown_off_macos_and_when_the_probe_fails() -> None:
+    probe = _Probe("true")
+
+    assert accessibility_trusted(platform="linux", run=probe) is None
+    assert probe.calls == []  # nothing is run off macOS
+    assert accessibility_trusted(platform="darwin", run=_Probe("true", returncode=1)) is None
+    assert accessibility_trusted(platform="darwin", run=_Probe(raises=FileNotFoundError())) is None
+    assert (
+        accessibility_trusted(
+            platform="darwin", run=_Probe(raises=subprocess.TimeoutExpired("osascript", 1))
+        )
+        is None
+    )

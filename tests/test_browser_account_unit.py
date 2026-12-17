@@ -467,3 +467,47 @@ def test_model_check_screenshot_and_recording_also_refuse_an_unsigned_profile(
         capture._attach_for_capture(setup, "t")
     with pytest.raises(Exception, match="signed in to me@example.com"):
         recording.clip_recording(setup, "t", seconds=1.0, masks=(), fmt="gif")
+
+
+def _doctor_warnings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, trusted: bool | None, tasks: bool
+) -> list[str]:
+    from unittest.mock import MagicMock, patch
+
+    from click.testing import CliRunner
+
+    from blumkin import cli
+    from blumkin.cli import main
+
+    if tasks:
+        _config(tmp_path, monkeypatch, 'form_url = "https://example.com/x"')
+    provider = MagicMock()
+    provider.auth_status.return_value = {
+        "client_id_configured": True,
+        "token_cache": True,
+        "auth_record": True,
+        "requested_scopes": [],
+    }
+    provider.account_email.return_value = ""
+    monkeypatch.setattr(cli, "macos_keychain_missing", lambda cfg: False)
+    monkeypatch.setattr(cli, "accessibility_trusted", lambda: trusted)
+    with patch("blumkin.cli._workspace", return_value=provider):
+        result = CliRunner().invoke(main, ["doctor", "--json"])
+    return json.loads(result.stdout)["warnings"]
+
+
+def test_doctor_warns_when_browser_tasks_exist_but_the_terminal_has_no_accessibility(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    warnings = _doctor_warnings(tmp_path, monkeypatch, trusted=False, tasks=True)
+
+    assert any("Accessibility" in w and "browser launch" in w for w in warnings)
+
+
+@pytest.mark.parametrize(("trusted", "tasks"), [(True, True), (None, True), (False, False)])
+def test_doctor_is_quiet_about_accessibility_when_granted_unknown_or_unused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trusted: bool | None, tasks: bool
+) -> None:
+    warnings = _doctor_warnings(tmp_path, monkeypatch, trusted=trusted, tasks=tasks)
+
+    assert not any("Accessibility" in w for w in warnings)
