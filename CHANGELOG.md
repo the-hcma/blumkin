@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.27.0](https://github.com/the-hcma/blumkin/compare/blumkin-v1.26.0...blumkin-v1.27.0) (2026-12-17)
+
+
+### Features
+
+* **doctor:** warn when the terminal lacks the Accessibility permissi… ([#1031](https://github.com/the-hcma/blumkin/issues/1031)) ([bee71b2](https://github.com/the-hcma/blumkin/commit/bee71b224b5a66d3a1a2845c378c54897b8b76d9))
+* **skills:** an offline evaluation of flat, indexed and skills-only … ([#1024](https://github.com/the-hcma/blumkin/issues/1024)) ([9869f12](https://github.com/the-hcma/blumkin/commit/9869f124746e9d983346a2401ab7d4c85a34762b))
+* **skills:** live runs of a model on the setup tasks, scored, with a… ([#1039](https://github.com/the-hcma/blumkin/issues/1039)) ([e2dba7c](https://github.com/the-hcma/blumkin/commit/e2dba7cc94ea4cd474e5770e19f764acea3204c5))
+* **ux:** choice prompts show their options and the default, and take… ([#1037](https://github.com/the-hcma/blumkin/issues/1037)) ([db66b11](https://github.com/the-hcma/blumkin/commit/db66b11ca04b11db7328aa85d3f57fdf2d7a519d))
+* **ux:** one dialog module for confirmations, with colour and a mark… ([#1033](https://github.com/the-hcma/blumkin/issues/1033)) ([dd91446](https://github.com/the-hcma/blumkin/commit/dd914461c09fa048a54ff879be19291464a8a8cb))
+
+
+### Bug Fixes
+
+* **receipts:** a date on the total line is not a minus sign, and a la… ([#1022](https://github.com/the-hcma/blumkin/issues/1022)) ([9532598](https://github.com/the-hcma/blumkin/commit/9532598e32a95ee895bd34fe313e742ff97b38d8))
+* **secrets:** an ambiguous vault title says the id must be added to onepassword_vaults ([#1026](https://github.com/the-hcma/blumkin/issues/1026)) ([#1029](https://github.com/the-hcma/blumkin/issues/1029)) ([5d1e658](https://github.com/the-hcma/blumkin/commit/5d1e6586805a045c1c92060d9d12aaf46c8abbb6))
+
+
+### Documentation
+
+* every command option is named in a skill or guide, backlog emptied ([#1035](https://github.com/the-hcma/blumkin/issues/1035)) ([599c36e](https://github.com/the-hcma/blumkin/commit/599c36eacf648cd40eb354a18aac25488a339e8a))
+* **skills:** say which domains have no MCP tool and run through the … ([#1032](https://github.com/the-hcma/blumkin/issues/1032)) ([eff26d3](https://github.com/the-hcma/blumkin/commit/eff26d39ad7f51b9b6629a19d31b1184f444db91))
+
 ## [1.26.0](https://github.com/the-hcma/blumkin/compare/blumkin-v1.25.0...blumkin-v1.26.0) (2026-12-16)
 
 
