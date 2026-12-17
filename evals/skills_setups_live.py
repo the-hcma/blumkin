@@ -51,6 +51,9 @@ SKILLS_ONLY_INSTRUCTION = (
 
 
 def main(argv: list[str]) -> int:
+    if "--help" in argv or "-h" in argv:  # before anything that could start a paid model run
+        print((__doc__ or "").strip())
+        return 0
     if "--serve" in argv:
         return serve(argv[argv.index("--serve") + 1])
     model = argv[argv.index("--model") + 1] if "--model" in argv else "sonnet"
@@ -128,6 +131,7 @@ def serve(setup: str) -> int:
         _index_tools,
         _profiles_list_tool,
         _search_result,
+        _with_index,
         build_tools,
         serve_streams,
     )
@@ -176,8 +180,20 @@ def serve(setup: str) -> int:
             json.dumps({"ok": True, "note": "recorded by the evaluation, nothing was run"})
         )
 
+    # The real server tells an indexed client how to use the index (the domains and the search,
+    # describe, call steps) in its initialization instructions: keep that, so the indexed runs
+    # measure the shipped setup. With no profiles configured it has no other instructions.
+    instructions = (
+        _with_index(None, list(skills.values()), lambda text: text)
+        if (setup == "indexed")
+        else None
+    )
     server = Server(
-        "blumkin-eval", version="0", on_list_tools=on_list_tools, on_call_tool=on_call_tool
+        "blumkin-eval",
+        version="0",
+        instructions=instructions,
+        on_list_tools=on_list_tools,
+        on_call_tool=on_call_tool,
     )
 
     async def run() -> None:

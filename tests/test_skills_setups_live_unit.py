@@ -320,3 +320,55 @@ def test_claude_runs_bare_from_an_empty_directory(monkeypatch: pytest.MonkeyPatc
     assert command[command.index("--setting-sources") + 1] == ""  # no user or project settings
     assert seen["empty"] is True
     assert Path(str(seen["cwd"])).resolve() != Path.cwd().resolve()
+
+
+def test_help_prints_usage_and_starts_no_model_run(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    def no_run(**kwargs: object) -> list[dict]:
+        raise AssertionError("--help must not start a model run")
+
+    monkeypatch.setattr(live, "evaluate", no_run)
+
+    for flag in ("--help", "-h"):
+        assert live.main([flag]) == 0
+        assert "Live runs of a model" in capsys.readouterr().out
+
+
+def test_the_indexed_stub_gives_the_index_instructions_the_real_server_gives(
+    tmp_path: Path,
+) -> None:
+    def instructions(setup: str) -> str | None:
+        server = subprocess.Popen(
+            [sys.executable, str(_PATH), "--serve", setup],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            env={**os.environ, "BLUMKIN_EVAL_RECORD": str(tmp_path / "c.jsonl")},
+        )
+        assert server.stdin is not None and server.stdout is not None
+        try:
+            server.stdin.write(
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "initialize",
+                        "params": {
+                            "protocolVersion": "2025-06-18",
+                            "capabilities": {},
+                            "clientInfo": {"name": "t", "version": "0"},
+                        },
+                    }
+                )
+                + "\n"
+            )
+            server.stdin.flush()
+            return json.loads(server.stdout.readline())["result"].get("instructions")
+        finally:
+            server.stdin.close()
+            server.wait(timeout=30)
+
+    indexed = instructions("indexed")
+    assert indexed is not None
+    assert "Skills are indexed" in indexed and "skills.search" in indexed and "mail (" in indexed
+    assert instructions("flat") is None
