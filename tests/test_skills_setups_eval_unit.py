@@ -165,3 +165,35 @@ def test_the_module_keeps_public_then_private_names_in_order() -> None:
     private = [n for n in names if n.startswith("_")]
 
     assert names == sorted(public) + sorted(private)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "blumkin --profile work chat react --id X --emoji like",
+        "blumkin --profile=work chat react --id X",
+        'blumkin --profile "my work" chat react --id X',
+        "blumkin --json chat react --id X",
+        "blumkin --tz America/New_York chat react --id X",
+    ],
+)
+def test_root_options_before_a_cli_command_do_not_hide_the_skill(call: str) -> None:
+    result = evals.score_run({"accept": ["chat.react"]}, [call])
+
+    assert (result["first_choice"], result["reached"], result["wrong_choices"]) == (
+        "chat.react",
+        True,
+        0,
+    )
+
+
+def test_the_cli_profile_lookup_is_a_turn_not_a_choice() -> None:
+    result = evals.score_run(
+        {"accept": ["chat.react"]}, ["blumkin profiles list --json", "blumkin chat react --id X"]
+    )
+
+    assert (result["first_choice"], result["wrong_choices"], result["turns"]) == (
+        "chat.react",
+        0,
+        2,
+    )

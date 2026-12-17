@@ -12,10 +12,14 @@ Token counts are estimated as characters divided by four, the same rough rule fo
 from __future__ import annotations
 
 import json
+import shlex
 import sys
 from pathlib import Path
 from typing import Any
 
+import click
+
+from blumkin.cli import main as cli_main
 from blumkin.mcp_server import (
     _INDEX_TOOLS,
     _describe_result,
@@ -186,10 +190,30 @@ def _result_tokens(result: Any) -> int:
 
 
 def _skill_id_of(call: str) -> str:
-    """The skill id a recorded call names: `skills.call:ID`, a CLI command or an id."""
+    """The skill id a recorded call names: `skills.call:ID`, a CLI command or an id.
+
+    A CLI command may start with root options (`blumkin --profile work chat react ...`): they
+    and their values are skipped before the command words are matched.
+    """
     call = call.strip().removeprefix("skills.call:")
-    words = call.removeprefix("blumkin ").split()
+    try:
+        words = shlex.split(call)
+    except ValueError:
+        words = call.split()
+    if not words or words[0] != "blumkin":
+        return call
+    words = words[1:]
+    options = {
+        spelling: 0 if param.is_flag else param.nargs
+        for param in cli_main.params
+        if isinstance(param, click.Option)
+        for spelling in (*param.opts, *param.secondary_opts)
+    }
+    while words and words[0].startswith("-"):
+        flag, equals, _ = words[0].partition("=")
+        words = words[1 + (0 if equals else options.get(flag, 0)) :]
     by_cli = {tuple(s["cli"][1:]): s["id"] for s in skills_catalog()["skills"]}
+    by_cli[("profiles", "list")] = "profiles.list"  # the CLI form of the MCP lookup tool
     for size in range(len(words), 0, -1):  # the longest command words, flags and values after
         if tuple(words[:size]) in by_cli:
             return by_cli[tuple(words[:size])]
