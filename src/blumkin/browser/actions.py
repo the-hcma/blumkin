@@ -367,9 +367,49 @@ def click_task(
                 payload["reloaded"] = reloads
 
             payload.update(_settled_report(driver, expect_heading, on_allowed_host))
+            card = _landed_card(driver, on_allowed_host)
+            if card is not None:
+                payload["card"] = card
         return payload
 
     return _with_driver(config, task, act, check_after=True)
+
+
+def _landed_card(
+    driver: GuardedDriver, on_allowed_host: Callable[[str], None]
+) -> dict[str, Any] | None:
+    """The status and period of the time card a click landed on; None on any other page (#1041).
+
+    A click on `Add` for a period that already has a card opens that card without a warning,
+    so the click reports what it landed on instead of leaving the caller to infer it. The text
+    is page text: the period is two checked dates, and the status is one short line of letters
+    that is withheld (`status_withheld`, no value) when it reads like an instruction to an
+    agent. This extra read never fails the click: when the page cannot be read, is not a time
+    card, or is not the document the click's host check approved, nothing is reported and the
+    click's own result stands. The address must be the same before and after the read and on
+    a host the task may use, so the text cannot come from a page that was passed through while
+    it was read.
+    """
+    before = driver.url
+    try:
+        on_allowed_host(before)
+        text = driver.read_text().text
+        after = driver.url
+        on_allowed_host(after)
+        header = parse_card_header(text)
+    except BrowserActionError, NotATimeCardError:
+        return None
+    if after != before:
+        return None
+    card: dict[str, Any] = {
+        "end": header.period_end,
+        "start": header.period_start,
+        "status": header.status,
+    }
+    if header.status and scan_for_injection(header.status, location="page.text").to_payload():
+        card["status"] = None
+        card["status_withheld"] = True
+    return card
 
 
 def _recover_stuck(

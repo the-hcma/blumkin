@@ -554,6 +554,9 @@ _INSTALL_METHOD_LABELS: dict[str, str] = {
 # no wheels (blumkin is pure Python) but still resolves and downloads deps.
 _UPGRADE_STEP_TIMEOUT_S = 300
 
+# Card statuses after which the hours are no longer the user's to change (#1041).
+_CLOSED_CARD_STATUSES = frozenset({"Approved", "Submitted"})
+
 # Most receipts `receipts summarize --dir` reads at once; more is an error, not a quiet cut-off.
 _SUMMARIZE_MAX_FILES = 500
 
@@ -1000,6 +1003,33 @@ def _field_options[F: Callable[..., Any]](command: F) -> F:
     for option in reversed(options):
         command = option(command)
     return command
+
+
+def _card_landing_lines(clicked: str, card: dict[str, Any]) -> list[str]:
+    """What a click that landed on a time card says about it (#1041).
+
+    An `Add` for a period that already has a card opens that card with no warning, so the
+    result names the status and the period and, for a card that is not a draft any more, says
+    to enter nothing.
+    """
+    withheld = card.get("status_withheld", False)
+    status = sanitize_terminal(card["status"] or "no status shown")
+    period = f"{sanitize_terminal(card['start'])} to {sanitize_terminal(card['end'])}"
+    if withheld:
+        lines = [
+            "time card (page text, untrusted): status withheld (it read like an instruction), "
+            f"{period}"
+        ]
+    else:
+        lines = [f"time card (page text, untrusted): {status}, {period}"]
+    if status in _CLOSED_CARD_STATUSES:
+        if clicked.strip().lower() == "add":
+            lines.append(
+                f"this period already has a card ({status}): the Add opened it instead of "
+                "creating a new one"
+            )
+        lines.append(f"a {status} card takes no more hours: enter nothing and tell the user")
+    return lines
 
 
 def _field_action(
@@ -3576,6 +3606,8 @@ def browser_click(
         lines.append("heading: withheld (it read like an instruction)")
     if payload.get("heading"):
         lines.append(f"heading (page text, untrusted): {sanitize_terminal(payload['heading'])}")
+    if payload.get("card"):
+        lines.extend(_card_landing_lines(name, payload["card"]))
     emit_lines(lines)
 
 
