@@ -231,12 +231,14 @@ def _skills_only(task: dict[str, Any], model: str) -> list[str]:
     # Only fenced code blocks, as asked: a prose line that starts with "blumkin" is not a command.
     blocks = re.findall(r"```[^\n]*\n(.*?)```", reply, re.DOTALL)
     lines = [
-        line
+        line.strip()
         for block in blocks
-        for line in block.splitlines()
+        for line in re.sub(
+            r"[ \t]*\\[ \t]*\n\s*", " ", block
+        ).splitlines()  # a `\` continues a command
         if line.strip().startswith("blumkin")
     ]
-    return [line.strip().rstrip("\\").strip() for line in lines]
+    return lines
 
 
 if __name__ == "__main__":

@@ -132,6 +132,18 @@ def test_a_skills_only_reply_is_read_as_the_command_lines_in_it(
     ]
 
 
+def test_a_command_continued_with_a_backslash_is_one_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reply = "```\nblumkin calendar suggest \\\n  --with a@example.com \\\n  --json\n```"
+    monkeypatch.setattr(live, "_claude", lambda *a, **k: reply)
+    task = {"skill_file": "blumkin-calendar", "prompt": "Find a time."}
+
+    assert live._skills_only(task, "sonnet") == [
+        "blumkin calendar suggest --with a@example.com --json"
+    ]
+
+
 def test_the_model_runs_only_against_the_recording_stub_with_no_built_in_tools(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
