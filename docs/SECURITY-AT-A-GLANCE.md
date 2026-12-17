@@ -62,7 +62,7 @@ None of this is enforced by blumkin's code - it is Entra-side configuration on t
 
 - **No command prints a value.** `secret run` resolves references in memory, sets them only in that one command's environment and masks them (and their JSON-escaped and percent-encoded forms) in its output; a value the command transforms or sends elsewhere is not caught.
 - **Humans only for `put`, `copy` and `share`.** They need a real terminal and refuse an agent with `human_required`; a determined program can still allocate a pseudo-terminal, so the real protection is what an agent is allowed to run at all. None of the `secret` commands is a skill or an MCP tool, so a value does not pass through a model.
-- **Vaults are an allow-list.** `put` and `share` need the vault in `onepassword_vaults`; an empty list refuses every write. A share link is a capability, shown on the terminal only (never as JSON, in a log or on the clipboard).
+- **Vaults are an allow-list.** `put` and `share` need the vault in `onepassword_vaults`; an empty list refuses every write, and when two vaults share a title the id (not the title) must be listed and passed in the command. A share link is a capability, shown on the terminal only (never as JSON, in a log or on the clipboard).
 - **Credentials stay out of config.** A service-account token comes only from the environment, and the Users API client id and secret from the environment or the keychain, never from `config.toml`, an argument or `--json`.
 
 ## Outbound messages
