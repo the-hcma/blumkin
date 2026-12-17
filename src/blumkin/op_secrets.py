@@ -1640,9 +1640,9 @@ async def _resolve_vault(client: Any, vault: str) -> tuple[str, str]:
             KIND_USAGE,
             f"{len(matches)} visible vaults are titled {vault!r}.",
             hint=(
-                f"Use one vault id instead of the title: {ids}. To write to it with `secret put`, "
-                "also add that id to `onepassword_vaults` in config.toml: a listed title cannot "
-                "allow a write to either vault."
+                f"Use one vault id instead of the title: {ids}. To write to it (`secret put` or "
+                "`secret share`), also add that id to `onepassword_vaults` in config.toml: a listed "
+                "title cannot allow a write to either vault."
             ),
         )
     if matches:

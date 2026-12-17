@@ -188,7 +188,7 @@ token_reverify_after = "24h"   # 30m, 24h, 7d, 1w; 0 / "never" disables agent-mo
 onepassword_account = "<1Password desktop account name>"   # optional, for `secret` (see 1Password secrets)
 onepassword_users_account_id = "<26-character account id>"   # optional, for `onepassword users`
 onepassword_users_base_url = "https://api.1password.com"      # optional, the account's region host
-onepassword_vaults = ["<vault title or id>"]               # optional allow-list for `secret put` and `secret share`; none = deny all
+onepassword_vaults = ["<vault title or id>"]               # optional allow-list for `secret put` and `secret share`; none = deny all; when two vaults share a title, list the vault id instead and pass that id in the command
 
 [profiles.personal]
 provider = "google"
