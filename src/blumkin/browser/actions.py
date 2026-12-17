@@ -367,9 +367,27 @@ def click_task(
                 payload["reloaded"] = reloads
 
             payload.update(_settled_report(driver, expect_heading, on_allowed_host))
+            card = _landed_card(driver)
+            if card is not None:
+                payload["card"] = card
         return payload
 
     return _with_driver(config, task, act, check_after=True)
+
+
+def _landed_card(driver: GuardedDriver) -> dict[str, str | None] | None:
+    """The status and period of the time card a click landed on; None on any other page (#1041).
+
+    A click on `Add` for a period that already has a card opens that card without a warning,
+    so the click reports what it landed on instead of leaving the caller to infer it. The text
+    is page text, parsed into a short status line and two dates by `parse_card_header`, never
+    passed on as it was read.
+    """
+    try:
+        header = parse_card_header(driver.read_text().text)
+    except NotATimeCardError:
+        return None
+    return {"end": header.period_end, "start": header.period_start, "status": header.status}
 
 
 def _recover_stuck(

@@ -7468,6 +7468,36 @@ def test_card_reports_status_period_total_and_rows(raw: _Raw) -> None:
     assert payload["rows_total_hours"] == 12.5
 
 
+def test_click_that_lands_on_a_time_card_reports_its_status(raw: _Raw) -> None:
+    _show_card(raw, status="Saved")
+    raw.headings = ("Time Card",)
+
+    payload = _json(_run("browser", "click", "time-sheet", "Save", "--json"))
+
+    assert payload["card"] == {"end": "12/02/2026", "start": "11/30/2026", "status": "Saved"}
+
+
+def test_an_add_that_lands_on_a_submitted_card_says_the_period_already_has_one(
+    raw: _Raw,
+) -> None:
+    _show_card(raw, status="Submitted")
+    raw.headings = ("Time Card",)
+
+    result = _run_text("browser", "click", "time-sheet", "Add")
+
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    assert "this period already has a card" in result.output
+    assert "Submitted" in result.output
+    assert "11/30/2026 to 12/02/2026" in result.output
+    assert "enter nothing" in result.output
+
+
+def test_a_click_that_does_not_land_on_a_time_card_reports_no_card(raw: _Raw) -> None:
+    payload = _json(_run("browser", "click", "expense-report", "Add line", "--json"))
+
+    assert "card" not in payload
+
+
 def test_card_tells_submitted_from_saved(raw: _Raw) -> None:
     _show_card(raw, status="Submitted")
 
