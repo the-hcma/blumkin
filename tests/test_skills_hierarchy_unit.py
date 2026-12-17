@@ -62,3 +62,23 @@ def test_the_personal_install_steps_take_every_domain_skill() -> None:
     guide = (_ROOT / "docs" / "agent-integration.md").read_text(encoding="utf-8")
     section = guide.split("### Personal skill (any repo)", 1)[1].split("\n---\n", 1)[0]
     assert "blumkin*" in section
+
+
+_CLI_ONLY = ("browser", "receipts", "secret", "onepassword", "loop")
+
+
+def test_the_index_and_the_integration_guide_name_the_domains_with_no_mcp_tool() -> None:
+    index = (_SKILLS / "blumkin" / "SKILL.md").read_text(encoding="utf-8")
+    guide = (_ROOT / "docs" / "agent-integration.md").read_text(encoding="utf-8")
+
+    for text in (index, guide):
+        assert "No MCP tool" in text or "no MCP tool" in text
+        for domain in _CLI_ONLY:
+            assert f"`{domain}`" in text, domain
+
+
+def test_no_cli_only_domain_has_a_registry_skill() -> None:
+    """If one gains an MCP tool, the docs above stop being true and this test says so."""
+    registry = {d["domain"] for d in skill_domains()}
+
+    assert registry.isdisjoint(_CLI_ONLY), sorted(registry & set(_CLI_ONLY))
