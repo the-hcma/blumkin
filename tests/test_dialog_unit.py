@@ -261,8 +261,14 @@ def test_a_remote_name_stays_on_one_row_whatever_control_characters_it_holds(nam
     assert lines[1].split(": ", 1)[0].strip().startswith("a")
 
 
-def test_whitespace_controls_become_one_space_and_other_controls_are_removed() -> None:
-    rows = dialog.summary_lines("t", [("k", "a\r\n\t b"), ("k2", "a\x00b\x1bc")], enabled=False)
+def test_line_breaks_become_one_space_other_controls_are_removed_and_spacing_is_kept() -> None:
+    rows = dialog.summary_lines(
+        "t",
+        [("k", "a\r\n\tb"), ("k2", "a\x00b\x1bc"), ("k3", "Q3  report.xlsx"), ("k4", " draft")],
+        enabled=False,
+    )
 
     assert rows[1].endswith("a b")
     assert rows[2].endswith("abc")
+    assert rows[3].endswith(": Q3  report.xlsx")  # two spaces typed on purpose stay two
+    assert rows[4].endswith(":  draft")  # a leading space stays

@@ -169,10 +169,11 @@ def _emphasise_default(hint: str, default: bool) -> str:
 
 
 def _one_line(text: str) -> str:
-    """`text` as one printable line: other control characters are removed, and tabs, carriage
-    returns and line breaks (which `sanitize_terminal` keeps) become a single space.
+    """`text` as one printable line: other control characters are removed, and each run of tabs,
+    carriage returns, line breaks and Unicode line or paragraph separators becomes one space.
 
     A remote name may hold a carriage return (overwrites the row shown) or a newline (adds a row
-    that was never asked for); neither may change what a confirmation says.
+    that was never asked for); neither may change what a confirmation says. Ordinary spacing is
+    kept as it is (`Q3  report.xlsx` stays two spaces), so the name shown is the name that exists.
     """
-    return " ".join(sanitize_terminal(text).split())
+    return re.sub(r"[\t\r\n\u2028\u2029]+", " ", sanitize_terminal(text))
