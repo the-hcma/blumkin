@@ -731,10 +731,12 @@ def goto_task(
 ) -> dict[str, Any]:
     """Open an http or https page, waiting out a redirect to the identity provider.
 
-    The whole command is bounded by `deadline_s` (default: `goto_deadline_s(sign_in_wait_s)`,
-    the sign-in waits, which may run twice, plus a fixed allowance for the page itself): a page
-    that never answers ends it with where the browser is stuck, instead of blocking with no
-    output (#1042).
+    The page work (the navigation and every wait after it) is bounded by `deadline_s`
+    (default: `goto_deadline_s(sign_in_wait_s)`, summed from the waits it contains): a page that
+    never answers ends it with where the browser is stuck, instead of blocking with no output
+    (#1042). The bound is a timer signal, so it applies only in a POSIX process's main thread,
+    and it does not cover attaching to the browser or the window mark and host check that
+    surround the navigation.
 
     `on_sign_in` is called once when the page lands on a sign-in host and the user is being
     waited for (the CLI raises the browser window then); a failure in it never fails the goto.
