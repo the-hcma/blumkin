@@ -1087,6 +1087,11 @@ def _private_value(
     return click.prompt(prompt, hide_input=True, default="", show_default=False, err=True)
 
 
+def _refused_choice(question: str, choices: Sequence[str]) -> str:
+    """The sentence for a choice question that got no valid answer."""
+    return f"No valid answer to {question.rstrip(' ?:.')!r}: pick one of {', '.join(choices)}."
+
+
 def _rehome_message(exc: BaseException, private: bool) -> str:
     """A rehome failure's text; a private run names the kind of failure, never a path or amount."""
     if not private:
@@ -1539,21 +1544,6 @@ def _as_json(ctx: click.Context, as_json_flag: bool) -> bool:
     return value
 
 
-def _ask_yes_no(question: str, *, default: bool = False, err: bool = False) -> bool:
-    """A yes/no question through the shared dialog (issue #1028): Enter takes the default.
-
-    Ctrl+C or a closed input aborts the whole command (`click.Abort`), as `click.confirm` did,
-    so a later step is never run on the strength of a cancelled question. Colour follows the
-    stream the prompt is written to.
-    """
-
-    def ask(prompt: str) -> str:
-        return click.prompt(prompt, default="", show_default=False, prompt_suffix="", err=err)
-
-    enabled = dialog.color_enabled(sys.stderr if err else sys.stdout)
-    return dialog.confirm(ask, question, default=default, enabled=enabled)
-
-
 def _ask_choice(
     question: str, choices: Sequence[str], *, default: str, err: bool = False
 ) -> str | None:
@@ -1571,16 +1561,19 @@ def _ask_choice(
     return dialog.choose(ask, question, choices, default=default, enabled=enabled)
 
 
-def _prompt_choice(
-    question: str, *, type: click.Choice, default: str, err: bool = False
-) -> str | None:
-    """`click.prompt(question, type=click.Choice(...), default=...)` through `_ask_choice`."""
-    return _ask_choice(question, list(type.choices), default=default, err=err)
+def _ask_yes_no(question: str, *, default: bool = False, err: bool = False) -> bool:
+    """A yes/no question through the shared dialog (issue #1028): Enter takes the default.
 
+    Ctrl+C or a closed input aborts the whole command (`click.Abort`), as `click.confirm` did,
+    so a later step is never run on the strength of a cancelled question. Colour follows the
+    stream the prompt is written to.
+    """
 
-def _refused_choice(question: str, choices: Sequence[str]) -> str:
-    """The sentence for a choice question that got no valid answer."""
-    return f"No valid answer to {question.rstrip(' ?:.')!r}: pick one of {', '.join(choices)}."
+    def ask(prompt: str) -> str:
+        return click.prompt(prompt, default="", show_default=False, prompt_suffix="", err=err)
+
+    enabled = dialog.color_enabled(sys.stderr if err else sys.stdout)
+    return dialog.confirm(ask, question, default=default, enabled=enabled)
 
 
 def _auth_status_next_steps(status: dict[str, Any]) -> list[str]:
@@ -1738,6 +1731,13 @@ def _print_version(ctx: click.Context, _param: click.Parameter, value: bool) -> 
     if note:
         click.echo(f"note: {note}")
     ctx.exit()
+
+
+def _prompt_choice(
+    question: str, *, type: click.Choice, default: str, err: bool = False
+) -> str | None:
+    """`click.prompt(question, type=click.Choice(...), default=...)` through `_ask_choice`."""
+    return _ask_choice(question, list(type.choices), default=default, err=err)
 
 
 def _provider_config_hint(message: str) -> str | None:
