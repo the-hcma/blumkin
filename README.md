@@ -307,6 +307,8 @@ blumkin --profile personal auth setup --yes \
   --from-file /path/to/google-oauth-desktop-client.json
 ```
 
+For a client secret kept out of the file, `blumkin auth setup --stdin` reads it from standard input (Google only, without `--from-file`); `--from-file` reads the downloaded Desktop client JSON.
+
 Or vault it directly with:
 
 ```bash

@@ -24,3 +24,5 @@ Part of the `blumkin` skill set: read the `blumkin` skill first for the cold sta
 
 - Chat write needs `Chat.ReadWrite` consented (re-login after an Identity grant).
 - Teams chat files live in SharePoint/OneDrive, so `blumkin chat attachments download` needs a delegated `Files.Read` scope, gated behind `files_scopes` (off by default). Without it, listing still works and download exits `4` / `missing_scope` with the share URL — hand that URL to the user to open in Teams/browser (or save into a local drop folder) instead of retrying. Do **not** spin up a second Graph client in the agent session to paper over that. Listing must not `$expand=attachments` (Graph 400).
+
+- Poll rate: `blumkin chat watch --with "Name" --interval 5 --timeout 120 --json` sets the seconds between polls (2 to 300).

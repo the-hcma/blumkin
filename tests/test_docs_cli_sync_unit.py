@@ -348,33 +348,7 @@ def _option_names(command: click.Command) -> Iterator[tuple[click.Option, str]]:
 #: `"command words": {"--option"}`. This is the backlog the check found: document an option where
 #: an agent looks and delete its entry; a new option must not be added here without a reason.
 #: (`--json` is covered by the preamble each skill opens with and its own test below.)
-_UNDOCUMENTED_OPTIONS: dict[str, set[str]] = {
-    "auth setup": {"--from-file", "--stdin"},
-    "receipts find": {"--limit"},
-    "calendar today": {"--date"},
-    "calendar view": {"--fields"},
-    "calendar freebusy": {"--fields"},
-    "calendar suggest": {"--limit"},
-    "calendar accept": {"--tz"},
-    "calendar decline": {"--tz"},
-    "calendar tentative": {"--tz"},
-    "calendar update": {"--body-type"},
-    "channel watch": {"--interval"},
-    "chat watch": {"--interval"},
-    "mail update-draft": {"--body-file", "--no-signature", "--subject"},
-    "docs create": {"--body", "--format"},
-    "docs update": {"--body", "--format"},
-    "people context": {"--name"},
-    "people resolve": {"--top"},
-    "secret put": {"--value"},
-    "calendar get": {"--body-type"},
-    "calendar check": {"--tz"},
-    "calendar cancel": {"--calendar"},
-    "calendar create": {"--body-type"},
-    "mail attachments download": {"--all"},
-    "mail export": {"--name"},
-    "drive list": {"--query", "--top"},
-}
+_UNDOCUMENTED_OPTIONS: dict[str, set[str]] = {}
 
 
 def _without_comment(text: str) -> str:

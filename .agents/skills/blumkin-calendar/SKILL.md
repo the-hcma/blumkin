@@ -23,6 +23,10 @@ Part of the `blumkin` skill set: read the `blumkin` skill first for the cold sta
 - `blumkin calendar cancel --event-id '<id>' --yes` - subject to the same freshness gate as accept/decline/tentative above (no bulk mode to exempt).
 - `blumkin calendar remove-cancelled --event-id '<id>' --yes` - removes a meeting the organizer cancelled from your own calendar (what Outlook calls "Remove from calendar"; Exchange does not process a cancellation from an outside organizer by itself). It notifies nobody, refuses a meeting that is still on (`usage_error`: answer it with `decline`, or cancel one you organize with `cancel`), and is subject to the same freshness gate: run `calendar get` first and show the user that it is cancelled.
 
+- Read options: `blumkin calendar today --date YYYY-MM-DD --json` lists another local day, `blumkin calendar view --from YYYY-MM-DD --to YYYY-MM-DD --fields subject,start --json` keeps only the named fields per event (also `calendar freebusy --fields`), and `blumkin calendar suggest --with EMAIL --start … --end … --duration 45m --limit 5 --json` caps the suggested starts.
+- Body format: `calendar get --body-type html` reads the markup, and `calendar create --body-type html` or `calendar update --body-type html` writes it (Microsoft only; the default is text).
+- Other calendar and zone: `calendar cancel --event-id '<id>' --calendar NAME --yes` cancels on a calendar other than the primary one, and `calendar accept`, `calendar decline`, `calendar tentative` and `calendar check` each take `--tz AREA` like the rest.
+
 ## Meetings
 
 - `blumkin meeting get --event-id '<id>'` (organizer-only online meetings)
