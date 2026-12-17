@@ -45,6 +45,7 @@ from blumkin.browser.cdp import (
     INSPECT_ROLES,
     SETTLE_EXPECT_WAIT_S,
     BrowserActionError,
+    DeadlineExpired,
     FieldTarget,
     PageText,
     RequestEntry,
@@ -53,6 +54,9 @@ from blumkin.browser.cdp import (
     checked_http_url,
     field_display,
     field_matches,
+)
+from blumkin.browser.cdp import (
+    deadline as _goto_deadline,
 )
 from blumkin.browser.commands import TaskNotFoundError
 from blumkin.browser.guard import (
@@ -167,6 +171,10 @@ DEFAULT_PICK_WAIT_S = 20.0
 GOTO_LANDMARK_SETTLED_READS = 8
 #: How long `goto` waits for a page the task's model records to show its landmarks.
 GOTO_LANDMARK_WAIT_S = 20.0
+#: Seconds `goto` allows beyond its own waits (the page load, the network-quiet waits and the
+#: stuck-page recovery each run for up to tens of seconds) before it gives up and says where
+#: the browser is (#1042).
+GOTO_DEADLINE_SLACK_S = 120.0
 
 #: Identity providers `goto` waits through. Only providers whose host is the same for everyone
 #: are built in: anyone can register an Okta, Auth0, OneLogin or Ping tenant, so those are named
@@ -720,8 +728,14 @@ def goto_task(
     sleep: Callable[[float], None] | None = None,
     now: Callable[[], float] = time.monotonic,
     on_sign_in: Callable[[], None] | None = None,
+    deadline_s: float | None = None,
 ) -> dict[str, Any]:
     """Open an http or https page, waiting out a redirect to the identity provider.
+
+    The whole command is bounded by `deadline_s` (default: `goto_deadline_s(sign_in_wait_s)`,
+    the sign-in waits, which may run twice, plus a fixed allowance for the page itself): a page
+    that never answers ends it with where the browser is stuck, instead of blocking with no
+    output (#1042).
 
     `on_sign_in` is called once when the page lands on a sign-in host and the user is being
     waited for (the CLI raises the browser window then); a failure in it never fails the goto.
@@ -747,7 +761,20 @@ def goto_task(
         )
     sign_in_hosts = (*SIGN_IN_HOSTS, *(declared.sign_in_hosts if declared else ()))
 
+    total = goto_deadline_s(sign_in_wait_s) if deadline_s is None else deadline_s
+
     def act(driver: GuardedDriver) -> dict[str, Any]:
+        try:
+            with _goto_deadline(total, "open the page"):
+                return _goto_in_deadline(driver)
+        except DeadlineExpired as exc:
+            raise BrowserActionError(
+                f"{exc} The browser is {_describe_page(driver, sign_in_hosts, hosts)}; wait a "
+                f"few seconds and run `blumkin browser goto {task}` again, and if it is on a "
+                "sign-in page, sign in by hand first"
+            ) from exc
+
+    def _goto_in_deadline(driver: GuardedDriver) -> dict[str, Any]:
         pause = sleep or (lambda seconds: driver.wait_ms(round(seconds * 1000)))
         driver.track_navigations()
         try:
@@ -795,6 +822,13 @@ def goto_task(
         return payload
 
     return _with_driver(config, task, act, check_before=False, check_after=True)
+
+
+def goto_deadline_s(sign_in_wait_s: float) -> float:
+    """How long a whole `goto` may take: its sign-in wait twice (a reload can send the page back
+    through the identity provider), the settle allowance of each, and a fixed allowance."""
+    settle = SIGN_IN_SETTLE_MAX_S
+    return 2 * (sign_in_wait_s + settle) + GOTO_DEADLINE_SLACK_S
 
 
 def _wait_for_model_page(
@@ -2938,6 +2972,20 @@ def _requests_payload(
     return payload
 
 
+def _hostless_kind(scheme: str) -> str:
+    """What a page with no http(s) host is, by its scheme alone (never its address) (#1042)."""
+    kinds = {
+        "chrome-error": "a chrome-error page: the page failed to load",
+        "chrome": "a browser page",
+        "edge": "a browser page",
+        "data": "a data page",
+        "blob": "a blob page",
+        "file": "a local file page",
+        "about": "a blank or internal page",
+    }
+    return kinds.get(scheme.lower(), "a page with no web address")
+
+
 def _require_allowed_page(
     driver: GuardedDriver, task: str, hosts: Sequence[str], when: str
 ) -> None:
@@ -2963,9 +3011,17 @@ def _require_allowed_url(url: str, task: str, hosts: Sequence[str], when: str) -
     parts = urlsplit(url)
     host = parts.hostname or "" if parts.scheme in ("http", "https") else ""
     if not host_allowed(host, hosts):
+        if not host:
+            raise HostBlockedError(
+                f"Expected the page to be on an allowed_hosts host of task {task!r} after "
+                f"{when}, got 'no host' ({_hostless_kind(parts.scheme)}); the browser may still "
+                f"be moving through a sign-in redirect, so wait a few seconds and run "
+                f"`blumkin browser goto {task}` again, and sign in by hand if it lands on a "
+                "sign-in page"
+            )
         raise HostBlockedError(
             f"Expected the page to be on an allowed_hosts host of task {task!r} after {when}, "
-            f"got {host or 'no host'!r}"
+            f"got {host!r}"
         )
 
 

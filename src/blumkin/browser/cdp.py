@@ -4892,6 +4892,11 @@ def _deadline(seconds: float, what: str) -> Iterator[None]:
         raise _DeadlineExpired(message())
 
 
+#: The deadline helper and its error, for a caller that bounds a whole command (#1042).
+deadline = _deadline
+DeadlineExpired = _DeadlineExpired
+
+
 class _NeverRaised(Exception):
     """Stands in for Playwright's error type when it cannot be imported; nothing raises it."""
 

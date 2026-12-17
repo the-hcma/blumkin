@@ -1412,6 +1412,43 @@ def test_actions_refuse_to_act_on_a_page_outside_the_allowed_hosts(
     assert raw.closed == 1
 
 
+@pytest.mark.parametrize("action", ["read", "click"])
+def test_a_page_with_no_host_says_what_it_is_and_what_to_do(
+    raw: _Raw, _config_dir: Path, action: str
+) -> None:
+    (_config_dir / "config.toml").write_text(
+        '[browser.tasks.expense-report]\nallowed_hosts = ["erp.example.com"]\n'
+        'allowed_controls = ["Add line"]\n\n[profiles.default]\nclient_id = "abc-123"\n'
+    )
+    raw.url = "chrome-error://chromewebdata/"
+    args = {
+        "read": ("browser", "read", "expense-report"),
+        "click": ("browser", "click", "expense-report", "Add line"),
+    }[action]
+
+    message = _json(_run(*args))["message"]
+
+    assert "'no host'" in message
+    assert "chrome-error page" in message
+    assert "blumkin browser goto expense-report" in message
+    assert "sign-in" in message
+
+
+def test_a_host_less_page_reports_its_scheme_and_never_its_address(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    (_config_dir / "config.toml").write_text(
+        '[browser.tasks.expense-report]\nallowed_hosts = ["erp.example.com"]\n'
+        '\n[profiles.default]\nclient_id = "abc-123"\n'
+    )
+    raw.url = "data:text/html,SECRET-TOKEN"
+
+    message = _json(_run("browser", "read", "expense-report"))["message"]
+
+    assert "data page" in message
+    assert "SECRET-TOKEN" not in message
+
+
 @pytest.mark.parametrize("action", ["fill", "press", "read", "click"])
 def test_actions_on_an_allowed_page_still_work(raw: _Raw, _config_dir: Path, action: str) -> None:
     (_config_dir / "config.toml").write_text(
@@ -2701,6 +2738,40 @@ def test_a_wait_of_zero_polls_once_and_reports_a_page_that_is_not_moving(
 
     assert clock.sleeps == 1  # one look, then it is over: nothing is advancing
     assert "login.microsoftonline.com" in str(excinfo.value)
+
+
+def test_a_goto_that_hangs_ends_within_its_deadline_and_says_where_the_browser_is(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    import time as real_time
+
+    from blumkin.browser.actions import BrowserActionError, goto_task
+    from blumkin.config import load_browser_setup
+
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.url_script = [_FORM]
+    raw.wait_network_quiet = lambda: real_time.sleep(5)  # type: ignore[method-assign]
+    clock = _Clock()
+
+    started = real_time.monotonic()
+    with pytest.raises(BrowserActionError) as excinfo:
+        goto_task(
+            load_browser_setup(), "expense-report", _FORM,
+            sign_in_wait_s=0.0, sleep=clock.sleep, now=clock.now, deadline_s=0.3,
+        )  # fmt: skip
+
+    assert real_time.monotonic() - started < 3
+    message = str(excinfo.value)
+    assert "within 0.3 seconds" in message
+    assert "page on erp.example.com" in message
+    assert "run `blumkin browser goto expense-report` again" in message
+
+
+def test_the_goto_deadline_leaves_room_for_the_waits_it_contains() -> None:
+    from blumkin.browser.actions import goto_deadline_s
+
+    assert goto_deadline_s(0.0) < goto_deadline_s(120.0)
+    assert goto_deadline_s(120.0) >= 2 * 120.0 + 100
 
 
 def test_a_wait_of_zero_follows_a_redirect_chain_that_is_still_advancing(
