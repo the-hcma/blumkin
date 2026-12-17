@@ -123,3 +123,45 @@ def test_reading_the_profiles_first_is_a_turn_not_a_wrong_choice() -> None:
 
     assert (result["first_choice"], result["first_choice_correct"]) == ("chat.react", True)
     assert (result["turns"], result["wrong_choices"], result["reached"]) == (2, 0, True)
+
+
+def test_a_cli_command_as_shown_is_scored_as_the_skill_it_names() -> None:
+    task = {"accept": ["chat.react"]}
+
+    result = evals.score_run(task, ["blumkin chat react --id X --emoji like", "blumkin chat send"])
+
+    assert result["first_choice"] == "chat.react"
+    assert (result["reached"], result["wrong_choices"]) == (True, 1)
+    assert evals.score_run(task, ["blumkin skills list", "chat.react"])["wrong_choices"] == 0
+
+
+def test_a_task_prerequisite_read_is_a_turn_not_a_wrong_choice() -> None:
+    task = next(t for t in _TASKS if t["id"] == "react-to-chat")
+
+    result = evals.score_run(task, ["chat.find", "chat.last", "chat.react"])
+
+    assert (result["first_choice"], result["wrong_choices"], result["turns"]) == (
+        "chat.react",
+        0,
+        3,
+    )
+
+
+def test_listing_mail_by_subject_is_an_accepted_way_to_search_mail() -> None:
+    task = next(t for t in _TASKS if t["id"] == "search-mail")
+
+    assert evals.score_run(task, ["mail.list"])["reached"] is True
+
+
+def test_the_module_keeps_public_then_private_names_in_order() -> None:
+    import ast
+
+    names = [
+        node.name if hasattr(node, "name") else node.targets[0].id  # type: ignore[union-attr]
+        for node in ast.parse(_PATH.read_text(encoding="utf-8")).body
+        if isinstance(node, ast.FunctionDef | ast.Assign)
+    ]
+    public = [n for n in names if not n.startswith("_")]
+    private = [n for n in names if n.startswith("_")]
+
+    assert names == sorted(public) + sorted(private)
