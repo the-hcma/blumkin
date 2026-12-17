@@ -283,3 +283,108 @@ def test_the_value_column_is_sized_by_the_labels_as_shown_not_as_received() -> N
     columns = {line.index(value) for line, value in zip(rows[1:], ("one", "two", "three"))}
     # two spaces of indent, the longest shown label (5), the colon and one space
     assert columns == {2 + 5 + 1 + 1}, rows
+
+
+_PROVIDERS = ("microsoft", "google")
+
+
+def test_choose_takes_the_default_on_enter_and_shows_the_choices() -> None:
+    seen, _, ask = _script("")
+
+    assert dialog.choose(ask, "Provider?", _PROVIDERS, default="microsoft", enabled=False) == (
+        "microsoft"
+    )
+    assert seen == ["Provider? (microsoft/google) [microsoft]: "]
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [("google", "google"), ("GOOGLE", "google"), ("g", "google"), (" m ", "microsoft")],
+)
+def test_choose_matches_without_case_and_by_unique_prefix(answer: str, expected: str) -> None:
+    _, _, ask = _script(answer)
+
+    assert dialog.choose(ask, "Provider?", _PROVIDERS, default="microsoft", enabled=False) == (
+        expected
+    )
+
+
+def test_choose_asks_again_on_junk_then_gives_up() -> None:
+    seen, _, ask = _script("x", "y", "z")
+
+    assert dialog.choose(ask, "Provider?", _PROVIDERS, default="microsoft", enabled=False) is None
+    assert len(seen) == dialog.YES_NO_ATTEMPTS
+    assert seen[1].startswith("Please pick one of microsoft/google")
+
+
+def test_choose_takes_a_good_answer_after_junk() -> None:
+    _, _, ask = _script("x", "google")
+
+    assert dialog.choose(ask, "Provider?", _PROVIDERS, default="microsoft", enabled=False) == (
+        "google"
+    )
+
+
+def test_choose_treats_an_ambiguous_prefix_as_junk() -> None:
+    _, _, ask = _script("us", "")
+
+    assert dialog.choose(ask, "Scope?", ("user", "usage"), default="user", enabled=False) == "user"
+
+
+def test_choose_end_of_input_is_none_and_a_bad_default_is_a_bug() -> None:
+    def eof(prompt: str) -> str:
+        raise EOFError
+
+    assert dialog.choose(eof, "Provider?", _PROVIDERS, default="microsoft", enabled=False) is None
+    with pytest.raises(ValueError):
+        dialog.choose(eof, "Provider?", _PROVIDERS, default="other", enabled=False)
+
+
+def test_choose_marks_the_default_in_colour_and_keeps_the_text_readable() -> None:
+    seen, _, ask = _script("")
+
+    dialog.choose(ask, "Provider?", _PROVIDERS, default="microsoft", enabled=True)
+
+    assert "\x1b[" in seen[0]
+    assert dialog.strip_ansi(seen[0]) == "Provider? (microsoft/google) [microsoft]: "
+
+
+def test_the_cli_choice_helper_takes_a_prefix_and_the_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import click
+
+    from blumkin import cli
+
+    answers = iter(["g", ""])
+    seen: list[str] = []
+
+    def prompt(text: str, **_: object) -> str:
+        seen.append(text)
+        return next(answers)
+
+    monkeypatch.setattr(click, "prompt", prompt)
+    kind = click.Choice(["microsoft", "google"])
+
+    assert cli._prompt_choice("Provider?", type=kind, default="microsoft") == "google"
+    assert cli._prompt_choice("Provider?", type=kind, default="microsoft") == "microsoft"
+    assert dialog.strip_ansi(seen[0]) == "Provider? (microsoft/google) [microsoft]: "
+
+
+def test_the_cli_choice_helper_refuses_after_three_wrong_answers_and_aborts_on_ctrl_c(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import click
+
+    from blumkin import cli
+
+    monkeypatch.setattr(click, "prompt", lambda *a, **k: "nope")
+    with pytest.raises(click.UsageError):
+        cli._ask_choice("Scope?", ["user", "project"], default="user")
+
+    def interrupt(*args: object, **kwargs: object) -> str:
+        raise click.Abort
+
+    monkeypatch.setattr(click, "prompt", interrupt)
+    with pytest.raises(click.Abort):
+        cli._ask_choice("Scope?", ["user", "project"], default="user")

@@ -1554,6 +1554,28 @@ def _ask_yes_no(question: str, *, default: bool = False, err: bool = False) -> b
     return dialog.confirm(ask, question, default=default, enabled=enabled)
 
 
+def _ask_choice(question: str, choices: Sequence[str], *, default: str, err: bool = False) -> str:
+    """One of `choices` through the shared dialog (issue #1028): Enter takes the default.
+
+    Ctrl+C or a closed input aborts the command (`click.Abort`); three answers that name no
+    choice are a usage error, so a later step never runs on a guess.
+    """
+
+    def ask(prompt: str) -> str:
+        return click.prompt(prompt, default="", show_default=False, prompt_suffix="", err=err)
+
+    enabled = dialog.color_enabled(sys.stderr if err else sys.stdout)
+    picked = dialog.choose(ask, question, choices, default=default, enabled=enabled)
+    if picked is None:
+        raise click.UsageError(f"{question} Pick one of: {', '.join(choices)}.")
+    return picked
+
+
+def _prompt_choice(question: str, *, type: click.Choice, default: str, err: bool = False) -> str:
+    """`click.prompt(question, type=click.Choice(...), default=...)` through `_ask_choice`."""
+    return _ask_choice(question, list(type.choices), default=default, err=err)
+
+
 def _auth_status_next_steps(status: dict[str, Any]) -> list[str]:
     """Prescriptive fixes for an unhealthy `auth status`, cached-data only.
 
@@ -3046,9 +3068,9 @@ def _collect_microsoft_setup(
     if not account_type:
         if not interactive:
             raise ProviderConfigError("--account-type is required with --yes.")
-        account_type = click.prompt(
+        account_type = _ask_choice(
             "Account type",
-            type=click.Choice(sorted(ACCOUNT_TYPES)),
+            sorted(ACCOUNT_TYPES),
             default=cfg.account_type,
             err=as_json,
         )
@@ -11723,7 +11745,7 @@ def _create_first_run_config_if_missing(
     directory = config_dir()
     if (directory / "config.toml").exists():
         return None
-    provider = _first_run_provider(provider_flag, tty=tty, yes=yes, prompt=click.prompt)
+    provider = _first_run_provider(provider_flag, tty=tty, yes=yes, prompt=_prompt_choice)
     if provider is None:
         _emit_error(
             error="usage_error",
@@ -11863,9 +11885,9 @@ def mcp_install_cmd(
                 hint="Pass --scope user or --scope project.",
             )
             raise SystemExit(EXIT_USAGE)
-        scope = click.prompt(
+        scope = _ask_choice(
             "Scope (user = every repo, project = this directory)",
-            type=click.Choice(["user", "project"]),
+            ["user", "project"],
             default="user",
         )
 
@@ -11875,7 +11897,7 @@ def mcp_install_cmd(
             profile = raw.strip()
 
     if interactive and not (read_only or only or profile):
-        read_only = click.confirm("Restrict to read-only (non-mutating) tools?", default=False)
+        read_only = _ask_yes_no("Restrict to read-only (non-mutating) tools?", default=False)
         raw_only = click.prompt(
             "Limit to skill families (space-separated prefixes, blank = all)",
             default="",
