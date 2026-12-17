@@ -64,7 +64,7 @@ def test_the_personal_install_steps_take_every_domain_skill() -> None:
     assert "blumkin*" in section
 
 
-_CLI_ONLY = ("auth", "browser", "receipts", "secret", "onepassword", "loop")
+_CLI_ONLY = ("auth", "browser", "loop", "onepassword", "receipts", "secret")
 _MCP_DOMAINS = (
     "calendar",
     "channel",
