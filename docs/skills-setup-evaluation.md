@@ -33,13 +33,13 @@ What the numbers say:
 
 `evals/skills_setups_live.py` runs a model on each task in each setup and scores what it chose with `score_run`. Nothing it asks for is run: the flat and indexed setups talk to a stub server that lists blumkin's real tools but only records each call (its `skills.search` and `skills.describe` are the server's own offline handlers), and the skills-only setup gives the model the shipped skill text and no tools, then reads the command lines in its reply. So a draft or a reaction is never made, and no account is touched.
 
-The runs were made on 17 December 2026 (1:09 PM EST, 18:09 UTC) with Sonnet through `claude --print --bare` from an empty directory (so no `CLAUDE.md`, memory, hooks or settings reach the model), three runs per task and setup, 51 runs in all. A run is the model's first attempt with no hints beyond the task sentence; the placeholder values it invents are not scored.
+The runs were made on 17 December 2026 (1:17 PM EST, 18:17 UTC) with Sonnet through `claude --print --bare --setting-sources ""` from an empty directory (so no `CLAUDE.md`, auto-memory, hooks, plugins or user and project settings are loaded, and no file of this checkout is in the working directory), three runs per task and setup, 51 runs in all. A run is the model's first attempt with no hints beyond the task sentence; the placeholder values it invents are not scored.
 
 | setup | first choice right | task reached | turns per run (mean) | wrong picks |
 | --- | --- | --- | --- | --- |
 | flat | 15 of 15 | 15 of 15 | 1.2 | 0 |
 | indexed | 18 of 18 | 18 of 18 | 3.8 | 0 |
-| skills only | 18 of 18 | 18 of 18 | 3.2 | 4 |
+| skills only | 18 of 18 | 18 of 18 | 3.4 | 4 |
 
 By task, the mean turns of a run (flat, indexed, skills only):
 
@@ -48,7 +48,7 @@ By task, the mean turns of a run (flat, indexed, skills only):
 | draft a mail | 1.0 | 4.0 | 3.0 |
 | find a free time | 1.0 | 4.0 | 5.0 |
 | react to a chat message | 2.0 | 4.3 | 3.0 |
-| read a receipt | 1.0 | 5.7 | 2.3 |
+| read a receipt | 1.0 | 5.7 | 3.7 |
 | list a domain's skills | not applicable | 1.0 | 3.0 |
 | search mail | 1.0 | 4.0 | 2.7 |
 
@@ -56,8 +56,8 @@ What the runs say:
 
 - Every setup picked the right skill first and reached every task, so on these six tasks none of the three is less reliable at choosing. The flat list's size did not cost it a wrong pick.
 - The setups differ in turns, as the offline numbers predicted: the flat list is one call (two when a read must come first), the indexed mode is four to six for a task that calls a skill (usually two searches, a describe, then the call) and one for listing a domain, and the skills-only setup is two to five and varies with how much it checks first (`profiles list`, `--version`) and whether it reads the result.
-- The four wrong picks are all in skills-only runs and all are extra reads after a correct choice: `calendar check` after `calendar suggest` in each of the three free-time runs, and `mail get` after `mail search` and `mail list` (which that task accepts, so only the `mail get` counts) in one search-mail run. They cost a turn, not a mistake, and the counts moved between the matrices run while the harness was being fixed (six, then three, then four), so treat them as small and unstable.
-- Twelve of the 18 indexed runs searched twice before describing: the first query was a sentence ("search mail by subject"), which the search matches on ids and summaries, so it returned the domain list. A model that searches by the skill's own word (`search`, `draft`, `free`) needs one search. This is the one finding worth acting on: the search could answer a sentence better.
+- The four wrong picks are all in skills-only runs and all are extra reads after a correct choice: `calendar check` after `calendar suggest` in each of the three free-time runs, and `mail get` after `mail search` in one search-mail run. They cost a turn, not a mistake, and the counts moved between the matrices run while the harness was being fixed (six, three, four, then four), so treat them as small and unstable.
+- Thirteen of the 18 indexed runs searched twice before describing: the first query was a sentence ("search mail by subject"), which the search matches on ids and summaries, so it returned the domain list. A model that searches by the skill's own word (`search`, `draft`, `free`) needs one search. This is the one finding worth acting on: the search could answer a sentence better.
 
 Limits of this evidence: one model, six tasks, three runs each, and tasks that name a single skill. It does not show how the setups compare on a task that needs several skills, on a smaller model, or when the user's request is vague. A first matrix run before two harness fixes (a stub that asked for a go-ahead nobody could give, and a bare `blumkin --version` counted as a wrong choice) is not reported, because those two faults, not the setups, produced its low numbers.
 

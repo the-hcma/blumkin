@@ -315,6 +315,8 @@ def test_claude_runs_bare_from_an_empty_directory(monkeypatch: pytest.MonkeyPatc
 
     live._claude(["--tools", ""], "prompt", "sonnet")
 
-    assert "--bare" in seen["command"]  # type: ignore[operator]
+    command: list[str] = seen["command"]  # type: ignore[assignment]
+    assert "--bare" in command
+    assert command[command.index("--setting-sources") + 1] == ""  # no user or project settings
     assert seen["empty"] is True
     assert Path(str(seen["cwd"])).resolve() != Path.cwd().resolve()

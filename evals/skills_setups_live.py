@@ -201,12 +201,14 @@ def _claude(extra: list[str], prompt: str, model: str, *, system: str | None = N
         model,
         "--bare",
         "--no-session-persistence",
+        "--setting-sources",
+        "",
         *extra,
     ]
     if system is not None:
         command += ["--system-prompt", system]
-    # `--bare` and an empty working directory: no CLAUDE.md or AGENTS.md of this checkout, no
-    # user memory, hooks or settings, so the only guidance is the setup under test.
+    # `--bare` (no hooks, memory or CLAUDE.md discovery), an empty working directory (no project
+    # files) and no setting sources (no user or project settings): the only guidance is the setup.
     with tempfile.TemporaryDirectory() as empty:
         done = subprocess.run(
             command,
