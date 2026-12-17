@@ -169,9 +169,10 @@ def _emphasise_default(hint: str, default: bool) -> str:
 
 
 def _one_line(text: str) -> str:
-    """`text` as one printable line: control characters, tabs and line breaks become one space.
+    """`text` as one printable line: other control characters are removed, and tabs, carriage
+    returns and line breaks (which `sanitize_terminal` keeps) become a single space.
 
     A remote name may hold a carriage return (overwrites the row shown) or a newline (adds a row
     that was never asked for); neither may change what a confirmation says.
     """
-    return " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", sanitize_terminal(text)).split())
+    return " ".join(sanitize_terminal(text).split())

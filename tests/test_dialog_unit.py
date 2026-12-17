@@ -259,3 +259,10 @@ def test_a_remote_name_stays_on_one_row_whatever_control_characters_it_holds(nam
     assert len(lines) == 3
     assert all(not any(c in line for c in "\r\n\t\x1b\x00") for line in lines)
     assert lines[1].split(": ", 1)[0].strip().startswith("a")
+
+
+def test_whitespace_controls_become_one_space_and_other_controls_are_removed() -> None:
+    rows = dialog.summary_lines("t", [("k", "a\r\n\t b"), ("k2", "a\x00b\x1bc")], enabled=False)
+
+    assert rows[1].endswith("a b")
+    assert rows[2].endswith("abc")
