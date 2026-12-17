@@ -8,6 +8,11 @@ canned "recorded, not run" result, except the index tools `skills.search` and `s
 which are the server's own offline handlers. The skills-only setup gives the model the shipped
 skill text and no tools at all; the commands it says it would run are read from its reply.
 Writing and notifying skills (a draft, a reaction) are therefore never executed.
+
+The model is run as `claude --print --bare --setting-sources ""`, so it needs a login that works
+without settings or hooks. A run that cannot authenticate stops with claude's own error
+(`RuntimeError: claude exited N: ...`) instead of scoring an empty call list; on a machine where
+that happens, set `ANTHROPIC_API_KEY` for the run.
 """
 
 from __future__ import annotations

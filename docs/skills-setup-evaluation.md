@@ -59,6 +59,8 @@ What the runs say:
 - The four wrong picks are all in skills-only runs and all are extra reads after a correct choice: `calendar check` after `calendar suggest` in each of the three free-time runs, and `mail get` after `mail search` in one search-mail run. They cost a turn, not a mistake, and the counts moved between the matrices run while the harness was being fixed (six, three, four, then four), so treat them as small and unstable.
 - Thirteen of the 18 indexed runs searched twice before describing: the first query was a sentence ("search mail by subject"), which the search matches on ids and summaries, so it returned the domain list. A model that searches by the skill's own word (`search`, `draft`, `free`) needs one search. This is the one finding worth acting on: the search could answer a sentence better.
 
+To repeat the runs: `uv run python evals/skills_setups_live.py --model sonnet --runs 3`. The model runs with `--bare`, which loads no settings or hooks, so it needs a login that works without them; where a run cannot authenticate it stops with claude's own error rather than scoring nothing, and setting `ANTHROPIC_API_KEY` for the run is the fix. It worked here with the signed-in login and no key variable set.
+
 Limits of this evidence: one model, six tasks, three runs each, and tasks that name a single skill. It does not show how the setups compare on a task that needs several skills, on a smaller model, or when the user's request is vague. A first matrix run before two harness fixes (a stub that asked for a go-ahead nobody could give, and a bare `blumkin --version` counted as a wrong choice) is not reported, because those two faults, not the setups, produced its low numbers.
 
 ## Not measured
