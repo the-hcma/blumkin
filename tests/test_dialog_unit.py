@@ -274,10 +274,12 @@ def test_line_breaks_become_one_space_other_controls_are_removed_and_spacing_is_
     assert rows[4].endswith(":  draft")  # a leading space stays
 
 
-def test_the_value_columns_line_up_even_when_a_label_held_line_breaks() -> None:
+def test_the_value_column_is_sized_by_the_labels_as_shown_not_as_received() -> None:
+    long_raw = "ab\r\n\r\n\r\n\r\ncd"  # 12 characters received, "ab cd" (5) shown
     rows = dialog.summary_lines(
-        "t", [("a\r\n  b", "one"), ("longer label", "two"), ("x", "three")], enabled=False
+        "t", [(long_raw, "one"), ("xy", "two"), ("abc", "three")], enabled=False
     )
 
     columns = {line.index(value) for line, value in zip(rows[1:], ("one", "two", "three"))}
-    assert len(columns) == 1, rows
+    # two spaces of indent, the longest shown label (5), the colon and one space
+    assert columns == {2 + 5 + 1 + 1}, rows
