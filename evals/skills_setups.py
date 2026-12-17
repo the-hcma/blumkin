@@ -141,8 +141,8 @@ def score_run(task: dict[str, Any], calls: list[str]) -> dict[str, Any]:
 
     A call is a skill id (`chat.react`, or a CLI verb for a skills-only run), or
     `skills.call:ID` for a call through the indexed mode, so the skill it names is the choice.
-    `profiles.list`, `skills.search` and `skills.describe` only look things up: they are turns, not choices,
-    unless the task accepts them (listing a domain's skills is `skills.search` itself).
+    `profiles.list`, `skills.search` and `skills.describe` only look things up: they are turns,
+    not choices, unless the task accepts them (listing a domain's skills is `skills.search` itself).
     The run `reached` the task when an accepted skill was chosen at all.
     """
     accept = set(task["accept"])
