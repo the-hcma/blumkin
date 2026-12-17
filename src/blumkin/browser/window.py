@@ -84,6 +84,39 @@ class RaisedWindow:
 Runner = Callable[..., "subprocess.CompletedProcess[str]"]
 
 
+def accessibility_trusted(*, platform: str | None = None, run: Runner | None = None) -> bool | None:
+    """Whether macOS lets this terminal drive other apps' windows (Accessibility permission).
+
+    `raise_window` needs it. None when that cannot be told: not macOS, no `osascript`, or an
+    answer that is not true or false. Asking never opens a permission prompt.
+    """
+    if (platform or sys.platform) != "darwin":
+        return None
+    runner = run or subprocess.run
+    try:
+        result = runner(
+            [
+                "osascript",
+                "-l",
+                "JavaScript",
+                "-e",
+                'ObjC.import("ApplicationServices"); $.AXIsProcessTrusted()',
+            ],
+            capture_output=True,
+            check=False,
+            encoding="utf-8",
+            errors="replace",
+            text=True,
+            timeout=RAISE_TIMEOUT_S,
+        )
+    except OSError, subprocess.TimeoutExpired:
+        return None
+    answer = str(result.stdout).strip().lower()
+    if result.returncode != 0 or answer not in {"true", "false"}:
+        return None
+    return answer == "true"
+
+
 def raise_window(
     pid: int,
     *,

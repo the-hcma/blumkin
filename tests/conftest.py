@@ -234,3 +234,13 @@ def _no_mailbox_lookup_for_new_drafts(
 
     monkeypatch.setattr("blumkin.skills.mail.thread_candidates", _empty)
     monkeypatch.setattr("blumkin.providers.google.mail_writes.google_thread_candidates", _empty)
+
+
+@pytest.fixture(autouse=True)
+def _never_probe_macos_accessibility(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`doctor` asks macOS whether the terminal may drive windows: never ask it in a test."""
+    if request.node.get_closest_marker("live") is not None:
+        return
+    monkeypatch.setattr("blumkin.cli.accessibility_trusted", lambda: None)

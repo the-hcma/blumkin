@@ -220,7 +220,7 @@ from blumkin.browser.recording import (
 )
 from blumkin.browser.shared_profile import share_profiles
 from blumkin.browser.transcript import parse_duration
-from blumkin.browser.window import WindowRaiseError, window_title
+from blumkin.browser.window import WindowRaiseError, accessibility_trusted, window_title
 from blumkin.capabilities import capability_summary
 from blumkin.config import (
     MAX_ADDRESS_CHARS,
@@ -7784,6 +7784,13 @@ def doctor(ctx: click.Context, as_json_flag: bool) -> None:
                 f"in to {', '.join(found) or 'no account'}: open the task's browser, use the "
                 "profile icon to sign in, then run the task again"
             )
+    if cfg.browser.tasks and accessibility_trusted() is False:
+        warnings.append(
+            "this terminal has no macOS Accessibility permission, so `blumkin browser launch` "
+            "cannot bring a task's browser window to the front and it may open behind other "
+            "windows - allow your terminal under System Settings > Privacy & Security > "
+            "Accessibility"
+        )
     if macos_keychain_missing(cfg):
         warnings.append(
             "macOS Keychain support (`keyring`) is missing or unreachable — tokens are "
