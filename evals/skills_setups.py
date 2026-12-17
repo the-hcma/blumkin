@@ -134,6 +134,7 @@ def tokens(text: str) -> int:
 
 
 _DISCOVERY = (
+    "blumkin",  # the bare program (`blumkin --version`): a check, not a choice
     "profiles.list",
     "skills.describe",
     "skills.domains",
@@ -212,6 +213,8 @@ def _skill_id_of(call: str) -> str:
     while words and words[0].startswith("-"):
         flag, equals, _ = words[0].partition("=")
         words = words[1 + (0 if equals else options.get(flag, 0)) :]
+    if not words:
+        return "blumkin"
     by_cli = {tuple(s["cli"][1:]): s["id"] for s in skills_catalog()["skills"]}
     by_cli[("profiles", "list")] = "profiles.list"  # the CLI form of the MCP lookup tool
     for size in range(len(words), 0, -1):  # the longest command words, flags and values after

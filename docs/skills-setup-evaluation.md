@@ -29,6 +29,38 @@ What the numbers say:
 - The indexed setup holds the least context for every task, between about 700 and 2,200 tokens against 13,600 for the flat list. Its cost is round trips: a task that needs a skill is three (search, describe, call) at best, and a first query that finds nothing (`receipt` for reading a receipt) makes it four, against one for the other two. Listing a domain's skills is one trip, because `skills.search` with `domain` set does it (about 1,600 tokens for the mail domain).
 - The skills-only setup holds about the same context whichever task it serves, because it always loads the index and one domain skill.
 
+## What was measured (live)
+
+`evals/skills_setups_live.py` runs a model on each task in each setup and scores what it chose with `score_run`. Nothing it asks for is run: the flat and indexed setups talk to a stub server that lists blumkin's real tools but only records each call (its `skills.search` and `skills.describe` are the server's own offline handlers), and the skills-only setup gives the model the shipped skill text and no tools, then reads the command lines in its reply. So a draft or a reaction is never made, and no account is touched.
+
+The runs were made on 17 December 2026 (12:14 PM EST, 17:14 UTC) with Sonnet through `claude --print`, three runs per task and setup, 51 runs in all. A run is the model's first attempt with no hints beyond the task sentence; the placeholder values it invents are not scored.
+
+| setup | first choice right | task reached | turns per run (mean) | wrong picks |
+| --- | --- | --- | --- | --- |
+| flat | 15 of 15 | 15 of 15 | 1.2 | 0 |
+| indexed | 18 of 18 | 18 of 18 | 3.9 | 0 |
+| skills only | 18 of 18 | 18 of 18 | 3.6 | 6 |
+
+By task, the mean turns of a run (flat, indexed, skills only):
+
+| task | flat | indexed | skills only |
+| --- | --- | --- | --- |
+| draft a mail | 1.0 | 4.0 | 4.0 |
+| find a free time | 1.0 | 4.0 | 4.0 |
+| react to a chat message | 2.0 | 5.0 | 4.0 |
+| read a receipt | 1.0 | 5.7 | 1.7 |
+| list a domain's skills | not applicable | 1.0 | 3.0 |
+| search mail | 1.0 | 4.0 | 4.7 |
+
+What the runs say:
+
+- Every setup picked the right skill first and reached every task, so on these six tasks none of the three is less reliable at choosing. The flat list's size did not cost it a wrong pick.
+- The setups differ in turns, as the offline numbers predicted: the flat list is one call (two when a read must come first), the indexed mode is four or five (two searches, a describe, then the call), and the skills-only setup is about the same as indexed but varies with how much it checks first (`profiles list`, `--version`, a second lookup).
+- The six wrong picks are all in skills-only runs: after a correct `mail search` the model also ran `mail get` (three times) or `mail inbox` and `mail get` (twice), and for the free time it ran `calendar check` after `calendar freebusy` and `calendar suggest` (once). They are extra reads, not a wrong first choice, and they cost a turn, not a mistake.
+- Twelve of the 18 indexed runs searched twice before describing: the first query was a sentence ("search mail by subject"), which the search matches on ids and summaries, so it returned the domain list. A model that searches by the skill's own word (`search`, `draft`, `free`) needs one search. This is the one finding worth acting on: the search could answer a sentence better.
+
+Limits of this evidence: one model, six tasks, three runs each, and tasks that name a single skill. It does not show how the setups compare on a task that needs several skills, on a smaller model, or when the user's request is vague. A first matrix run before two harness fixes (a stub that asked for a go-ahead nobody could give, and a bare `blumkin --version` counted as a wrong choice) is not reported, because those two faults, not the setups, produced its low numbers.
+
 ## Not measured
 
-Whether an agent picks the right command more often, or in fewer turns, in one setup than in another is not measured: it needs live runs of a model on these tasks, scored with `score_run`. Until those exist, the context numbers above are the only comparison, and no setup should be called more reliable on this evidence.
+Another model, a task that chains skills, and a vague request. Each needs more live runs with the same harness (`uv run python evals/skills_setups_live.py --model NAME --runs 3`), and until then no setup should be called more reliable on this evidence than the numbers above allow.

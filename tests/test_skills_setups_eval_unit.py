@@ -197,3 +197,16 @@ def test_the_cli_profile_lookup_is_a_turn_not_a_choice() -> None:
         0,
         2,
     )
+
+
+def test_a_bare_version_check_is_a_lookup_not_a_choice() -> None:
+    task = next(t for t in _TASKS if t["id"] == "search-mail")
+
+    scored = evals.score_run(
+        task, ["blumkin --version", "blumkin --profile work mail search --query x --json"]
+    )
+
+    assert scored["first_choice"] == "mail.search"
+    assert scored["first_choice_correct"] is True
+    assert scored["wrong_choices"] == 0
+    assert scored["turns"] == 2
