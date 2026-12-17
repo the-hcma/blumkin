@@ -27,7 +27,10 @@
         "free",
         "freebusy"
       ],
-      "skill_file": "blumkin-calendar"
+      "skill_file": "blumkin-calendar",
+      "prerequisites": [
+        "people.resolve"
+      ]
     },
     {
       "id": "react-to-chat",

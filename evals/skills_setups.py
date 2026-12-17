@@ -106,10 +106,11 @@ def score_run(task: dict[str, Any], calls: list[str]) -> dict[str, Any]:
     A call is a skill id (`chat.react`), a CLI command as shown (`blumkin chat react`, for a
     skills-only run) or `skills.call:ID` for a call through the indexed mode; each is turned into
     the skill id it names, and that skill is the choice. Lookups (`profiles.list`,
-    `skills.describe`, `skills.domains`, `skills.list`, `skills.search`) and the task's own
-    `prerequisites` (a read that must come first, such as `chat.last` before a reaction) are
-    turns, not choices, unless the task accepts them (listing a domain's skills is
-    `skills.search` itself). The run `reached` the task when an accepted skill was chosen at all.
+    `skills.describe`, `skills.domains`, `skills.list`, `skills.search`, and the bare program, as in
+    `blumkin --version`) and the task's own `prerequisites` (a read that must come first, such as
+    `chat.last` before a reaction) are turns, not choices, unless the task accepts them (listing a
+    domain's skills is `skills.search` itself). The run `reached` the task when an accepted skill
+    was chosen at all.
     """
     accept = set(task["accept"])
     lookups = {*_DISCOVERY, *task.get("prerequisites", [])}
@@ -134,6 +135,7 @@ def tokens(text: str) -> int:
 
 
 _DISCOVERY = (
+    "blumkin",  # the bare program (`blumkin --version`): a check, not a choice
     "profiles.list",
     "skills.describe",
     "skills.domains",
@@ -212,6 +214,8 @@ def _skill_id_of(call: str) -> str:
     while words and words[0].startswith("-"):
         flag, equals, _ = words[0].partition("=")
         words = words[1 + (0 if equals else options.get(flag, 0)) :]
+    if not words:
+        return "blumkin"
     by_cli = {tuple(s["cli"][1:]): s["id"] for s in skills_catalog()["skills"]}
     by_cli[("profiles", "list")] = "profiles.list"  # the CLI form of the MCP lookup tool
     for size in range(len(words), 0, -1):  # the longest command words, flags and values after
