@@ -379,8 +379,12 @@ def test_the_cli_choice_helper_refuses_after_three_wrong_answers_and_aborts_on_c
     from blumkin import cli
 
     monkeypatch.setattr(click, "prompt", lambda *a, **k: "nope")
-    with pytest.raises(click.UsageError):
+    with pytest.raises(click.UsageError) as error:
+        cli._ask_choice("Account type", ["personal", "work"], default="work")
+    assert error.value.message == ("No valid answer to 'Account type': pick one of personal, work.")
+    with pytest.raises(click.UsageError) as error:
         cli._ask_choice("Scope?", ["user", "project"], default="user")
+    assert "'Scope'" in error.value.message
 
     def interrupt(*args: object, **kwargs: object) -> str:
         raise click.Abort

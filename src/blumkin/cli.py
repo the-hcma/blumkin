@@ -1567,7 +1567,8 @@ def _ask_choice(question: str, choices: Sequence[str], *, default: str, err: boo
     enabled = dialog.color_enabled(sys.stderr if err else sys.stdout)
     picked = dialog.choose(ask, question, choices, default=default, enabled=enabled)
     if picked is None:
-        raise click.UsageError(f"{question} Pick one of: {', '.join(choices)}.")
+        label = question.rstrip(" ?:.")
+        raise click.UsageError(f"No valid answer to {label!r}: pick one of {', '.join(choices)}.")
     return picked
 
 
