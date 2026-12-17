@@ -1,0 +1,87 @@
+{
+  "version": 1,
+  "note": "One skill per task. `queries` are what an agent would type into skills.search, in order; `accept` lists every skill id that does the job. The offline harness never calls a skill: a live run must stop before any call that writes or notifies (react-to-chat, draft-mail) and score the choice, not the effect. `flat_na` marks a task the flat setup has no skill for because the tool list itself answers it, and an accepted index tool (skills.search) is the whole route in indexed mode. `prerequisites` are reads a correct run makes first; a live score counts them as turns, not choices.",
+  "tasks": [
+    {
+      "id": "draft-mail",
+      "prompt": "Draft (do not send) a mail to a colleague.",
+      "accept": [
+        "mail.draft"
+      ],
+      "queries": [
+        "draft"
+      ],
+      "skill_file": "blumkin-mail",
+      "prerequisites": [
+        "people.resolve"
+      ]
+    },
+    {
+      "id": "free-time",
+      "prompt": "Find a time on Thursday when I and a colleague are both free.",
+      "accept": [
+        "calendar.freebusy",
+        "calendar.suggest"
+      ],
+      "queries": [
+        "free",
+        "freebusy"
+      ],
+      "skill_file": "blumkin-calendar"
+    },
+    {
+      "id": "react-to-chat",
+      "prompt": "React to the last message in a chat with a thumbs up.",
+      "accept": [
+        "chat.react"
+      ],
+      "queries": [
+        "react"
+      ],
+      "skill_file": "blumkin-chat",
+      "prerequisites": [
+        "chat.find",
+        "chat.last"
+      ]
+    },
+    {
+      "id": "read-receipt",
+      "prompt": "Read the text of a receipt image or PDF on disk.",
+      "accept": [
+        "docs.read"
+      ],
+      "queries": [
+        "receipt",
+        "read",
+        "ocr"
+      ],
+      "skill_file": "blumkin-files"
+    },
+    {
+      "id": "list-domain-skills",
+      "prompt": "List the skills of the mail domain.",
+      "accept": [
+        "skills.list",
+        "skills.search"
+      ],
+      "queries": [
+        "skills"
+      ],
+      "skill_file": "blumkin",
+      "flat_na": true,
+      "domain": "mail"
+    },
+    {
+      "id": "search-mail",
+      "prompt": "Find a mail by its subject.",
+      "accept": [
+        "mail.list",
+        "mail.search"
+      ],
+      "queries": [
+        "search"
+      ],
+      "skill_file": "blumkin-mail"
+    }
+  ]
+}
