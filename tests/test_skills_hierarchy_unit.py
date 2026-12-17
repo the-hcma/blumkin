@@ -62,3 +62,48 @@ def test_the_personal_install_steps_take_every_domain_skill() -> None:
     guide = (_ROOT / "docs" / "agent-integration.md").read_text(encoding="utf-8")
     section = guide.split("### Personal skill (any repo)", 1)[1].split("\n---\n", 1)[0]
     assert "blumkin*" in section
+
+
+_CLI_ONLY = ("auth", "browser", "loop", "onepassword", "receipts", "secret")
+_MCP_DOMAINS = (
+    "calendar",
+    "channel",
+    "chat",
+    "docs",
+    "drive",
+    "mail",
+    "meeting",
+    "people",
+    "tasks",
+    "team",
+)
+
+
+def _no_mcp_paragraphs() -> tuple[str, str]:
+    """The index skill's "No MCP tool ..." paragraph and the guide's section on it."""
+    index = (_SKILLS / "blumkin" / "SKILL.md").read_text(encoding="utf-8")
+    guide = (_ROOT / "docs" / "agent-integration.md").read_text(encoding="utf-8")
+    paragraph = next(line for line in index.splitlines() if line.startswith("No MCP tool exists"))
+    section = guide.split("### Domains with no MCP tool", 1)[1].split("\n### ", 1)[0]
+    return paragraph, section
+
+
+def test_the_index_and_the_integration_guide_name_the_domains_with_no_mcp_tool() -> None:
+    paragraph, section = _no_mcp_paragraphs()
+
+    for text in (paragraph, section):
+        for domain in _CLI_ONLY:
+            assert f"`{domain}`" in text, domain
+    for domain in _MCP_DOMAINS:
+        assert f"`{domain}`" in section, domain
+        assert f"`{domain}`" not in paragraph, domain  # the paragraph is about the other ones
+
+
+def test_the_documented_mcp_domains_are_the_ones_the_server_really_offers() -> None:
+    """The lists above are checked against the tools the server builds, not the registry."""
+    from blumkin.mcp_server import build_tools
+
+    offered = {tool.name.split(".")[0] for tool in build_tools()} - {"profiles"}
+
+    assert offered == set(_MCP_DOMAINS), sorted(offered ^ set(_MCP_DOMAINS))
+    assert offered.isdisjoint(_CLI_ONLY), sorted(offered & set(_CLI_ONLY))
