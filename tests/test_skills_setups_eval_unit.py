@@ -104,3 +104,15 @@ def test_a_skill_search_costs_three_round_trips_search_describe_call() -> None:
     task = next(t for t in _TASKS if t["id"] == "react-to-chat")
 
     assert evals.measure_task(task)["indexed"]["round_trips"] == 3
+
+
+def test_a_task_that_accepts_a_search_is_reached_by_searching() -> None:
+    task = next(t for t in _TASKS if t["id"] == "list-domain-skills")
+
+    result = evals.score_run(task, ["skills.search"])
+
+    assert (result["first_choice"], result["reached"], result["wrong_choices"]) == (
+        "skills.search",
+        True,
+        0,
+    )
