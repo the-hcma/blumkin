@@ -234,7 +234,7 @@ def _skills_only(task: dict[str, Any], model: str) -> list[str]:
         line.strip()
         for block in blocks
         for line in re.sub(
-            r"[ \t]*\\[ \t]*\n\s*", " ", block
+            r"[ \t]*\\[ \t]*\n[ \t]*", " ", block
         ).splitlines()  # a `\` continues a command
         if line.strip().startswith("blumkin")
     ]

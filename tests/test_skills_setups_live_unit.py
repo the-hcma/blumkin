@@ -261,3 +261,16 @@ def test_the_skills_only_run_loads_no_mcp_server(monkeypatch: pytest.MonkeyPatch
     (flags,) = seen
     assert "--strict-mcp-config" in flags
     assert flags[flags.index("--tools") + 1] == ""
+
+
+def test_a_backslash_before_a_blank_line_does_not_swallow_the_next_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reply = "```\nblumkin mail search --query x \\\n\nblumkin mail get --id y\n```"
+    monkeypatch.setattr(live, "_claude", lambda *a, **k: reply)
+    task = {"skill_file": "blumkin-mail", "prompt": "Find a mail."}
+
+    assert live._skills_only(task, "sonnet") == [
+        "blumkin mail search --query x",
+        "blumkin mail get --id y",
+    ]
