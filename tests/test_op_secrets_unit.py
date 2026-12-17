@@ -1559,6 +1559,8 @@ def test_two_vaults_with_one_title_are_refused_and_an_id_still_works() -> None:
     with pytest.raises(op_secrets.SecretError) as caught:
         asyncio.run(op_secrets._resolve_vault(_Client(), "Shared"))
     assert "id-1" in (caught.value.hint or "") and "id-2" in (caught.value.hint or "")
+    # a write needs the id in the allow-list too: a listed title cannot allow either vault
+    assert "onepassword_vaults" in (caught.value.hint or "")
     assert asyncio.run(op_secrets._resolve_vault(_Client(), "id-2")) == ("id-2", "Shared")
 
 
