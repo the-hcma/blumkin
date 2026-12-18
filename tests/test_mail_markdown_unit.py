@@ -215,3 +215,61 @@ def test_provider_wrapper_body_type_none_still_respects_config(monkeypatch) -> N
     asyncio.run(provider.mail_draft(to="a@b.com", subject="Asks", body="plain please"))
     body = client.me.messages.post.await_args.args[0].body
     assert body.content_type == BodyType.Text
+
+
+def test_mail_draft_warns_about_a_bare_address_in_a_markdown_body(monkeypatch) -> None:
+    _client(monkeypatch)
+    payload = asyncio.run(mail_draft(to="a@b.com", subject="S", body="ask ada@example.com today"))
+    (warning,) = payload["warnings"]
+    assert "[ada@example.com](mailto:ada@example.com)" in warning
+
+
+def test_mail_draft_has_no_warnings_key_for_a_clean_body(monkeypatch) -> None:
+    _client(monkeypatch)
+    payload = asyncio.run(
+        mail_draft(to="a@b.com", subject="S", body="[ada](mailto:ada@example.com) today")
+    )
+    assert "warnings" not in payload
+
+
+def test_mail_draft_does_not_warn_for_a_text_body(monkeypatch) -> None:
+    _client(monkeypatch)
+    payload = asyncio.run(
+        mail_draft(to="a@b.com", subject="S", body="ask ada@example.com", body_type="text")
+    )
+    assert "warnings" not in payload
+
+
+def test_the_draft_output_prints_each_warning(monkeypatch) -> None:
+    from blumkin.skills.mail import format_draft_human
+
+    lines = format_draft_human(
+        {"draft": {"id": "d1", "subject": "S", "to": "a@b.com"}, "warnings": ["'x@y.test' is bare"]}
+    )
+    assert "  warning: 'x@y.test' is bare" in lines
+
+
+def test_mail_update_draft_warns_about_a_bare_address_only_when_the_body_is_replaced(
+    monkeypatch,
+) -> None:
+    from blumkin.skills.mail import mail_update_draft
+
+    client = _client(monkeypatch)
+    existing = SimpleNamespace(
+        id="d1",
+        subject="S",
+        is_draft=True,
+        body=SimpleNamespace(content="old", content_type=BodyType.Html),
+        to_recipients=[],
+        cc_recipients=[],
+        bcc_recipients=[],
+        attachments=[],
+    )
+    by_id = client.me.messages.by_message_id.return_value
+    by_id.get = AsyncMock(return_value=existing)
+    by_id.patch = AsyncMock(return_value=existing)
+    by_id.attachments.get = AsyncMock(return_value=SimpleNamespace(value=[]))
+    replaced = asyncio.run(mail_update_draft(draft_id="d1", body="ask ada@example.com"))
+    assert "[ada@example.com](mailto:ada@example.com)" in replaced["warnings"][0]
+    subject_only = asyncio.run(mail_update_draft(draft_id="d1", subject="T"))
+    assert "warnings" not in subject_only

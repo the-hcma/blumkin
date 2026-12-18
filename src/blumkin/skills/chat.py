@@ -65,6 +65,7 @@ from blumkin.mentions import (
     MembersLoader,
     MembersUnavailable,
     bare_at_warnings,
+    bare_email_warnings,
     finish,
     graph_mentions,
     is_markdown,
@@ -365,7 +366,7 @@ async def _compose_with_mentions(
     with the message. Plain ``@Name`` is left alone and reported in ``warnings``.
     """
     md = is_markdown(body_type)
-    warnings = bare_at_warnings(text, md)
+    warnings = [*bare_at_warnings(text, md), *bare_email_warnings(text, md)]
     names = mention_names(text, md)
     if not names:
         content, kind = _compose_chat_body(text, body_type, config=config)

@@ -60,7 +60,9 @@ from blumkin.skills.mail import (
     _plain_subject,
     _read_attachment,
     _validate_importance,
+    _warnings_field,
     append_mail_signature,
+    mail_body_warnings,
     render_plain_text_email,
     resolve_mail_body,
     split_quoted_original,
@@ -456,7 +458,10 @@ async def mail_draft(
             "subject": subject_clean,
             "to": ", ".join(to_addrs),
             **thread_notes,
-        }
+        },
+        **_warnings_field(
+            mail_body_warnings(body=body, body_file=body_file, body_type=body_type, config=cfg)
+        ),
     }
 
 
@@ -857,7 +862,12 @@ async def mail_update_draft(
             "id": mid,
             "subject": str(message.get("Subject") or "").strip(),
             "to": ", ".join(_addresses_from(message, "To")),
-        }
+        },
+        **_warnings_field(
+            mail_body_warnings(body=body, body_file=body_file, body_type=body_type, config=cfg)
+            if has_body
+            else []
+        ),
     }
 
 

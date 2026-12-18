@@ -14,7 +14,7 @@ from msgraph.generated.models.teamwork_conversation_identity_type import (
 )
 
 from blumkin.config import BlumkinConfig, load_config
-from blumkin.mentions import bare_at_warnings, mention_names
+from blumkin.mentions import bare_at_warnings, bare_email_warnings, mention_names
 from blumkin.message_policy import sanitize_chat_html
 from blumkin.skills.channel import (
     channel_draft,
@@ -724,6 +724,23 @@ def test_a_bare_at_name_draft_warns_that_nobody_is_notified(
     assert payload["draft"]["mentions"] == [] and payload["draft"]["body_type"] == "text"
 
 
+def test_a_channel_draft_warns_about_a_bare_address_with_the_link_to_write(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _channel_client(monkeypatch)
+    payload = _draft(cfg, "reach ada@example.com", body_type="markdown")
+    assert any("[ada@example.com](mailto:ada@example.com)" in w for w in payload["warnings"])
+
+
+def test_a_channel_draft_does_not_warn_for_a_text_body_or_a_linked_address(
+    cfg: BlumkinConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _channel_client(monkeypatch)
+    assert _draft(cfg, "reach ada@example.com")["warnings"] == []
+    linked = _draft(cfg, "[ada@example.com](mailto:ada@example.com)", body_type="markdown")
+    assert linked["warnings"] == []
+
+
 # --- chat
 
 
@@ -915,3 +932,40 @@ def test_a_glued_bracket_warns_instead_of_silently_staying_text() -> None:
 def test_a_fence_needs_a_line_start_and_a_span_stops_at_a_blank_line() -> None:
     assert mention_names("wrote ``` then @[Sam]", True) == ["Sam"]
     assert mention_names("it`s odd\n\nhello @[Sam] and `x`", True) == ["Sam"]
+
+
+def test_bare_email_warnings_name_each_address_once_with_the_link_to_write() -> None:
+    found = bare_email_warnings(
+        "Ask ada@example.com or grace@example.org, then ada@example.com", True
+    )
+
+    assert len(found) == 2
+    assert "[ada@example.com](mailto:ada@example.com)" in found[0]
+    assert "[grace@example.org](mailto:grace@example.org)" in found[1]
+
+
+def test_an_address_already_written_as_a_link_is_not_flagged() -> None:
+    body = "Write to [ada@example.com](mailto:ada@example.com) or <https://x.test/?a=b@c.test>"
+
+    assert bare_email_warnings(body, True) == []
+
+
+def test_an_address_in_a_code_span_or_fence_is_an_example_not_a_warning() -> None:
+    body = "Use `ada@example.com` here\n\n```\ngrace@example.org\n```\n"
+
+    assert bare_email_warnings(body, True) == []
+
+
+def test_an_address_inside_a_mention_is_not_flagged() -> None:
+    assert bare_email_warnings("hello @[ada@example.com]", True) == []
+
+
+def test_text_and_html_bodies_have_no_markdown_link_to_suggest() -> None:
+    assert bare_email_warnings("mail ada@example.com", False) == []
+    assert bare_email_warnings('<a href="mailto:ada@example.com">ada@example.com</a>', False) == []
+
+
+def test_a_warning_carries_no_control_characters_from_the_address() -> None:
+    found = bare_email_warnings("ping ada@example.com\x1b[31m", True)
+
+    assert all(item.isprintable() for item in found)

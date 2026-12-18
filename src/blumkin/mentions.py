@@ -84,6 +84,43 @@ def mention_names(text: str, markdown: bool = False) -> list[str]:
     return [m.group(1).strip() for m in _mention_matches(text, markdown)]
 
 
+#: An email address that is not already inside a link, a mention, an autolink or an address-like
+#: part of a longer token (so `a@b` in `x@y@z`, or `items@[0]`, is left alone).
+_EMAIL_RE = re.compile(r"(?<![\w.+@\[/-])[\w.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?![\w@-])")
+#: Link syntax that already holds an address: `[label](target)` (label and target), `<...>`
+#: autolinks, and `mailto:` targets.
+_LINKED_RE = re.compile(r"\[[^\[\]\n]*\]\([^)\n]*\)|<[^<>\s]+>")
+
+
+def bare_email_warnings(text: str, markdown: bool = False) -> list[str]:
+    """Warn about an email address typed as plain text in a markdown body.
+
+    The body renders it as unlinked text, so a reader cannot click it. Each distinct address
+    is named once with the link to write instead. Only a markdown body is checked (a text body
+    has no link syntax, and an HTML body carries its own markup); an address in a code span or
+    fence, inside an existing link or `<...>` autolink, or inside an `@[...]` mention is left
+    alone.
+    """
+    if not markdown:
+        return []
+    stripped = _CODE_RE.sub("", text)
+    stripped = _LINKED_RE.sub("", stripped)
+    stripped = MENTION_RE.sub("", stripped)
+    found: list[str] = []
+    seen: set[str] = set()
+    for match in _EMAIL_RE.finditer(stripped):
+        address = match.group(0)
+        key = address.casefold()
+        if key in seen or not address.isprintable():
+            continue
+        seen.add(key)
+        found.append(
+            f"'{address}' is plain text, so it is not a link; write "
+            f"[{address}](mailto:{address}) to make it one"
+        )
+    return found
+
+
 def bare_at_warnings(text: str, markdown: bool = False) -> list[str]:
     """Warn about ``@Name`` typed without brackets, which notifies nobody."""
     stripped = _CODE_RE.sub("", text) if markdown else text
