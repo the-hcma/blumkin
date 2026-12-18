@@ -8516,3 +8516,50 @@ def test_rehome_without_a_ledger_instance_says_to_begin_it(
     assert "blumkin browser ledger begin expense-report new-trip" in payload["hint"]
     assert "mail list" not in payload["hint"]
     assert scan.is_file()
+
+
+def test_attached_is_unknown_when_the_form_replaced_the_input_and_shows_the_name(
+    raw: _Raw, _config_dir: Path, tmp_path: Path
+) -> None:
+    # Live on Oracle's attachments dialog (#1044): the row shows the file but the replaced
+    # input holds nothing, so `attached` is None, not False.
+    ref = _file_receipt(_config_dir, tmp_path)["ref"]
+    raw.upload_result = UploadObservation("shown", False, (), None)
+
+    result = _run(
+        "browser", "upload", "expense-report", "Receipt", "--receipt-ref", ref, "--instance", "trip"
+    )
+
+    payload = _json(result)
+    assert payload["attached"] is None and payload["persisted"] == "shown"
+
+
+def test_attached_is_false_when_the_input_was_replaced_and_the_name_is_nowhere(
+    raw: _Raw, _config_dir: Path, tmp_path: Path
+) -> None:
+    ref = _file_receipt(_config_dir, tmp_path)["ref"]
+    raw.upload_result = UploadObservation("missing", False, (), None)
+
+    result = _run(
+        "browser", "upload", "expense-report", "Receipt", "--receipt-ref", ref, "--instance", "trip"
+    )
+
+    payload = _json(result)
+    assert payload["attached"] is False and payload["persisted"] == "missing"
+
+
+def test_attached_is_false_for_a_long_file_name_the_page_does_not_show(
+    raw: _Raw, _config_dir: Path, tmp_path: Path
+) -> None:
+    # A name of 100 characters or more must not turn a missing upload into an unknown one.
+    uploads = tmp_path / "uploads"
+    uploads.mkdir(exist_ok=True)
+    _policy(_config_dir, f'upload_dirs = ["{uploads}"]\nallowed_hosts = ["erp.example.com"]')
+    long_name = uploads / (("a" * 100) + ".pdf")
+    long_name.write_bytes(b"x")
+    raw.upload_result = UploadObservation("missing", False, (), None)
+
+    result = _run("browser", "upload", "expense-report", "Receipt", str(long_name))
+
+    payload = _json(result)
+    assert payload["attached"] is False and payload["persisted"] == "missing"
