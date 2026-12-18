@@ -3453,16 +3453,18 @@ def test_a_re_render_that_replaced_the_field_is_shown_when_the_name_is_on_the_pa
     assert driver.upload("Receipt", _receipt(tmp_path)).persisted == "shown"
 
 
-def test_a_name_the_page_shows_after_a_re_render_counts_as_attached(tmp_path: Path) -> None:
+def test_a_name_the_page_shows_after_a_re_render_is_not_called_attached_or_missing(
+    tmp_path: Path,
+) -> None:
     # Oracle swaps the file input for the file's name once it is chosen, so the replaced input
-    # holds nothing while the row shows the file (checked live, #1044): attached, not False.
+    # holds nothing while the row shows the file (checked live, #1044): unknown, never False.
     pw, driver = _driver()
     pw.page.upload_state = {"connected": False, "files": [], "near": 0, "body": 1}
 
     seen = driver.upload("Receipt", _receipt(tmp_path))
 
     assert seen.persisted == "shown"
-    assert seen.holds_intended is True
+    assert seen.holds_intended is None  # nothing left in the input to compare
 
 
 def test_a_name_that_is_nowhere_on_the_page_is_not_attached(tmp_path: Path) -> None:
@@ -3473,7 +3475,7 @@ def test_a_name_that_is_nowhere_on_the_page_is_not_attached(tmp_path: Path) -> N
     seen = driver.upload("Receipt", _receipt(tmp_path))
 
     assert seen.persisted == "missing"
-    assert seen.holds_intended is False
+    assert seen.holds_intended is None
 
 
 def test_the_file_names_a_page_reports_are_cleaned_and_capped(tmp_path: Path) -> None:

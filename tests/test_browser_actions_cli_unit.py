@@ -8516,3 +8516,19 @@ def test_rehome_without_a_ledger_instance_says_to_begin_it(
     assert "blumkin browser ledger begin expense-report new-trip" in payload["hint"]
     assert "mail list" not in payload["hint"]
     assert scan.is_file()
+
+
+def test_attached_is_unknown_when_the_form_replaced_the_input_and_shows_the_name(
+    raw: _Raw, _config_dir: Path, tmp_path: Path
+) -> None:
+    # Live on Oracle's attachments dialog (#1044): the row shows the file but the replaced
+    # input holds nothing, so `attached` is None, not False.
+    ref = _file_receipt(_config_dir, tmp_path)["ref"]
+    raw.upload_result = UploadObservation("shown", False, (), None)
+
+    result = _run(
+        "browser", "upload", "expense-report", "Receipt", "--receipt-ref", ref, "--instance", "trip"
+    )
+
+    payload = _json(result)
+    assert payload["attached"] is None and payload["persisted"] == "shown"

@@ -379,9 +379,9 @@ class UploadObservation:
     persisted: str
     input_hidden: bool = False
     files: tuple[str, ...] = ()
-    #: Whether the file is attached: the input holds a file of exactly the name that was set
-    #: (compared on the raw names the browser reports), or the form replaced the input and the
-    #: page now shows that name more often than before; `None` when the page could not be read.
+    #: Whether the input holds a file of exactly the name that was set, compared on the raw
+    #: names the browser reports; `None` when the page could not be read or the form replaced
+    #: the input (nothing left to compare; `persisted` says what the page shows instead).
     holds_intended: bool | None = None
 
 
@@ -3345,17 +3345,14 @@ class PlaywrightDriver:
         # The names the input holds, as the browser reports them, against the file's own name:
         # the cleaned copies in `files` are for display and are never compared.
         raw = [str(item) for item in list(state.get("files") or ())[:_MAX_FILES]]
-        holds_it = name in raw
-        if shown and not state.get("connected"):
-            # The form swapped the input for the file's name once it was chosen (Oracle's
-            # attachments row does): the replaced input holds nothing, and the name the page
-            # now shows more often than before is the evidence the file is attached (#1044).
-            holds_it = True
+        # A replaced input holds nothing to compare, so whether the file is attached is not
+        # known from its list (the page-wide name count is weaker evidence): `None`, not False.
+        holds_it: bool | None = name in raw if state.get("connected") else None
         if shown:
             persisted = "shown"
         elif not state.get("connected") or not files:
             persisted = "missing"
-        elif visible and after is False and holds_it:
+        elif visible and after is False and holds_it is True:
             # A visible native file input shows its file's name only in the browser's own
             # widget, which no page text carries: the input's own file list, holding the file
             # that was set, is the evidence (#941).
