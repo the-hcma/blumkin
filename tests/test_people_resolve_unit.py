@@ -522,7 +522,7 @@ def test_people_resolve_selects_the_directory_id_and_returns_it(monkeypatch) -> 
     assert payload["person"]["id"] == "uid-ada"
 
 
-def test_person_to_dict_lists_phone_numbers_and_the_no_email_refusal_names_the_match() -> None:
+def test_person_to_dict_lists_phone_numbers_and_skips_an_empty_one() -> None:
     person = SimpleNamespace(
         company_name=None,
         display_name="Ada Example",
