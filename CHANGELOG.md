@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.28.0](https://github.com/the-hcma/blumkin/compare/blumkin-v1.27.0...blumkin-v1.28.0) (2026-12-18)
+
+
+### Features
+
+* **browser:** a click that lands on a time card reports its status, … ([#1046](https://github.com/the-hcma/blumkin/issues/1046)) ([6c10435](https://github.com/the-hcma/blumkin/commit/6c10435850232775bf40ed894e82a7a8b3cfa027))
+* **browser:** a launch that could not raise the window prints one sh… ([#1049](https://github.com/the-hcma/blumkin/issues/1049)) ([4a9b622](https://github.com/the-hcma/blumkin/commit/4a9b622df40d3a1d5f215bcd444310616a2e94be))
+* **browser:** the upload refusal lists the page's file inputs and po… ([#1052](https://github.com/the-hcma/blumkin/issues/1052)) ([51ef9c6](https://github.com/the-hcma/blumkin/commit/51ef9c63b343e779064444252f3634076ac33531))
+* **drafts:** warn about a bare email address in a markdown body and … ([#1057](https://github.com/the-hcma/blumkin/issues/1057)) ([b78ffb6](https://github.com/the-hcma/blumkin/commit/b78ffb6cb6f7b2cfbe20b758b55cec16d3a6c43e))
+* **people:** resolve returns phone numbers and says when a match had… ([#1054](https://github.com/the-hcma/blumkin/issues/1054)) ([2c11298](https://github.com/the-hcma/blumkin/commit/2c11298afde1ea1b204f10a21aca98e1bf94d80c))
+
+
+### Bug Fixes
+
+* **browser:** a goto that cannot finish ends at a deadline that says … ([#1047](https://github.com/the-hcma/blumkin/issues/1047)) ([73597b6](https://github.com/the-hcma/blumkin/commit/73597b6b20218965b466093aa8c20a137c68a2ef))
+* **browser:** an upload the form swapped for the file's name reports … ([#1056](https://github.com/the-hcma/blumkin/issues/1056)) ([11bcf4c](https://github.com/the-hcma/blumkin/commit/11bcf4c355f1c2c785996ee53ec4a6be61710116))
+* **browser:** an upload to an element that is not a file input is ref… ([#1050](https://github.com/the-hcma/blumkin/issues/1050)) ([8674805](https://github.com/the-hcma/blumkin/commit/8674805fa9417b43ac8d7f7fe1f4d2f87badcd85))
+
 ## [1.27.0](https://github.com/the-hcma/blumkin/compare/blumkin-v1.26.0...blumkin-v1.27.0) (2026-12-17)
 
 
