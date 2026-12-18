@@ -765,6 +765,27 @@ def test_a_step_that_was_not_made_leaves_the_item_staged_and_resumes_at_that_ste
     assert (held.resume_flow, held.resume_step) == ("attach", 2)
 
 
+def test_a_goto_step_that_runs_out_its_deadline_leaves_the_item_resumable_at_that_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.browser import actions, ledger_ops
+    from blumkin.browser.cdp import BrowserActionError
+
+    monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "config.toml").write_text('[profiles.default]\nclient_id = "abc-123"\n')
+
+    def runs_out(config: Any, task: str, url: str, **_: Any) -> dict:
+        raise actions.GotoDeadlineError("Expected to open the page within 260 seconds")
+
+    monkeypatch.setattr(actions, "goto_task", runs_out)
+    run = ledger_ops._default_run_step("expense-report")
+    step = FlowStep(action="goto", control=None, expect=None, page="form")
+
+    with pytest.raises(ledger_ops.StepNotMadeError, match="within 260 seconds"):
+        run(step, {"url": "https://erp.example.com/expenses"})
+    assert issubclass(actions.GotoDeadlineError, BrowserActionError)
+
+
 def test_the_default_runner_stops_before_a_step_whose_starts_on_heading_is_missing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

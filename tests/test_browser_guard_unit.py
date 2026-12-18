@@ -915,6 +915,8 @@ def test_the_public_surface_has_no_way_to_finalize_a_form() -> None:
     _, driver = _guard()
     public = {name for name in dir(driver) if not name.startswith("_")}
     assert public == {
+        # Drops the connection after a command's deadline ran out; it acts on no page.
+        "abandon",
         "aria_snapshot",
         "check_click",
         "click",

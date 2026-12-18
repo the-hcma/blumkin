@@ -876,6 +876,39 @@ def test_the_safety_net_does_not_touch_background_requests() -> None:
     assert _route_outcome("POST", navigation=False) == ("continue",)
 
 
+def test_a_sign_in_pass_on_an_abandoned_connection_skips_its_unroute() -> None:
+    pw, driver = _driver()
+    context = pw.browser.contexts[0]
+
+    with driver.sign_in_pass(lambda host: False):
+        driver.abandon()
+
+    assert context.unrouted == []  # no call is made on a connection that stopped answering
+
+
+def test_a_sign_in_pass_on_a_live_connection_still_unroutes() -> None:
+    pw, driver = _driver()
+    context = pw.browser.contexts[0]
+
+    with driver.sign_in_pass(lambda host: False):
+        pass
+
+    assert len(context.unrouted) == 1
+
+
+def test_abandoning_makes_the_connection_refuse_further_use_and_close_skip_the_teardown() -> None:
+    pw, driver = _driver()
+    context = pw.browser.contexts[0]
+
+    driver.abandon()
+    with pytest.raises(BrowserActionError, match="stopped answering"):
+        driver.read_text()
+    driver.close()
+
+    assert pw.browser.close_calls == 0
+    assert context.unrouted == []
+
+
 def test_the_safety_net_is_installed_once_and_released_on_detach() -> None:
     pw, driver = _driver()
     driver.block_form_submission()
@@ -915,6 +948,24 @@ class _NamedPage:
 
 def _named_page(name: str) -> Any:
     return _NamedPage(name)
+
+
+def test_an_abandoned_connection_still_cancels_a_swallowed_post_before_dropping_the_route() -> None:
+    pw, driver = _driver()
+    driver.block_form_submission()
+    context = pw.browser.contexts[0]
+    page = _named_page("a")
+    _swallow_a_post(driver, page)
+
+    driver.abandon()
+    driver.close()
+
+    # The post the safety net holds would go out when the process ends and the route goes with
+    # it, so it is stopped on the way out, bounded by its own per-page deadline, and nothing
+    # else that waits on the connection (the browser close, the playwright stop) is called.
+    assert "cdp:a:Page.stopLoading" in context.events
+    assert pw.browser.close_calls == 0
+    assert pw.stopped == 0
 
 
 def test_a_swallowed_post_is_cancelled_before_the_route_goes() -> None:
@@ -4848,6 +4899,64 @@ def test_the_sign_in_pass_stays_while_the_block_ends_on_a_sign_in_page() -> None
 
     assert pw.page.context is not None
     assert pw.page.context.unrouted == []  # the identity provider's next post is still let through
+
+
+def test_an_abandoned_sign_in_pass_on_the_identity_provider_does_not_stop_the_login() -> None:
+    pw, driver = _driver()
+    driver.block_form_submission()
+    context = pw.browser.contexts[0]
+    pw.page.url = "https://login.example.net/sso"
+
+    with driver.sign_in_pass(lambda host: host == "login.example.net"):
+        driver.abandon()  # the goto deadline ran out while the user is signing in
+
+    driver.close()
+
+    # The page is mid-login and no write was swallowed on it: its pending load is the identity
+    # provider's own post, which must not be cancelled, and nothing waits on the connection.
+    assert "cdp:page:Page.stopLoading" not in context.events
+    assert context.unrouted == []
+    assert pw.browser.close_calls == 0
+
+
+def test_a_connection_abandoned_while_the_sign_in_pass_is_set_up_does_not_stop_the_login() -> None:
+    from blumkin.browser.cdp import DeadlineExpired
+
+    pw, driver = _driver()
+    driver.block_form_submission()
+    context = pw.browser.contexts[0]
+    pw.page.url = "https://login.example.net/sso"
+    real_route = context.route
+
+    def route_then_expire(pattern: str, handler: Any) -> None:
+        real_route(pattern, handler)
+        driver.abandon()  # the deadline fires while the pass is being installed
+        raise DeadlineExpired("Expected to open the page within 1 seconds")
+
+    context.route = route_then_expire  # type: ignore[method-assign]
+
+    with pytest.raises(DeadlineExpired):
+        with driver.sign_in_pass(lambda host: host == "login.example.net"):
+            pass  # never reached
+    driver.close()
+
+    assert "cdp:page:Page.stopLoading" not in context.events
+    assert pw.browser.close_calls == 0
+
+
+def test_an_abandoned_sign_in_pass_on_the_application_page_still_stops_a_held_post() -> None:
+    pw, driver = _driver()
+    driver.block_form_submission()
+    context = pw.browser.contexts[0]
+    pw.page.url = "https://erp.example.com/expenses"
+    _swallow_a_post(driver, pw.page)
+
+    with driver.sign_in_pass(lambda host: host == "login.example.net"):
+        driver.abandon()
+
+    driver.close()
+
+    assert "cdp:page:Page.stopLoading" in context.events
 
 
 def test_the_sign_in_pass_ends_when_the_block_ends_on_the_applications_page() -> None:

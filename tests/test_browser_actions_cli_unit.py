@@ -90,6 +90,8 @@ class _Raw:
         #: What the page says about the Nth match of a repeated name, keyed (name, nth).
         self.nth_controls: dict[tuple[str, int | None], ControlInfo] = {}
         self.page_text = PageText(text="Total due 12.50", injection_warning=None)
+        #: How many times a command gave up on the connection (a deadline ran out).
+        self.abandoned = 0
         self._url = "https://erp.example.com/expenses"
         #: Successive answers for `url` once a goto ran (the last one repeats): a sign-in redirect.
         self.url_script: list[str] = []
@@ -165,6 +167,9 @@ class _Raw:
 
     def wait_network_quiet(self) -> None:
         self.quiet_waits += 1
+
+    def abandon(self) -> None:
+        self.abandoned += 1
 
     def settle(self, previous_url: str, timeout_s: float = 5.0) -> None:
         self.order.append("navigate")
@@ -1410,6 +1415,43 @@ def test_actions_refuse_to_act_on_a_page_outside_the_allowed_hosts(
     assert _json(result)["error"] == "host_blocked"
     assert raw.calls == []
     assert raw.closed == 1
+
+
+@pytest.mark.parametrize("action", ["read", "click"])
+def test_a_page_with_no_host_says_what_it_is_and_what_to_do(
+    raw: _Raw, _config_dir: Path, action: str
+) -> None:
+    (_config_dir / "config.toml").write_text(
+        '[browser.tasks.expense-report]\nallowed_hosts = ["erp.example.com"]\n'
+        'allowed_controls = ["Add line"]\n\n[profiles.default]\nclient_id = "abc-123"\n'
+    )
+    raw.url = "chrome-error://chromewebdata/"
+    args = {
+        "read": ("browser", "read", "expense-report"),
+        "click": ("browser", "click", "expense-report", "Add line"),
+    }[action]
+
+    message = _json(_run(*args))["message"]
+
+    assert "'no host'" in message
+    assert "chrome-error page" in message
+    assert "blumkin browser goto expense-report" in message
+    assert "sign-in" in message
+
+
+def test_a_host_less_page_reports_its_scheme_and_never_its_address(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    (_config_dir / "config.toml").write_text(
+        '[browser.tasks.expense-report]\nallowed_hosts = ["erp.example.com"]\n'
+        '\n[profiles.default]\nclient_id = "abc-123"\n'
+    )
+    raw.url = "data:text/html,SECRET-TOKEN"
+
+    message = _json(_run("browser", "read", "expense-report"))["message"]
+
+    assert "data page" in message
+    assert "SECRET-TOKEN" not in message
 
 
 @pytest.mark.parametrize("action", ["fill", "press", "read", "click"])
@@ -2701,6 +2743,428 @@ def test_a_wait_of_zero_polls_once_and_reports_a_page_that_is_not_moving(
 
     assert clock.sleeps == 1  # one look, then it is over: nothing is advancing
     assert "login.microsoftonline.com" in str(excinfo.value)
+
+
+def test_a_goto_that_hangs_ends_within_its_deadline_and_says_where_the_browser_is(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    import time as real_time
+
+    from blumkin.browser.actions import BrowserActionError, goto_task
+    from blumkin.config import load_browser_setup
+
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.url_script = [_FORM]
+    raw.wait_network_quiet = lambda: real_time.sleep(5)  # type: ignore[method-assign]
+    clock = _Clock()
+
+    started = real_time.monotonic()
+    with pytest.raises(BrowserActionError) as excinfo:
+        goto_task(
+            load_browser_setup(), "expense-report", _FORM,
+            sign_in_wait_s=0.0, sleep=clock.sleep, now=clock.now, deadline_s=0.3,
+        )  # fmt: skip
+
+    assert real_time.monotonic() - started < 3
+    message = str(excinfo.value)
+    assert "within 0.3 seconds" in message
+    assert "The browser is on erp.example.com" in message
+    assert "run `blumkin browser goto expense-report` again" in message
+
+
+def test_a_goto_deadline_does_not_touch_the_page_again_and_names_the_last_host(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    import time as real_time
+
+    from blumkin.browser.actions import BrowserActionError, goto_task
+    from blumkin.config import load_browser_setup
+
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.url_script = [_IDP]
+    raw.wait_network_quiet = lambda: real_time.sleep(5)  # type: ignore[method-assign]
+    real_goto = raw.goto
+
+    def hangs_on_the_identity_provider(url: str) -> None:
+        real_goto(url)
+        real_time.sleep(5)
+
+    raw.goto = hangs_on_the_identity_provider  # type: ignore[method-assign]
+    titles: list[int] = []
+    raw.title = lambda: titles.append(1) or "Sign in"  # type: ignore[method-assign,func-returns-value]
+    clock = _Clock()
+
+    with pytest.raises(BrowserActionError) as excinfo:
+        goto_task(
+            load_browser_setup(), "expense-report", _FORM,
+            sign_in_wait_s=0.0, sleep=clock.sleep, now=clock.now, deadline_s=0.3,
+        )  # fmt: skip
+
+    assert titles == []  # the connection is not reused after the deadline
+    assert "login.microsoftonline.com" in str(excinfo.value)
+    assert "Sign in" not in str(excinfo.value)
+
+
+def test_a_goto_deadline_keeps_the_redirect_chain_in_its_error(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    import time as real_time
+
+    from blumkin.browser.actions import BrowserActionError, goto_task
+    from blumkin.config import load_browser_setup
+
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.url_script = [_FORM]
+    raw.wait_network_quiet = lambda: real_time.sleep(5)  # type: ignore[method-assign]
+    raw.navigations = lambda: (_IDP, _FORM)  # type: ignore[method-assign]
+    clock = _Clock()
+
+    with pytest.raises(BrowserActionError) as excinfo:
+        goto_task(
+            load_browser_setup(), "expense-report", _FORM,
+            sign_in_wait_s=0.0, sleep=clock.sleep, now=clock.now, deadline_s=0.3,
+        )  # fmt: skip
+
+    assert getattr(excinfo.value, "chain", None)
+
+
+def test_a_deadline_that_fires_in_the_sign_in_notification_still_ends_the_goto(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    import time as real_time
+
+    from blumkin.browser.actions import BrowserActionError, goto_task
+    from blumkin.config import load_browser_setup
+
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.url_script = [_IDP]
+    clock = _Clock()
+
+    def raises_the_window() -> None:
+        real_time.sleep(5)  # the deadline fires while the window is being raised
+
+    with pytest.raises(BrowserActionError) as excinfo:
+        goto_task(
+            load_browser_setup(), "expense-report", _FORM,
+            sign_in_wait_s=60.0, sleep=clock.sleep, now=clock.now,
+            on_sign_in=raises_the_window, deadline_s=0.3,
+        )  # fmt: skip
+
+    assert "run `blumkin browser goto expense-report` again" in str(excinfo.value)
+    assert raw.abandoned == 1
+
+
+def test_a_failing_sign_in_notification_never_fails_the_goto(raw: _Raw, _config_dir: Path) -> None:
+    from blumkin.browser.actions import goto_task
+    from blumkin.config import load_browser_setup
+
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.url_script = [_IDP, _IDP, _FORM]
+    clock = _Clock()
+
+    def fails() -> None:
+        raise RuntimeError("could not raise the window")
+
+    payload = goto_task(
+        load_browser_setup(), "expense-report", _FORM,
+        sign_in_wait_s=60.0, sleep=clock.sleep, now=clock.now, on_sign_in=fails,
+    )  # fmt: skip
+
+    assert payload["url"] == _FORM
+
+
+def test_the_deadline_retry_hint_says_to_reuse_the_original_address_without_printing_it(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    import time as real_time
+
+    from blumkin.browser.actions import BrowserActionError, goto_task
+    from blumkin.config import load_browser_setup
+
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.url_script = [_FORM]
+    raw.wait_network_quiet = lambda: real_time.sleep(5)  # type: ignore[method-assign]
+    clock = _Clock()
+    url = "https://erp.example.com/expenses/report/SECRET-REPORT-9"
+
+    with pytest.raises(BrowserActionError) as excinfo:
+        goto_task(
+            load_browser_setup(), "expense-report", url,
+            sign_in_wait_s=0.0, sleep=clock.sleep, now=clock.now, deadline_s=0.3,
+        )  # fmt: skip
+
+    message = str(excinfo.value)
+    assert "with the same address if you gave one" in message
+    assert "SECRET-REPORT-9" not in message
+
+
+def test_a_swallowed_expiry_still_abandons_the_connection_before_cleanup(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    import time as real_time
+
+    from blumkin.browser.actions import BrowserActionError, goto_task
+    from blumkin.browser.cdp import DeadlineExpired
+    from blumkin.config import load_browser_setup
+
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.url_script = [_FORM]
+    order: list[str] = []
+
+    def swallows() -> None:
+        try:
+            real_time.sleep(1)
+        except DeadlineExpired:
+            order.append("swallowed")  # a broad handler inside the page work eats the expiry
+        real_time.sleep(0.01)
+
+    raw.wait_network_quiet = swallows  # type: ignore[method-assign]
+    real_abandon = raw.abandon
+    raw.abandon = lambda: (order.append("abandon"), real_abandon())[1]  # type: ignore[method-assign]
+    real_pass = raw.sign_in_pass
+
+    @contextlib.contextmanager
+    def tracked(*args: Any, **kwargs: Any) -> Iterator[None]:
+        try:
+            with real_pass(*args, **kwargs):
+                yield
+        finally:
+            order.append("pass-cleanup")
+
+    raw.sign_in_pass = tracked  # type: ignore[method-assign]
+    clock = _Clock()
+
+    try:
+        goto_task(
+            load_browser_setup(), "expense-report", _FORM,
+            sign_in_wait_s=0.0, sleep=clock.sleep, now=clock.now, deadline_s=0.3,
+        )  # fmt: skip
+    except BrowserActionError:
+        pass
+
+    assert order.index("abandon") < order.index("pass-cleanup")
+
+
+def test_a_goto_deadline_abandons_the_driver_so_closing_it_skips_the_teardown(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    import time as real_time
+
+    from blumkin.browser.actions import BrowserActionError, goto_task
+    from blumkin.config import load_browser_setup
+
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.url_script = [_FORM]
+    raw.wait_network_quiet = lambda: real_time.sleep(5)  # type: ignore[method-assign]
+    clock = _Clock()
+
+    with pytest.raises(BrowserActionError):
+        goto_task(
+            load_browser_setup(), "expense-report", _FORM,
+            sign_in_wait_s=0.0, sleep=clock.sleep, now=clock.now, deadline_s=0.3,
+        )  # fmt: skip
+
+    assert raw.abandoned == 1
+
+
+def test_an_expiry_that_an_inner_handler_turned_into_another_error_still_gets_the_goto_hint(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    import time as real_time
+
+    from blumkin.browser.actions import BrowserActionError, goto_task
+    from blumkin.browser.cdp import DeadlineExpired
+    from blumkin.config import load_browser_setup
+
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.url_script = [_FORM]
+
+    def swallowed() -> None:
+        try:
+            real_time.sleep(1)  # the deadline fires here
+        except DeadlineExpired as exc:  # and an inner handler converts it to another error
+            raise BrowserActionError(
+                "Expected the page to answer, got a connection that stopped"
+            ) from exc
+
+    raw.wait_network_quiet = swallowed  # type: ignore[method-assign]
+    clock = _Clock()
+
+    with pytest.raises(BrowserActionError) as excinfo:
+        goto_task(
+            load_browser_setup(), "expense-report", _FORM,
+            sign_in_wait_s=0.0, sleep=clock.sleep, now=clock.now, deadline_s=0.3,
+        )  # fmt: skip
+
+    assert "run `blumkin browser goto expense-report` again" in str(excinfo.value)
+    assert "The browser is on erp.example.com" in str(excinfo.value)
+    assert raw.abandoned == 1
+
+
+def test_an_inner_per_call_expiry_keeps_its_own_message_and_is_not_rewritten(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    from blumkin.browser.actions import goto_task
+    from blumkin.browser.cdp import DeadlineExpired
+    from blumkin.config import load_browser_setup
+
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.url_script = [_FORM]
+
+    def inner_expiry(url: str) -> None:
+        raise DeadlineExpired("Expected to finish goto within 70 seconds, got no answer")
+
+    raw.goto = inner_expiry  # type: ignore[method-assign]
+    clock = _Clock()
+
+    with pytest.raises(DeadlineExpired) as excinfo:
+        goto_task(
+            load_browser_setup(), "expense-report", _FORM,
+            sign_in_wait_s=0.0, sleep=clock.sleep, now=clock.now,
+        )  # fmt: skip
+
+    assert "within 70 seconds" in str(excinfo.value)
+    assert raw.abandoned == 1  # an expiry still means the connection is no longer trusted
+
+
+def test_the_connection_is_abandoned_before_the_sign_in_pass_cleans_up(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    import time as real_time
+
+    from blumkin.browser.actions import BrowserActionError, goto_task
+    from blumkin.config import load_browser_setup
+
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.url_script = [_FORM]
+    raw.wait_network_quiet = lambda: real_time.sleep(5)  # type: ignore[method-assign]
+    order: list[str] = []
+    real_abandon = raw.abandon
+    raw.abandon = lambda: (order.append("abandon"), real_abandon())[1]  # type: ignore[method-assign]
+    real_pass = raw.sign_in_pass
+
+    @contextlib.contextmanager
+    def tracked(*args: Any, **kwargs: Any) -> Iterator[None]:
+        try:
+            with real_pass(*args, **kwargs):
+                yield
+        finally:
+            order.append("pass-cleanup")
+
+    raw.sign_in_pass = tracked  # type: ignore[method-assign]
+    clock = _Clock()
+
+    with pytest.raises(BrowserActionError):
+        goto_task(
+            load_browser_setup(), "expense-report", _FORM,
+            sign_in_wait_s=0.0, sleep=clock.sleep, now=clock.now, deadline_s=0.3,
+        )  # fmt: skip
+
+    assert order == ["abandon", "pass-cleanup"]
+
+
+def test_a_goto_that_hangs_after_the_sign_in_pass_is_abandoned_once(
+    raw: _Raw, _config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time as real_time
+
+    from blumkin.browser import actions
+    from blumkin.browser.actions import BrowserActionError, goto_task
+    from blumkin.config import load_browser_setup
+
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.url_script = [_FORM]
+    monkeypatch.setattr(actions, "_wait_for_model_page", lambda *a, **k: real_time.sleep(5))
+    clock = _Clock()
+
+    with pytest.raises(BrowserActionError) as excinfo:
+        goto_task(
+            load_browser_setup(), "expense-report", _FORM,
+            sign_in_wait_s=0.0, sleep=clock.sleep, now=clock.now, deadline_s=0.3,
+        )  # fmt: skip
+
+    assert raw.abandoned == 1
+    assert "run `blumkin browser goto expense-report` again" in str(excinfo.value)
+
+
+def test_an_error_well_within_the_deadline_is_not_taken_for_an_expiry(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    from blumkin.browser.actions import BrowserActionError, goto_task
+    from blumkin.config import load_browser_setup
+
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.url_script = [_FORM]
+
+    def fails() -> None:
+        raise BrowserActionError("Expected something else")
+
+    raw.wait_network_quiet = fails  # type: ignore[method-assign]
+    clock = _Clock()
+
+    with pytest.raises(BrowserActionError) as excinfo:
+        goto_task(
+            load_browser_setup(), "expense-report", _FORM,
+            sign_in_wait_s=0.0, sleep=clock.sleep, now=clock.now,
+        )  # fmt: skip
+
+    assert str(excinfo.value) == "Expected something else"
+    assert raw.abandoned == 0
+
+
+def test_the_goto_deadline_covers_every_wait_it_contains() -> None:
+    from blumkin.browser import actions, cdp
+
+    for wait in (0.0, 5.0, 120.0):
+        worst_case = (
+            # the sign-in wait runs twice, each with its settle allowance
+            2 * (wait + actions.SIGN_IN_SETTLE_MAX_S)
+            # the navigation, the network-quiet wait and the stuck-page recovery, with the
+            # same total again as margin (no step runs twice, but the bound must not be low)
+            + 2 * (cdp.DEFAULT_ACTION_TIMEOUT_S + cdp.GOTO_IDLE_WAIT_S + cdp.STUCK_BUDGET_S)
+            # the model-page wait and the one read it may still be in when its bound passes
+            + actions.GOTO_LANDMARK_WAIT_S
+            + 2 * cdp.DEFAULT_ACTION_TIMEOUT_S
+            + cdp.DEADLINE_SLACK_S
+        )
+        assert actions.goto_deadline_s(wait) >= worst_case
+
+
+def test_the_goto_deadline_grows_with_the_sign_in_wait() -> None:
+    from blumkin.browser.actions import goto_deadline_s
+
+    assert goto_deadline_s(120.0) - goto_deadline_s(0.0) == 2 * 120.0
+
+
+def test_a_goto_deadline_on_a_page_with_no_host_names_its_kind_and_the_redirect(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    import time as real_time
+
+    from blumkin.browser.actions import BrowserActionError, goto_task
+    from blumkin.config import load_browser_setup
+
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.url_script = ["chrome-error://chromewebdata/"]
+    real_goto = raw.goto
+
+    def hangs(url: str) -> None:
+        real_goto(url)
+        real_time.sleep(5)
+
+    raw.goto = hangs  # type: ignore[method-assign]
+    clock = _Clock()
+
+    with pytest.raises(BrowserActionError) as excinfo:
+        goto_task(
+            load_browser_setup(), "expense-report", _FORM,
+            sign_in_wait_s=0.0, sleep=clock.sleep, now=clock.now, deadline_s=0.3,
+        )  # fmt: skip
+
+    message = str(excinfo.value)
+    assert "chrome-error page" in message
+    assert "sign-in redirect" in message
+    assert "chromewebdata" not in message
 
 
 def test_a_wait_of_zero_follows_a_redirect_chain_that_is_still_advancing(

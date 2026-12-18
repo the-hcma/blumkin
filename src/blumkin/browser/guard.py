@@ -319,6 +319,12 @@ class GuardedDriver:
         )
         return chosen
 
+    def abandon(self) -> None:
+        """Give up on the connection after a deadline: closing it then skips the teardown."""
+        abandon = getattr(self._raw, "abandon", None)
+        if abandon is not None:
+            abandon()
+
     def close(self) -> None:
         self._raw.close()
 

@@ -816,6 +816,11 @@ class PlaywrightDriver:
             except _playwright_error():
                 return
 
+    def abandon(self) -> None:
+        """Stop trusting this connection (a command's own deadline ran out): `close` then skips
+        the teardown calls that would wait on it (#1042)."""
+        self._expired = True
+
     def close(self) -> None:
         """Disconnect from the browser; it keeps running with the user's session."""
         if self._closed:
@@ -828,6 +833,12 @@ class PlaywrightDriver:
             if self._existing_frames is not None:
                 with contextlib.suppress(Exception):
                     self._existing_frames.close()
+            # A form post the safety net swallowed is only held: it goes out when the process
+            # ends and the route goes with it. Stopping the page's load is bounded per page, so
+            # it is still done here, and nothing else that waits on the connection is called.
+            if self._net_handler is not None:
+                with contextlib.suppress(Exception):
+                    self._cancel_pending_navigations()
             return
         self._disconnect()
 
@@ -1808,13 +1819,33 @@ class PlaywrightDriver:
             self._context.route("**/*", handler)
         except _playwright_error() as exc:
             raise self._action_error("let the sign-in through", exc) from exc
+        except BaseException:
+            # A deadline that fires while the route is being installed leaves the connection
+            # abandoned with a pass that may be in: a page mid-login keeps its exemption
+            # recorded, so closing the connection does not stop the login's own post.
+            if self._expired and self._on_sign_in_page(is_sign_in_host):
+                self._lingering_sign_in = (handler, is_sign_in_host)
+            raise
         # Only now the retained pass goes: with the replacement already in, a login post is never
         # without one, and a failed registration above leaves the retained pass as it was.
-        self._drop_lingering_sign_in()
+        try:
+            self._drop_lingering_sign_in()
+        except BaseException:
+            if self._expired and self._on_sign_in_page(is_sign_in_host):
+                self._lingering_sign_in = (handler, is_sign_in_host)
+            raise
         try:
             yield
         finally:
-            if self._on_sign_in_page(is_sign_in_host):
+            if self._expired:
+                # The connection stopped answering after a deadline: an unroute would wait on
+                # it with no bound left, and the process ends right after the command, which
+                # drops the connection and the route with it. A page still on the identity
+                # provider keeps its pass recorded, though, so the cancel of a held post at
+                # close leaves that page's own login post alone.
+                if self._on_sign_in_page(is_sign_in_host):
+                    self._lingering_sign_in = (handler, is_sign_in_host)
+            elif self._on_sign_in_page(is_sign_in_host):
                 # The block ends mid-login (`goto --sign-in-wait 0`, or a wait that ran out):
                 # the identity provider's page posts its login form a moment later, while the
                 # command is still cleaning up, and the safety net would answer that post with an
@@ -4842,14 +4873,18 @@ class _DeadlineExpired(BrowserActionError):
 
 
 @contextlib.contextmanager
-def _deadline(seconds: float, what: str) -> Iterator[None]:
+def _deadline(
+    seconds: float, what: str, on_fire: Callable[[], None] | None = None
+) -> Iterator[None]:
     """Fail with a `BrowserActionError` when the block runs longer than `seconds`.
 
     Page evaluations through Playwright have no timeout of their own, so a page that hangs (or
     a redirect that never settles) would block a command for good. This uses a timer signal,
     which only works in the main thread of a POSIX process; elsewhere the block runs unbounded,
     as it always did. After an expiry the caller should close the connection rather than reuse
-    it: whether the page did what was asked is not known.
+    it: whether the page did what was asked is not known. `on_fire` runs inside the alarm
+    handler itself, before the error is raised, so a caller can drop the connection even when a
+    broad `except` inside the block swallows the error and cleanup would otherwise wait on it.
     """
     if not hasattr(signal, "SIGALRM") or threading.current_thread() is not threading.main_thread():
         yield
@@ -4868,6 +4903,9 @@ def _deadline(seconds: float, what: str) -> Iterator[None]:
         if not live[0]:  # the block already ended: a late alarm must not raise outside it
             return
         fired[0] = True  # a broad `except` inside the block may swallow what is raised below
+        if on_fire is not None:
+            with contextlib.suppress(Exception):
+                on_fire()
         raise _DeadlineExpired(message())
 
     def message() -> str:
@@ -4890,6 +4928,12 @@ def _deadline(seconds: float, what: str) -> Iterator[None]:
             signal.setitimer(signal.ITIMER_REAL, left, interval)
     if fired[0]:  # the alarm went off but something inside the block swallowed the error
         raise _DeadlineExpired(message())
+
+
+#: The deadline helper and its error, for a caller that bounds a whole command (#1042).
+DEADLINE_SLACK_S = _DEADLINE_SLACK_S
+deadline = _deadline
+DeadlineExpired = _DeadlineExpired
 
 
 class _NeverRaised(Exception):
