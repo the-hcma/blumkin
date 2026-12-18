@@ -1819,9 +1819,21 @@ class PlaywrightDriver:
             self._context.route("**/*", handler)
         except _playwright_error() as exc:
             raise self._action_error("let the sign-in through", exc) from exc
+        except BaseException:
+            # A deadline that fires while the route is being installed leaves the connection
+            # abandoned with a pass that may be in: a page mid-login keeps its exemption
+            # recorded, so closing the connection does not stop the login's own post.
+            if self._expired and self._on_sign_in_page(is_sign_in_host):
+                self._lingering_sign_in = (handler, is_sign_in_host)
+            raise
         # Only now the retained pass goes: with the replacement already in, a login post is never
         # without one, and a failed registration above leaves the retained pass as it was.
-        self._drop_lingering_sign_in()
+        try:
+            self._drop_lingering_sign_in()
+        except BaseException:
+            if self._expired and self._on_sign_in_page(is_sign_in_host):
+                self._lingering_sign_in = (handler, is_sign_in_host)
+            raise
         try:
             yield
         finally:

@@ -4919,6 +4919,31 @@ def test_an_abandoned_sign_in_pass_on_the_identity_provider_does_not_stop_the_lo
     assert pw.browser.close_calls == 0
 
 
+def test_a_connection_abandoned_while_the_sign_in_pass_is_set_up_does_not_stop_the_login() -> None:
+    from blumkin.browser.cdp import DeadlineExpired
+
+    pw, driver = _driver()
+    driver.block_form_submission()
+    context = pw.browser.contexts[0]
+    pw.page.url = "https://login.example.net/sso"
+    real_route = context.route
+
+    def route_then_expire(pattern: str, handler: Any) -> None:
+        real_route(pattern, handler)
+        driver.abandon()  # the deadline fires while the pass is being installed
+        raise DeadlineExpired("Expected to open the page within 1 seconds")
+
+    context.route = route_then_expire  # type: ignore[method-assign]
+
+    with pytest.raises(DeadlineExpired):
+        with driver.sign_in_pass(lambda host: host == "login.example.net"):
+            pass  # never reached
+    driver.close()
+
+    assert "cdp:page:Page.stopLoading" not in context.events
+    assert pw.browser.close_calls == 0
+
+
 def test_an_abandoned_sign_in_pass_on_the_application_page_still_stops_a_held_post() -> None:
     pw, driver = _driver()
     driver.block_form_submission()
