@@ -3366,11 +3366,65 @@ def test_an_upload_to_an_element_that_is_not_a_file_input_is_refused_unsent(
 
     pw, driver = _driver()
     pw.page.upload_is_file_input = False
+    pw.page.label_counts["input[type=file]"] = 1
 
-    with pytest.raises(BrowserActionError, match="to be a file input"):
+    with pytest.raises(BrowserActionError, match="to be a file input") as refused:
         driver.upload("File Name or URL", _receipt(tmp_path), FieldTarget(nth=1))
 
+    # The refusal names the page's real file inputs, so the operator can pick the right label.
+    assert "file inputs in the searched page, dialog or frame: 1." in str(refused.value)
+    assert "by its whole name with --exact" in str(refused.value)
+    assert "--nth counts the matches of the label" in str(refused.value)
+    assert "--role does not take file" in str(refused.value)
+    assert ("locator", "input[type=file]") in pw.page.calls
+
     assert not any(call[0] == "upload" for call in pw.page.calls)
+
+
+def test_a_file_input_name_too_long_to_show_whole_ends_in_dots(tmp_path: Path) -> None:
+    pw, driver = _driver()
+    pw.page.upload_is_file_input = False
+    pw.page.label_counts["input[type=file]"] = 1
+    # The first answer is the upload's own element; the second is the listed file input.
+    pw.page.match_infos = [
+        {"role": "textbox", "name": "box", "visible": True},
+        {"role": "textbox", "name": "N" * 150, "visible": True},
+    ]
+
+    with pytest.raises(BrowserActionError) as refused:
+        driver.upload("File Name or URL", _receipt(tmp_path))
+
+    shown = str(refused.value)
+    assert "N" * 100 + "..." in shown
+    assert "N" * 101 not in shown
+    assert "ending in ..." in shown
+
+
+def test_the_refusal_gives_no_advice_when_the_page_has_no_file_input(tmp_path: Path) -> None:
+    pw, driver = _driver()
+    pw.page.upload_is_file_input = False
+    pw.page.label_counts["input[type=file]"] = 0
+
+    with pytest.raises(BrowserActionError, match="no file input was found") as refused:
+        driver.upload("File Name or URL", _receipt(tmp_path))
+
+    assert "--exact" not in str(refused.value)
+
+
+def test_the_refusal_says_when_the_file_inputs_could_not_be_listed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.browser import cdp
+
+    pw, driver = _driver()
+    pw.page.upload_is_file_input = False
+
+    def failing(self: object, base: object, count: int, **kwargs: object) -> str:
+        raise PlaywrightError("page gone")
+
+    monkeypatch.setattr(cdp.PlaywrightDriver, "_describe_matches", failing)
+    with pytest.raises(BrowserActionError, match="could not be listed"):
+        driver.upload("File Name or URL", _receipt(tmp_path))
 
 
 def test_a_probe_the_page_refused_does_not_block_an_upload(tmp_path: Path) -> None:
