@@ -60,6 +60,8 @@ class _Handle:
 
     def evaluate(self, script: str, arg: Any = None) -> Any:
         self._page.calls.append(("handle-evaluate",))
+        if "isFileInput" in script:
+            return self._page.upload_is_file_input
         if "inputHidden" in script:
             if self._page.upload_hidden_after:
                 return self._page.upload_hidden_after.pop(0)
@@ -230,6 +232,7 @@ class _Page:
         self.visible_counts: dict[str, int] = {}
         #: What the upload probes report: a hidden input, and the state after the file is set.
         self.upload_hidden: bool | None = False
+        self.upload_is_file_input: bool | None = True  # what the element-kind probe answers
         self.upload_hidden_after: list[bool | None] = []  # answers for later visibility probes
         #: The name counts before the file is set, and the state read after it.
         self.upload_before: dict[str, Any] = {"near": 0, "body": 0}
@@ -3352,6 +3355,31 @@ def test_an_upload_does_not_prefer_a_visible_field_over_a_hidden_drop_zone(tmp_p
 
     with pytest.raises(BrowserActionError, match="got 2"):
         driver.upload("File", _receipt(tmp_path))
+
+
+def test_an_upload_to_an_element_that_is_not_a_file_input_is_refused_unsent(
+    tmp_path: Path,
+) -> None:
+    # Oracle's attachments dialog: the label names hidden text boxes, and the visible
+    # `Choose File` control is another element (#1044). Success there would be a lie.
+    from blumkin.browser.cdp import FieldTarget
+
+    pw, driver = _driver()
+    pw.page.upload_is_file_input = False
+
+    with pytest.raises(BrowserActionError, match="to be a file input"):
+        driver.upload("File Name or URL", _receipt(tmp_path), FieldTarget(nth=1))
+
+    assert not any(call[0] == "upload" for call in pw.page.calls)
+
+
+def test_a_probe_the_page_refused_does_not_block_an_upload(tmp_path: Path) -> None:
+    pw, driver = _driver()
+    pw.page.upload_is_file_input = None
+
+    driver.upload("Receipt", _receipt(tmp_path))
+
+    assert any(call[0] == "upload" for call in pw.page.calls)
 
 
 def test_a_name_the_page_already_showed_cannot_vouch_for_the_upload(tmp_path: Path) -> None:
