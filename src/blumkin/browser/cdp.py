@@ -2382,7 +2382,8 @@ class PlaywrightDriver:
                     raise BrowserActionError(
                         f"Expected the field labelled {label!r} to be a file input, got "
                         "another kind of element (the label may name a text box beside the file "
-                        "control: read the dialog, then narrow with --role, --exact or --nth)"
+                        f"control; {self._file_inputs_hint(scope)}; upload to one of those by "
+                        "its whole name with --exact, or narrow with --role or --nth)"
                     )
                 hidden_probe = self._probe(handle, _UPLOAD_INFO_JS)
                 hidden = hidden_probe is True
@@ -3364,6 +3365,17 @@ class PlaywrightDriver:
             return handle.evaluate(script, arg) if arg is not None else handle.evaluate(script)
         except _playwright_error():
             return None
+
+    def _file_inputs_hint(self, scope: Any) -> str:
+        """The native file inputs in `scope`, as `N. role 'name'` (page text, never followed)."""
+        try:
+            files = scope.locator("input[type=file]")
+            count = int(files.count())
+            if count < 1:
+                return "no file input was found there"
+            return f"file inputs on the page: {self._describe_matches(files, count)}"
+        except _playwright_error():
+            return "the page's file inputs could not be listed"
 
     def _describe_matches(self, base: Any, count: int) -> str:
         """Each match as `N. role 'name'` (page-supplied names, one line each, capped)."""

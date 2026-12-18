@@ -3366,9 +3366,14 @@ def test_an_upload_to_an_element_that_is_not_a_file_input_is_refused_unsent(
 
     pw, driver = _driver()
     pw.page.upload_is_file_input = False
+    pw.page.label_counts["input[type=file]"] = 1
 
-    with pytest.raises(BrowserActionError, match="to be a file input"):
+    with pytest.raises(BrowserActionError, match="to be a file input") as refused:
         driver.upload("File Name or URL", _receipt(tmp_path), FieldTarget(nth=1))
+
+    # The refusal names the page's real file inputs, so the operator can pick the right label.
+    assert "file inputs on the page: 1." in str(refused.value)
+    assert ("locator", "input[type=file]") in pw.page.calls
 
     assert not any(call[0] == "upload" for call in pw.page.calls)
 
