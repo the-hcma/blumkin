@@ -4321,6 +4321,11 @@ _MATCH_INFO_JS = (
     "return {role: role, name: name.trim(), visible: visible, row: row}; }"
 )
 
+#: Whether the element is a native file input (`isFileInput`); read-only.
+_UPLOAD_KIND_JS = (
+    "(e) => { const isFileInput = e.tagName === 'INPUT' && e.type === 'file'; return isFileInput; }"
+)
+
 #: Whether a file input is hidden, zero-size, invisible or out of sight (a drop zone's input
 #: often is one: `display: none`, a 1px box, `opacity: 0`, a clip, a box an ancestor cuts off, or
 #: one placed beyond the document's top or left edge, where nothing can scroll to it). An
@@ -4349,10 +4354,6 @@ _MATCH_INFO_JS = (
 #: itself in view holds it;
 #: any other box is out of sight beyond the document's top or left edge, judged by the bounds
 #: a scroller on the way leaves it. Boxes are compared in viewport coordinates.
-#: Whether the element is a native file input (`isFileInput`); read-only.
-_UPLOAD_KIND_JS = (
-    "(e) => { const isFileInput = e.tagName === 'INPUT' && e.type === 'file'; return isFileInput; }"
-)
 _UPLOAD_INFO_JS = (
     "(e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e); "
     "const cut = (v) => v === 'hidden' || v === 'clip'; "
