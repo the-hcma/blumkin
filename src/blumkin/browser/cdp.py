@@ -4852,14 +4852,18 @@ class _DeadlineExpired(BrowserActionError):
 
 
 @contextlib.contextmanager
-def _deadline(seconds: float, what: str) -> Iterator[None]:
+def _deadline(
+    seconds: float, what: str, on_fire: Callable[[], None] | None = None
+) -> Iterator[None]:
     """Fail with a `BrowserActionError` when the block runs longer than `seconds`.
 
     Page evaluations through Playwright have no timeout of their own, so a page that hangs (or
     a redirect that never settles) would block a command for good. This uses a timer signal,
     which only works in the main thread of a POSIX process; elsewhere the block runs unbounded,
     as it always did. After an expiry the caller should close the connection rather than reuse
-    it: whether the page did what was asked is not known.
+    it: whether the page did what was asked is not known. `on_fire` runs inside the alarm
+    handler itself, before the error is raised, so a caller can drop the connection even when a
+    broad `except` inside the block swallows the error and cleanup would otherwise wait on it.
     """
     if not hasattr(signal, "SIGALRM") or threading.current_thread() is not threading.main_thread():
         yield
@@ -4878,6 +4882,9 @@ def _deadline(seconds: float, what: str) -> Iterator[None]:
         if not live[0]:  # the block already ended: a late alarm must not raise outside it
             return
         fired[0] = True  # a broad `except` inside the block may swallow what is raised below
+        if on_fire is not None:
+            with contextlib.suppress(Exception):
+                on_fire()
         raise _DeadlineExpired(message())
 
     def message() -> str:

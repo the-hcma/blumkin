@@ -774,7 +774,7 @@ def goto_task(
     def act(driver: GuardedDriver) -> dict[str, Any]:
         started = time.monotonic()
         try:
-            with _goto_deadline(total, "open the page"):
+            with _goto_deadline(total, "open the page", lambda: abandon(driver)):
                 return _goto_in_deadline(driver, started)
         except BrowserActionError as exc:
             # A refusal that came well within the deadline (a blocked host, a sign-in timeout)
@@ -797,8 +797,8 @@ def goto_task(
                 f"Expected to open the page within {total:g} seconds, got no answer from the "
                 f"page; the action may or may not have happened. The browser is {where}; it "
                 f"may still be moving through a sign-in redirect, so wait a few seconds and "
-                f"run `blumkin browser goto {task}` again, and if it is on a sign-in page, "
-                "sign in by hand first"
+                f"run `blumkin browser goto {task}` again (with the same address if you gave "
+                "one), and if it is on a sign-in page, sign in by hand first"
             )
             chain = getattr(exc, "chain", None) or _chain_report(
                 driver.navigations(), hosts, sign_in_hosts
@@ -3084,8 +3084,8 @@ def _require_allowed_url(url: str, task: str, hosts: Sequence[str], when: str) -
                 f"Expected the page to be on an allowed_hosts host of task {task!r} after "
                 f"{when}, got 'no host' ({_hostless_kind(parts.scheme)}); the browser may still "
                 f"be moving through a sign-in redirect, so wait a few seconds and run "
-                f"`blumkin browser goto {task}` again, and sign in by hand if it lands on a "
-                "sign-in page"
+                f"`blumkin browser goto {task}` again (with the same address if you gave one), "
+                "and sign in by hand if it lands on a sign-in page"
             )
         raise HostBlockedError(
             f"Expected the page to be on an allowed_hosts host of task {task!r} after {when}, "

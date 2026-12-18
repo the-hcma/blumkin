@@ -2828,6 +2828,78 @@ def test_a_goto_deadline_keeps_the_redirect_chain_in_its_error(
     assert getattr(excinfo.value, "chain", None)
 
 
+def test_the_deadline_retry_hint_says_to_reuse_the_original_address_without_printing_it(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    import time as real_time
+
+    from blumkin.browser.actions import BrowserActionError, goto_task
+    from blumkin.config import load_browser_setup
+
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.url_script = [_FORM]
+    raw.wait_network_quiet = lambda: real_time.sleep(5)  # type: ignore[method-assign]
+    clock = _Clock()
+    url = "https://erp.example.com/expenses/report/SECRET-REPORT-9"
+
+    with pytest.raises(BrowserActionError) as excinfo:
+        goto_task(
+            load_browser_setup(), "expense-report", url,
+            sign_in_wait_s=0.0, sleep=clock.sleep, now=clock.now, deadline_s=0.3,
+        )  # fmt: skip
+
+    message = str(excinfo.value)
+    assert "with the same address if you gave one" in message
+    assert "SECRET-REPORT-9" not in message
+
+
+def test_a_swallowed_expiry_still_abandons_the_connection_before_cleanup(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    import time as real_time
+
+    from blumkin.browser.actions import BrowserActionError, goto_task
+    from blumkin.browser.cdp import DeadlineExpired
+    from blumkin.config import load_browser_setup
+
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.url_script = [_FORM]
+    order: list[str] = []
+
+    def swallows() -> None:
+        try:
+            real_time.sleep(1)
+        except DeadlineExpired:
+            order.append("swallowed")  # a broad handler inside the page work eats the expiry
+        real_time.sleep(0.01)
+
+    raw.wait_network_quiet = swallows  # type: ignore[method-assign]
+    real_abandon = raw.abandon
+    raw.abandon = lambda: (order.append("abandon"), real_abandon())[1]  # type: ignore[method-assign]
+    real_pass = raw.sign_in_pass
+
+    @contextlib.contextmanager
+    def tracked(*args: Any, **kwargs: Any) -> Iterator[None]:
+        try:
+            with real_pass(*args, **kwargs):
+                yield
+        finally:
+            order.append("pass-cleanup")
+
+    raw.sign_in_pass = tracked  # type: ignore[method-assign]
+    clock = _Clock()
+
+    try:
+        goto_task(
+            load_browser_setup(), "expense-report", _FORM,
+            sign_in_wait_s=0.0, sleep=clock.sleep, now=clock.now, deadline_s=0.3,
+        )  # fmt: skip
+    except BrowserActionError:
+        pass
+
+    assert order.index("abandon") < order.index("pass-cleanup")
+
+
 def test_a_goto_deadline_abandons_the_driver_so_closing_it_skips_the_teardown(
     raw: _Raw, _config_dir: Path
 ) -> None:
@@ -2856,14 +2928,19 @@ def test_an_expiry_that_an_inner_handler_turned_into_another_error_still_gets_th
     import time as real_time
 
     from blumkin.browser.actions import BrowserActionError, goto_task
+    from blumkin.browser.cdp import DeadlineExpired
     from blumkin.config import load_browser_setup
 
     _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
     raw.url_script = [_FORM]
 
     def swallowed() -> None:
-        real_time.sleep(1)  # the deadline fires here, and an inner handler converts it
-        raise BrowserActionError("Expected the page to answer, got a connection that stopped")
+        try:
+            real_time.sleep(1)  # the deadline fires here
+        except DeadlineExpired as exc:  # and an inner handler converts it to another error
+            raise BrowserActionError(
+                "Expected the page to answer, got a connection that stopped"
+            ) from exc
 
     raw.wait_network_quiet = swallowed  # type: ignore[method-assign]
     clock = _Clock()
