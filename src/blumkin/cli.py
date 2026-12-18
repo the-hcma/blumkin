@@ -3455,7 +3455,14 @@ def browser_launch(
     if raised and raised.get("raised"):
         lines.append(f"window raised: {sanitize_terminal(raised.get('title') or '(untitled)')}")
     elif raised and sys.platform == "darwin":
-        lines.append(f"window not raised: {sanitize_terminal(str(raised.get('reason') or ''))}")
+        # The reason is long and technical (it stays in `--json`); the person needs to know
+        # the window may be hidden, where to look, and what to allow (#1043).
+        name = sanitize_terminal(str(payload["browser"])).capitalize()
+        lines.append(
+            f"window not raised: the {name} window may be behind other windows; look for the "
+            f"separate {name} icon in the Dock, or allow your terminal under System Settings > "
+            "Privacy & Security > Accessibility"
+        )
     if payload["fallback_from"]:
         lines.append(
             f"note: {payload['fallback_from']} is not installed; using {payload['browser']}"
