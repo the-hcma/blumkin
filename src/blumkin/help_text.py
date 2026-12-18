@@ -3487,8 +3487,8 @@ message keeps its structure in Gmail and Outlook; pass `--body-type text` for a
 literal plain-text body. A markdown body that holds an email address typed as plain
 text gets a `warnings` entry naming the `[addr](mailto:addr)` link to write instead
 (`channel draft`, `chat draft` and `mail update-draft` do the same). `--to` / `--cc` /
-`--bcc` repeat or take comma-separated lists. Keep attachments under 2 MB each. Use ASCII hyphens in the body, not em
-dashes. To answer a message use `mail reply --id ...` (`--all` for reply-all) or
+`--bcc` repeat or take comma-separated lists. Keep attachments under 2 MB each. Use ASCII
+hyphens in the body, not em dashes. To answer a message use `mail reply --id ...` (`--all` for reply-all) or
 `mail forward --id ...`: a fresh draft does not join the conversation, so one whose
 subject starts with `RE:` / `FW:` / `Fwd:`, or that matches a message in the mailbox
 to or from the same person, is refused. Pass `--new-thread` when you mean to start a
