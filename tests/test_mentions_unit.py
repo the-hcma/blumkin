@@ -945,9 +945,22 @@ def test_bare_email_warnings_name_each_address_once_with_the_link_to_write() -> 
 
 
 def test_an_address_already_written_as_a_link_is_not_flagged() -> None:
-    body = "Write to [ada@example.com](mailto:ada@example.com) or <https://x.test/?a=b@c.test>"
+    body = "Write to [ada@example.com](mailto:ada@example.com) today"
 
     assert bare_email_warnings(body, True) == []
+
+
+def test_an_address_inside_a_url_is_part_of_the_url_not_a_bare_address() -> None:
+    body = "See https://example.test/?to=ada@example.com and http://x.test/a/b@c.test"
+
+    assert bare_email_warnings(body, True) == []
+
+
+def test_an_angle_bracket_address_is_still_flagged_because_it_is_not_rendered_as_a_link() -> None:
+    # The mail and chat renderers do not turn <addr> into an anchor, so it stays unclickable.
+    found = bare_email_warnings("write <ada@example.com> today", True)
+
+    assert len(found) == 1 and "[ada@example.com](mailto:ada@example.com)" in found[0]
 
 
 def test_an_address_in_a_code_span_or_fence_is_an_example_not_a_warning() -> None:
