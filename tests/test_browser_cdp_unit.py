@@ -3467,6 +3467,16 @@ def test_a_name_the_page_shows_after_a_re_render_is_not_called_attached_or_missi
     assert seen.holds_intended is None  # nothing left in the input to compare
 
 
+def test_a_removed_input_that_still_lists_files_is_compared_exactly(tmp_path: Path) -> None:
+    pw, driver = _driver()
+    pw.page.upload_state = {"connected": False, "files": ["RECEIPT.PNG"], "near": 0, "body": 0}
+    pw.page.upload_before = {"near": 0, "body": 0}
+
+    seen = driver.upload("Receipt", _receipt(tmp_path))
+
+    assert seen.holds_intended is False  # another case of the name is not the file set
+
+
 def test_a_name_that_is_nowhere_on_the_page_is_not_attached(tmp_path: Path) -> None:
     pw, driver = _driver()
     pw.page.upload_state = {"connected": False, "files": [], "near": 0, "body": 0}

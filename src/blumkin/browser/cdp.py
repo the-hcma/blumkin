@@ -3345,9 +3345,10 @@ class PlaywrightDriver:
         # The names the input holds, as the browser reports them, against the file's own name:
         # the cleaned copies in `files` are for display and are never compared.
         raw = [str(item) for item in list(state.get("files") or ())[:_MAX_FILES]]
-        # A replaced input holds nothing to compare, so whether the file is attached is not
-        # known from its list (the page-wide name count is weaker evidence): `None`, not False.
-        holds_it: bool | None = name in raw if state.get("connected") else None
+        # An input the form removed and that lists no file has nothing to compare, so whether
+        # the file is attached is not known from it (the page-wide name count is weaker
+        # evidence): `None`, not False. A removed input that still lists files is compared.
+        holds_it: bool | None = name in raw if state.get("connected") or raw else None
         if shown:
             persisted = "shown"
         elif not state.get("connected") or not files:
