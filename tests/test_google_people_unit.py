@@ -20,7 +20,13 @@ _DIRECTORY_SCOPE = "https://www.googleapis.com/auth/directory.readonly"
 _GOOGLE_PEOPLE = "blumkin.providers.google.people"
 
 
-def _contact(name: str, *emails: str, title: str | None = None, company: str | None = None) -> dict:
+def _contact(
+    name: str,
+    *emails: str,
+    title: str | None = None,
+    company: str | None = None,
+    phones: tuple[str, ...] = (),
+) -> dict:
     person: dict = {
         "names": [{"displayName": name}],
         "emailAddresses": [
@@ -29,6 +35,8 @@ def _contact(name: str, *emails: str, title: str | None = None, company: str | N
     }
     if title or company:
         person["organizations"] = [{"title": title, "name": company}]
+    if phones:
+        person["phoneNumbers"] = [{"value": number} for number in phones]
     return {"person": person}
 
 
@@ -269,8 +277,45 @@ def test_people_resolve_name_filter_applies_on_top_of_an_email_match(tmp_path: P
 def test_people_resolve_refuses_a_unique_match_without_an_email(tmp_path: Path) -> None:
     """A single hit with no address is not something a caller can act on."""
     service = _service(contacts=[_contact("Ada Lovelace")])
-    with _patched(service), pytest.raises(LookupError, match="no email on people match"):
+    with _patched(service), pytest.raises(LookupError, match="found a match but it has no email"):
         asyncio.run(GoogleWorkspaceProvider(_cfg(tmp_path)).people_resolve(name="Ada"))
+
+
+def test_the_no_email_refusal_says_a_contact_was_found(tmp_path: Path) -> None:
+    """Not "no such person": the match exists and was dropped for lack of an address (#1053)."""
+    service = _service(contacts=[_contact("Ada Lovelace", phones=("+1 555 0100",))])
+    with _patched(service), pytest.raises(LookupError) as refused:
+        asyncio.run(GoogleWorkspaceProvider(_cfg(tmp_path)).people_resolve(name="Ada"))
+    assert "found a match but it has no email address" in str(refused.value)
+    assert "+1 555 0100" not in str(refused.value)  # a number is never put in an error
+
+
+def test_people_resolve_returns_a_contacts_phone_numbers(tmp_path: Path) -> None:
+    service = _service(
+        contacts=[_contact("Ada Lovelace", "ada@example.com", phones=("+1 555 0100", "555 0101"))]
+    )
+    with _patched(service):
+        payload = asyncio.run(GoogleWorkspaceProvider(_cfg(tmp_path)).people_resolve(name="Ada"))
+    assert payload["person"]["phones"] == ["+1 555 0100", "555 0101"]
+    mask = service.people.return_value.searchContacts.call_args.kwargs["readMask"]
+    assert "phoneNumbers" in mask.split(",")
+
+
+def test_a_contact_without_phone_numbers_has_an_empty_list(tmp_path: Path) -> None:
+    service = _service(contacts=[_contact("Ada Lovelace", "ada@example.com")])
+    with _patched(service):
+        payload = asyncio.run(GoogleWorkspaceProvider(_cfg(tmp_path)).people_resolve(name="Ada"))
+    assert payload["person"]["phones"] == []
+
+
+def test_a_merged_contact_and_directory_row_keeps_every_phone_number(tmp_path: Path) -> None:
+    service = _service(
+        contacts=[_contact("Ada Lovelace", "ada@example.com", phones=("+1 555 0100",))],
+        directory=[_contact("Ada Lovelace", "ada@example.com", phones=("+1 555 0199",))["person"]],
+    )
+    with _patched(service):
+        payload = asyncio.run(GoogleWorkspaceProvider(_cfg(tmp_path)).people_resolve(name="Ada"))
+    assert payload["person"]["phones"] == ["+1 555 0100", "+1 555 0199"]
 
 
 def test_people_resolve_propagates_403_when_the_directory_scope_is_missing(tmp_path: Path) -> None:
@@ -328,3 +373,43 @@ def test_people_resolve_by_email_is_case_insensitive_but_returns_api_casing(
             GoogleWorkspaceProvider(_cfg(tmp_path)).people_resolve(email="ADA@work.EXAMPLE")
         )
     assert payload["person"]["email"] == "Ada@Work.example"
+
+
+def test_two_rows_without_an_email_for_one_person_keep_every_phone_number(tmp_path: Path) -> None:
+    service = _service(
+        contacts=[_contact("Ada Lovelace", phones=("+1 555 0100",))],
+        directory=[_contact("Ada Lovelace", phones=("+1 555 0199",))["person"]],
+    )
+    with _patched(service), pytest.raises(LookupError) as refused:
+        asyncio.run(GoogleWorkspaceProvider(_cfg(tmp_path)).people_resolve(name="Ada"))
+    assert "found a match but it has no email" in str(refused.value)
+    merged = _merged_rows(service)
+    assert merged[0]["phones"] == ["+1 555 0100", "+1 555 0199"]
+
+
+def _merged_rows(service: MagicMock) -> list[dict]:
+    from blumkin.providers.google import people as google_people
+
+    rows = [
+        google_people._person_to_dict(item)
+        for item in (
+            *service.people.return_value.searchContacts.return_value.execute.return_value[
+                "results"
+            ],
+            *service.people.return_value.searchDirectoryPeople.return_value.execute.return_value[
+                "people"
+            ],
+        )
+    ]
+    return google_people._merge_by_any_address(rows)
+
+
+def test_no_email_rows_with_different_companies_do_not_share_phone_numbers() -> None:
+    from blumkin.providers.google import people as google_people
+
+    first = _contact("Sam Lee", company="Acme", phones=("+1 555 0100",))["person"]
+    second = _contact("Sam Lee", company="Globex", phones=("+1 555 0199",))["person"]
+    rows = google_people._merge_by_any_address(
+        [google_people._person_to_dict(first), google_people._person_to_dict(second)]
+    )
+    assert [row["phones"] for row in rows][0] == ["+1 555 0100"]

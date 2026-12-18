@@ -4008,6 +4008,10 @@ Examples:
 Fail-closed: zero matches exits 5 (not_found); more than one exits 2 with
 `ambiguous: true` and the candidates - ask which person, never guess. Needs
 `wo1162425_scopes = true` (People.Read).
+
+The lookup is for email addresses: a single match with no email is refused (the error
+says a match was found; several matches still list it), and each match lists its
+`phones` when the contact has any.
 """
 
 PEOPLE_RESOLVE_EPILOG = PEOPLE_EPILOG

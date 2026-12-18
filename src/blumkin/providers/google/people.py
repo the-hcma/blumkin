@@ -22,7 +22,7 @@ from blumkin.providers.google_auth import PEOPLE_SCOPES, get_credentials, persis
 from blumkin.providers.google_http import build_api_service, execute
 from blumkin.skills.people import _DEFAULT_TOP, _MAX_TOP, _dedupe_matches
 
-_READ_MASK = "emailAddresses,names,organizations"
+_READ_MASK = "emailAddresses,names,organizations,phoneNumbers"
 # People API caps searchContacts / searchDirectoryPeople pageSize at 30, below the
 # shared --top ceiling of 50. Clamp rather than reject, so --top means the same
 # thing on both providers instead of erroring where Graph succeeds.
@@ -103,13 +103,22 @@ async def people_resolve(
     ambiguous = len(matches) != 1
     if not ambiguous and not matches[0].get("email"):
         label = query_name or query_email
-        raise LookupError(f"no email on people match for {label!r}")
+        raise LookupError(
+            f"found a match but it has no email address for {label!r}: there is no address to "
+            "return, so it is refused (a lookup that matches several people still lists it)"
+        )
     return {
         "ambiguous": ambiguous,
         "matches": matches,
         "person": None if ambiguous else matches[0],
         "query": {"email": query_email, "name": query_name},
     }
+
+
+def _companies_agree(first: object, second: object) -> bool:
+    """Two rows can be one person unless both name a company and the companies differ."""
+    left, right = str(first or "").casefold(), str(second or "").casefold()
+    return not left or not right or left == right
 
 
 def _merge_by_any_address(people: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -135,6 +144,9 @@ def _merge_by_any_address(people: list[dict[str, Any]]) -> list[dict[str, Any]]:
             existing["emails"] = sorted(merged)
             for key in ("company", "display_name", "job_title"):
                 existing[key] = existing.get(key) or person.get(key)
+            existing["phones"] = list(
+                dict.fromkeys([*(existing.get("phones") or []), *(person.get("phones") or [])])
+            )
             for addr in addresses:
                 seen[addr] = hit
             continue
@@ -142,8 +154,28 @@ def _merge_by_any_address(people: list[dict[str, Any]]) -> list[dict[str, Any]]:
             for addr in addresses:
                 seen[addr] = len(out)
             out.append(person)
-        else:
-            out.append(person)
+            continue
+        # No address in either source: the same name (with no conflicting company) is taken as
+        # one person, so the second row's phone numbers are not lost to the name dedupe below.
+        # Two people who share a name and a company cannot be told apart here.
+        name_key = str(person.get("display_name") or "").casefold()
+        twin = next(
+            (
+                row
+                for row in out
+                if not row.get("email")
+                and not row.get("emails")
+                and str(row.get("display_name") or "").casefold() == name_key
+                and _companies_agree(row.get("company"), person.get("company"))
+            ),
+            None,
+        )
+        if twin is not None:
+            twin["phones"] = list(
+                dict.fromkeys([*(twin.get("phones") or []), *(person.get("phones") or [])])
+            )
+            continue
+        out.append(person)
     # Rows without any address still need the shared name/UPN dedupe.
     return _dedupe_matches(out)
 
@@ -214,6 +246,11 @@ def _person_to_dict(result: Mapping[str, Any]) -> dict[str, Any]:
         ),
         addresses[0] if addresses else None,
     )
+    phones = [
+        str(item.get("value"))
+        for item in person.get("phoneNumbers") or []
+        if isinstance(item, Mapping) and item.get("value")
+    ]
     names = person.get("names") or []
     organizations = person.get("organizations") or []
     first_name = names[0] if names and isinstance(names[0], Mapping) else {}
@@ -224,6 +261,7 @@ def _person_to_dict(result: Mapping[str, Any]) -> dict[str, Any]:
         "email": primary,
         "emails": addresses,
         "job_title": first_org.get("title"),
+        "phones": phones,
         # Graph-only concept; kept so the --json shape matches across providers.
         "user_principal_name": None,
     }
