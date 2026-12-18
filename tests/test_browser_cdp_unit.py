@@ -4901,6 +4901,39 @@ def test_the_sign_in_pass_stays_while_the_block_ends_on_a_sign_in_page() -> None
     assert pw.page.context.unrouted == []  # the identity provider's next post is still let through
 
 
+def test_an_abandoned_sign_in_pass_on_the_identity_provider_does_not_stop_the_login() -> None:
+    pw, driver = _driver()
+    driver.block_form_submission()
+    context = pw.browser.contexts[0]
+    pw.page.url = "https://login.example.net/sso"
+
+    with driver.sign_in_pass(lambda host: host == "login.example.net"):
+        driver.abandon()  # the goto deadline ran out while the user is signing in
+
+    driver.close()
+
+    # The page is mid-login and no write was swallowed on it: its pending load is the identity
+    # provider's own post, which must not be cancelled, and nothing waits on the connection.
+    assert "cdp:page:Page.stopLoading" not in context.events
+    assert context.unrouted == []
+    assert pw.browser.close_calls == 0
+
+
+def test_an_abandoned_sign_in_pass_on_the_application_page_still_stops_a_held_post() -> None:
+    pw, driver = _driver()
+    driver.block_form_submission()
+    context = pw.browser.contexts[0]
+    pw.page.url = "https://erp.example.com/expenses"
+    _swallow_a_post(driver, pw.page)
+
+    with driver.sign_in_pass(lambda host: host == "login.example.net"):
+        driver.abandon()
+
+    driver.close()
+
+    assert "cdp:page:Page.stopLoading" in context.events
+
+
 def test_the_sign_in_pass_ends_when_the_block_ends_on_the_applications_page() -> None:
     pw, driver = _driver()
     pw.page.url = "https://app.example.com/home"

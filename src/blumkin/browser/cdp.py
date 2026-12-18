@@ -1828,8 +1828,11 @@ class PlaywrightDriver:
             if self._expired:
                 # The connection stopped answering after a deadline: an unroute would wait on
                 # it with no bound left, and the process ends right after the command, which
-                # drops the connection and the route with it.
-                pass
+                # drops the connection and the route with it. A page still on the identity
+                # provider keeps its pass recorded, though, so the cancel of a held post at
+                # close leaves that page's own login post alone.
+                if self._on_sign_in_page(is_sign_in_host):
+                    self._lingering_sign_in = (handler, is_sign_in_host)
             elif self._on_sign_in_page(is_sign_in_host):
                 # The block ends mid-login (`goto --sign-in-wait 0`, or a wait that ran out):
                 # the identity provider's page posts its login form a moment later, while the
