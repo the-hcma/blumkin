@@ -2375,6 +2375,15 @@ class PlaywrightDriver:
                 locator = self._field(scope, label, target)
                 self._still_allowed(scope, target)
                 handle = locator.element_handle(timeout=self._timeout_ms)
+                # A label can name a text box beside the file control (Oracle's attachments
+                # dialog hides three of them next to the visible `Choose File` input): setting
+                # files there fails or lands nowhere, so say so before anything is sent (#1044).
+                if self._probe(handle, _UPLOAD_KIND_JS) is False:
+                    raise BrowserActionError(
+                        f"Expected the field labelled {label!r} to be a file input, got "
+                        "another kind of element (the label may name a text box beside the file "
+                        "control: read the dialog, then narrow with --role, --exact or --nth)"
+                    )
                 hidden_probe = self._probe(handle, _UPLOAD_INFO_JS)
                 hidden = hidden_probe is True
                 # Only a probe that answered "not hidden" makes the input's own file list the
@@ -4340,6 +4349,10 @@ _MATCH_INFO_JS = (
 #: itself in view holds it;
 #: any other box is out of sight beyond the document's top or left edge, judged by the bounds
 #: a scroller on the way leaves it. Boxes are compared in viewport coordinates.
+#: Whether the element is a native file input (`isFileInput`); read-only.
+_UPLOAD_KIND_JS = (
+    "(e) => { const isFileInput = e.tagName === 'INPUT' && e.type === 'file'; return isFileInput; }"
+)
 _UPLOAD_INFO_JS = (
     "(e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e); "
     "const cut = (v) => v === 'hidden' || v === 'clip'; "
