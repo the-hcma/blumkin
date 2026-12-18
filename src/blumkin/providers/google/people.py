@@ -148,8 +148,26 @@ def _merge_by_any_address(people: list[dict[str, Any]]) -> list[dict[str, Any]]:
             for addr in addresses:
                 seen[addr] = len(out)
             out.append(person)
-        else:
-            out.append(person)
+            continue
+        # No address in either source: the same name is one person, and the second row's phone
+        # numbers must not be lost to the name dedupe below.
+        name_key = str(person.get("display_name") or "").casefold()
+        twin = next(
+            (
+                row
+                for row in out
+                if not row.get("email")
+                and not row.get("emails")
+                and str(row.get("display_name") or "").casefold() == name_key
+            ),
+            None,
+        )
+        if twin is not None:
+            twin["phones"] = list(
+                dict.fromkeys([*(twin.get("phones") or []), *(person.get("phones") or [])])
+            )
+            continue
+        out.append(person)
     # Rows without any address still need the shared name/UPN dedupe.
     return _dedupe_matches(out)
 

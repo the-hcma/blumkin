@@ -373,3 +373,32 @@ def test_people_resolve_by_email_is_case_insensitive_but_returns_api_casing(
             GoogleWorkspaceProvider(_cfg(tmp_path)).people_resolve(email="ADA@work.EXAMPLE")
         )
     assert payload["person"]["email"] == "Ada@Work.example"
+
+
+def test_two_rows_without_an_email_for_one_person_keep_every_phone_number(tmp_path: Path) -> None:
+    service = _service(
+        contacts=[_contact("Ada Lovelace", phones=("+1 555 0100",))],
+        directory=[_contact("Ada Lovelace", phones=("+1 555 0199",))["person"]],
+    )
+    with _patched(service), pytest.raises(LookupError) as refused:
+        asyncio.run(GoogleWorkspaceProvider(_cfg(tmp_path)).people_resolve(name="Ada"))
+    assert "found a match but it has no email" in str(refused.value)
+    merged = _merged_rows(service)
+    assert merged[0]["phones"] == ["+1 555 0100", "+1 555 0199"]
+
+
+def _merged_rows(service: MagicMock) -> list[dict]:
+    from blumkin.providers.google import people as google_people
+
+    rows = [
+        google_people._person_to_dict(item)
+        for item in (
+            *service.people.return_value.searchContacts.return_value.execute.return_value[
+                "results"
+            ],
+            *service.people.return_value.searchDirectoryPeople.return_value.execute.return_value[
+                "people"
+            ],
+        )
+    ]
+    return google_people._merge_by_any_address(rows)
