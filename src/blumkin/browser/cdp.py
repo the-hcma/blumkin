@@ -833,6 +833,12 @@ class PlaywrightDriver:
             if self._existing_frames is not None:
                 with contextlib.suppress(Exception):
                     self._existing_frames.close()
+            # A form post the safety net swallowed is only held: it goes out when the process
+            # ends and the route goes with it. Stopping the page's load is bounded per page, so
+            # it is still done here, and nothing else that waits on the connection is called.
+            if self._net_handler is not None:
+                with contextlib.suppress(Exception):
+                    self._cancel_pending_navigations()
             return
         self._disconnect()
 

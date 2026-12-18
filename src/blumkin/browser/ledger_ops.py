@@ -846,7 +846,12 @@ def _default_run_step(task: str, site: SiteModel | None = None) -> StepRunner:
             url = values.get("url") or values.get("page_url")
             if not url:
                 raise LedgerError("Flow step 'goto' needs a url value")
-            actions.goto_task(config, task, url)
+            try:
+                actions.goto_task(config, task, url)
+            except actions.GotoDeadlineError as exc:
+                # Whether the page opened is not known: the step is not marked done or failed,
+                # and the way on is this same step once the browser is looked at.
+                raise StepNotMadeError(str(exc)) from None
             return
         if action == "upload":
             if not step.control:

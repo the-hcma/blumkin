@@ -205,6 +205,12 @@ UNTRUSTED_NOTE = (
 )
 
 
+class GotoDeadlineError(BrowserActionError):
+    """A `goto` ran out its overall deadline: where the browser is and how to go on are in the
+    message. The navigation's outcome is not known, so a flow step that raises it was not
+    made as far as the ledger can tell, and the item stays resumable at that step (#1042)."""
+
+
 class SignInTimeoutError(HostBlockedError):
     """The page was still on the identity provider's sign-in page when the wait ended."""
 
@@ -793,7 +799,7 @@ def goto_task(
             parts = urlsplit(driver.url)
             host = parts.hostname or "" if parts.scheme in ("http", "https") else ""
             where = f"on {host}" if host else f"on 'no host' ({_hostless_kind(parts.scheme)})"
-            error = BrowserActionError(
+            error = GotoDeadlineError(
                 f"Expected to open the page within {total:g} seconds, got no answer from the "
                 f"page; the action may or may not have happened. The browser is {where}; it "
                 f"may still be moving through a sign-in redirect, so wait a few seconds and "

@@ -2828,6 +2828,51 @@ def test_a_goto_deadline_keeps_the_redirect_chain_in_its_error(
     assert getattr(excinfo.value, "chain", None)
 
 
+def test_a_deadline_that_fires_in_the_sign_in_notification_still_ends_the_goto(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    import time as real_time
+
+    from blumkin.browser.actions import BrowserActionError, goto_task
+    from blumkin.config import load_browser_setup
+
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.url_script = [_IDP]
+    clock = _Clock()
+
+    def raises_the_window() -> None:
+        real_time.sleep(5)  # the deadline fires while the window is being raised
+
+    with pytest.raises(BrowserActionError) as excinfo:
+        goto_task(
+            load_browser_setup(), "expense-report", _FORM,
+            sign_in_wait_s=60.0, sleep=clock.sleep, now=clock.now,
+            on_sign_in=raises_the_window, deadline_s=0.3,
+        )  # fmt: skip
+
+    assert "run `blumkin browser goto expense-report` again" in str(excinfo.value)
+    assert raw.abandoned == 1
+
+
+def test_a_failing_sign_in_notification_never_fails_the_goto(raw: _Raw, _config_dir: Path) -> None:
+    from blumkin.browser.actions import goto_task
+    from blumkin.config import load_browser_setup
+
+    _policy(_config_dir, 'allowed_hosts = ["erp.example.com"]')
+    raw.url_script = [_IDP, _IDP, _FORM]
+    clock = _Clock()
+
+    def fails() -> None:
+        raise RuntimeError("could not raise the window")
+
+    payload = goto_task(
+        load_browser_setup(), "expense-report", _FORM,
+        sign_in_wait_s=60.0, sleep=clock.sleep, now=clock.now, on_sign_in=fails,
+    )  # fmt: skip
+
+    assert payload["url"] == _FORM
+
+
 def test_the_deadline_retry_hint_says_to_reuse_the_original_address_without_printing_it(
     raw: _Raw, _config_dir: Path
 ) -> None:

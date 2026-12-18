@@ -950,6 +950,24 @@ def _named_page(name: str) -> Any:
     return _NamedPage(name)
 
 
+def test_an_abandoned_connection_still_cancels_a_swallowed_post_before_dropping_the_route() -> None:
+    pw, driver = _driver()
+    driver.block_form_submission()
+    context = pw.browser.contexts[0]
+    page = _named_page("a")
+    _swallow_a_post(driver, page)
+
+    driver.abandon()
+    driver.close()
+
+    # The post the safety net holds would go out when the process ends and the route goes with
+    # it, so it is stopped on the way out, bounded by its own per-page deadline, and nothing
+    # else that waits on the connection (the browser close, the playwright stop) is called.
+    assert "cdp:a:Page.stopLoading" in context.events
+    assert pw.browser.close_calls == 0
+    assert pw.stopped == 0
+
+
 def test_a_swallowed_post_is_cancelled_before_the_route_goes() -> None:
     pw, driver = _driver()
     driver.block_form_submission()
