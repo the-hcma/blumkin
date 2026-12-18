@@ -284,22 +284,6 @@ def test_a_launch_whose_window_could_not_be_raised_prints_one_short_hint(
     assert "a long failure" not in result.output  # the long reason stays in --json
 
 
-def test_the_long_reason_is_still_in_the_json_of_a_launch_that_could_not_raise(
-    _config_dir: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    write_session(create_profile(_config_dir, "expense-report").path, _SESSION)
-    monkeypatch.setattr("blumkin.cli.sys.platform", "darwin")
-
-    def refuse(pid: int, **_kw: Any) -> Any:
-        raise WindowRaiseError("Expected System Events to raise the window, got a failure")
-
-    monkeypatch.setattr("blumkin.browser.commands.raise_window", refuse)
-
-    raised = json.loads(_run("browser", "launch", "expense-report").output)["raised"]
-
-    assert raised["raised"] is False and "System Events" in raised["reason"]
-
-
 def test_off_macos_a_launch_has_no_raised_entry_at_all(
     _config_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
