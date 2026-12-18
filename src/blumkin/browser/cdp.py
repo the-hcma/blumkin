@@ -3374,14 +3374,21 @@ class PlaywrightDriver:
                 return "no file input was found in the searched page, dialog or frame"
             return (
                 f"file inputs in the searched page, dialog or frame: "
-                f"{self._describe_matches(files, count)}; upload to one of those by its whole "
-                "name with --exact, or narrow with --role or --nth"
+                f"{self._describe_matches(files, count, name_limit=100, mark_cut=True)}; upload "
+                "to one of those by its whole name with --exact (a name ending in ... is cut "
+                "short: read the page for the rest), or narrow with --role or --nth"
             )
         except _playwright_error():
             return "the file inputs there could not be listed"
 
-    def _describe_matches(self, base: Any, count: int) -> str:
-        """Each match as `N. role 'name'` (page-supplied names, one line each, capped)."""
+    def _describe_matches(
+        self, base: Any, count: int, *, name_limit: int = 40, mark_cut: bool = False
+    ) -> str:
+        """Each match as `N. role 'name'` (page-supplied names, one line each, capped).
+
+        With `mark_cut`, a name longer than `name_limit` ends in `...` so it is not mistaken for
+        the whole name.
+        """
         parts = []
         for index in range(min(count, MAX_LISTED_MATCHES)):
             try:
@@ -3397,7 +3404,9 @@ class PlaywrightDriver:
             # A field inside a table row is the row's, not the form's: said so, since the form's
             # own field and a table row's share a label once the page adds an itemization (#933).
             place = " (in a table row)" if info.get("row") else ""
-            parts.append(f"{index + 1}. {_clean(role, 30)} {_clean(name, 40)!r}{shown}{place}")
+            cut = mark_cut and len(_clean(name, name_limit + 1)) > name_limit
+            label = _clean(name, name_limit) + ("..." if cut else "")
+            parts.append(f"{index + 1}. {_clean(role, 30)} {label!r}{shown}{place}")
         more = f" (and {count - MAX_LISTED_MATCHES} more)" if count > MAX_LISTED_MATCHES else ""
         return "; ".join(parts) + more
 
