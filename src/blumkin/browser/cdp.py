@@ -379,8 +379,9 @@ class UploadObservation:
     persisted: str
     input_hidden: bool = False
     files: tuple[str, ...] = ()
-    #: Whether the input holds a file of exactly the name that was set, compared on the raw
-    #: names the browser reports; `None` when the page could not be read.
+    #: Whether the file is attached: the input holds a file of exactly the name that was set
+    #: (compared on the raw names the browser reports), or the form replaced the input and the
+    #: page now shows that name more often than before; `None` when the page could not be read.
     holds_intended: bool | None = None
 
 
@@ -3345,6 +3346,11 @@ class PlaywrightDriver:
         # the cleaned copies in `files` are for display and are never compared.
         raw = [str(item) for item in list(state.get("files") or ())[:_MAX_FILES]]
         holds_it = name in raw
+        if shown and not state.get("connected"):
+            # The form swapped the input for the file's name once it was chosen (Oracle's
+            # attachments row does): the replaced input holds nothing, and the name the page
+            # now shows more often than before is the evidence the file is attached (#1044).
+            holds_it = True
         if shown:
             persisted = "shown"
         elif not state.get("connected") or not files:
