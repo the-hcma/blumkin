@@ -256,6 +256,34 @@ def test_a_window_that_cannot_be_raised_never_fails_the_launch(
     assert raised["raised"] is False and "System Events" in raised["reason"]
 
 
+def test_a_launch_whose_window_could_not_be_raised_prints_one_short_hint(
+    _config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from click.testing import CliRunner
+
+    from blumkin.cli import main
+
+    write_session(create_profile(_config_dir, "expense-report").path, _SESSION)
+    monkeypatch.setattr("blumkin.cli.sys.platform", "darwin")
+    long_reason = "Expected System Events to raise the window, got " + "a long failure " * 40
+
+    def refuse(pid: int, **_kw: Any) -> Any:
+        raise WindowRaiseError(long_reason)
+
+    monkeypatch.setattr("blumkin.browser.commands.raise_window", refuse)
+
+    result = CliRunner().invoke(main, ["browser", "launch", "expense-report"])
+
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    hint = [line for line in result.output.splitlines() if "not raised" in line]
+    assert len(hint) == 1
+    assert "may be behind other windows" in hint[0]
+    assert "the Edge window" in hint[0] and "separate Edge icon in the Dock" in hint[0]
+    assert "Accessibility" in hint[0]
+    assert len(hint[0]) < 220
+    assert "a long failure" not in result.output  # the long reason stays in --json
+
+
 def test_off_macos_a_launch_has_no_raised_entry_at_all(
     _config_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
