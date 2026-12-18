@@ -3376,8 +3376,8 @@ class PlaywrightDriver:
                 f"file inputs in the searched page, dialog or frame: "
                 f"{self._describe_matches(files, count, name_limit=100, mark_cut=True)}; upload "
                 "to one of those by its whole name with --exact (a name ending in ... is cut "
-                "short: read the page for the rest), or pick one with --nth; --role does not "
-                "take file"
+                "short: read the page for the rest); --nth counts the matches of the label, not "
+                "this list, and --role does not take file"
             )
         except _playwright_error():
             return "the file inputs there could not be listed"

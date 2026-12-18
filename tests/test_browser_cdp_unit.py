@@ -3374,6 +3374,7 @@ def test_an_upload_to_an_element_that_is_not_a_file_input_is_refused_unsent(
     # The refusal names the page's real file inputs, so the operator can pick the right label.
     assert "file inputs in the searched page, dialog or frame: 1." in str(refused.value)
     assert "by its whole name with --exact" in str(refused.value)
+    assert "--nth counts the matches of the label" in str(refused.value)
     assert "--role does not take file" in str(refused.value)
     assert ("locator", "input[type=file]") in pw.page.calls
 
