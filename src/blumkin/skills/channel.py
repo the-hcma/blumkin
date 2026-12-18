@@ -37,6 +37,7 @@ from blumkin.mentions import (
     MembersLoader,
     MembersUnavailable,
     bare_at_warnings,
+    bare_email_warnings,
     graph_mentions,
     is_markdown,
     mention_names,
@@ -435,7 +436,7 @@ async def channel_draft(
     md = is_markdown(body_type)
     has_mentions = bool(mention_names(text, md))
     mentions: list[dict[str, Any]] = []
-    warnings = bare_at_warnings(text, md)
+    warnings = [*bare_at_warnings(text, md), *bare_email_warnings(text, md)]
     if not has_mentions:  # a plain body is validated before any Graph call
         body_text, kind = _compose_chat_body(text, body_type, config=cfg)
     client = create_graph_client(cfg)
@@ -639,7 +640,7 @@ async def channel_edit_draft(
     md = is_markdown(body_type)
     has_mentions = bool(mention_names(text, md))
     mentions: list[dict[str, Any]] = []
-    warnings = bare_at_warnings(text, md)
+    warnings = [*bare_at_warnings(text, md), *bare_email_warnings(text, md)]
     if not has_mentions:  # a plain body is validated before any Graph call
         body_text, kind = _compose_chat_body(text, body_type, config=cfg)
     parent = (reply_to or "").strip() or None

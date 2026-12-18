@@ -88,6 +88,7 @@ from blumkin.graph import (
 )
 from blumkin.mail_signature_state import load_signature_state
 from blumkin.mail_sync import MailSyncResetError
+from blumkin.mentions import bare_email_warnings
 from blumkin.message_policy import (
     body_font_declarations,
     should_suppress_signature,
@@ -379,6 +380,7 @@ def format_draft_human(payload: dict[str, Any]) -> list[str]:
         lines.append("  new thread: yes (the author asked for a fresh conversation)")
     if draft.get("thread_check"):
         lines.append(f"  note: {sanitize_terminal(str(draft['thread_check']))}")
+    lines.extend(f"  warning: {sanitize_terminal(str(w))}" for w in payload.get("warnings") or [])
     return lines
 
 
@@ -1081,7 +1083,10 @@ async def mail_draft(
             "subject": created.subject,
             "to": _join_addresses(to_addrs),
             **thread_notes,
-        }
+        },
+        **_warnings_field(
+            mail_body_warnings(body=body, body_file=body_file, body_type=body_type, config=cfg)
+        ),
     }
 
 
@@ -1944,7 +1949,12 @@ async def mail_update_draft(
             "id": updated.id or mid,
             "subject": updated.subject if updated.subject is not None else existing.subject,
             "to": _recipient_field(to_addrs, getattr(updated, "to_recipients", None)) or "",
-        }
+        },
+        **_warnings_field(
+            mail_body_warnings(body=body, body_file=body_file, body_type=body_type, config=cfg)
+            if has_body
+            else []
+        ),
     }
 
 
@@ -2025,20 +2035,53 @@ def resolve_mail_body(
     compose = _parse_compose_body_type(
         body_type if body_type is not None else _default_compose_body_type(config)
     )
-    if has_file:
-        path = Path(str(body_file))
-        try:
-            content = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
-            raise MailBodyFileError(f"cannot read --body-file {path}: {exc}") from exc
-    else:
-        content = str(body)
+    content = _read_mail_body(body, body_file)
     if compose == "markdown":
         return _apply_font_preference(render_markdown_email(content), config), "html", BodyType.Html
     graph_type = BodyType.Html if compose == "html" else BodyType.Text
     if graph_type == BodyType.Html:
         content = _apply_font_preference(content, config)
     return content, compose, graph_type
+
+
+def _warnings_field(warnings: list[str]) -> dict[str, list[str]]:
+    """`{"warnings": [...]}` when there is advice, else nothing (the payload is as before)."""
+    return {"warnings": warnings} if warnings else {}
+
+
+def _read_mail_body(body: str | None, body_file: str | None) -> str:
+    """The authored body text, from --body or --body-file (exactly one is set by the caller)."""
+    if body_file is None:
+        return str(body)
+    path = Path(str(body_file))
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise MailBodyFileError(f"cannot read --body-file {path}: {exc}") from exc
+
+
+def mail_body_warnings(
+    *,
+    body: str | None = None,
+    body_file: str | None = None,
+    body_type: str | None = None,
+    config: BlumkinConfig | None = None,
+) -> list[str]:
+    """Advice about a mail body that will not read as the author meant (only a markdown body).
+
+    An address typed as plain text is not a link; each is named with the link to write instead.
+    This reads the same authored text and applies the same body-type default as
+    `resolve_mail_body`, and never raises for a body it cannot read: that error belongs to the
+    caller's own `resolve_mail_body`.
+    """
+    try:
+        compose = _parse_compose_body_type(
+            body_type if body_type is not None else _default_compose_body_type(config)
+        )
+        text = _read_mail_body(body, body_file)
+    except MailBodyFileError, ValueError:
+        return []
+    return bare_email_warnings(text, compose == "markdown")
 
 
 def wrap_in_effective_font(html_body: str, config: BlumkinConfig | None) -> str:

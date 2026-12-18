@@ -1685,3 +1685,49 @@ def test_mail_draft_text_with_a_url_is_not_refused_by_the_bare_url_rule(tmp_path
             )
         )
     assert "https://x.example/app" in _content(_sent_message(service, "create"), "html")
+
+
+def test_google_mail_draft_warns_about_a_bare_address_in_a_markdown_body(tmp_path: Path) -> None:
+    service = _service(create_result={"id": "d-w"})
+    with _patched(service):
+        payload = asyncio.run(
+            GoogleWorkspaceProvider(_cfg(tmp_path)).mail_draft(
+                to="a@example.com", subject="S", body="ask ada@example.com", body_type="markdown"
+            )
+        )
+    (warning,) = payload["warnings"]
+    assert "[ada@example.com](mailto:ada@example.com)" in warning
+
+
+def test_google_mail_draft_has_no_warnings_key_for_a_text_body(tmp_path: Path) -> None:
+    service = _service(create_result={"id": "d-w"})
+    with _patched(service):
+        payload = asyncio.run(
+            GoogleWorkspaceProvider(_cfg(tmp_path)).mail_draft(
+                to="a@example.com", subject="S", body="ask ada@example.com", body_type="text"
+            )
+        )
+    assert "warnings" not in payload
+
+
+def test_google_mail_update_draft_warns_only_when_the_body_is_replaced(tmp_path: Path) -> None:
+    service = _service(
+        get_result=_raw_draft(subject="S", to="a@example.com", body="old body"),
+        update_result={"id": "d"},
+    )
+    with _patched(service):
+        replaced = asyncio.run(
+            GoogleWorkspaceProvider(_cfg(tmp_path)).mail_update_draft(
+                draft_id="d", body="ask ada@example.com", body_type="markdown"
+            )
+        )
+    assert "[ada@example.com](mailto:ada@example.com)" in replaced["warnings"][0]
+    service = _service(
+        get_result=_raw_draft(subject="S", to="a@example.com", body="old body"),
+        update_result={"id": "d"},
+    )
+    with _patched(service):
+        subject_only = asyncio.run(
+            GoogleWorkspaceProvider(_cfg(tmp_path)).mail_update_draft(draft_id="d", subject="T")
+        )
+    assert "warnings" not in subject_only
