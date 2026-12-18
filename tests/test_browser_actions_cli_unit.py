@@ -8532,3 +8532,17 @@ def test_attached_is_unknown_when_the_form_replaced_the_input_and_shows_the_name
 
     payload = _json(result)
     assert payload["attached"] is None and payload["persisted"] == "shown"
+
+
+def test_attached_is_false_when_the_input_was_replaced_and_the_name_is_nowhere(
+    raw: _Raw, _config_dir: Path, tmp_path: Path
+) -> None:
+    ref = _file_receipt(_config_dir, tmp_path)["ref"]
+    raw.upload_result = UploadObservation("missing", False, (), None)
+
+    result = _run(
+        "browser", "upload", "expense-report", "Receipt", "--receipt-ref", ref, "--instance", "trip"
+    )
+
+    payload = _json(result)
+    assert payload["attached"] is False and payload["persisted"] == "missing"
