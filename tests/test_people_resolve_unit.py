@@ -551,3 +551,40 @@ def test_the_graph_no_email_refusal_says_a_match_was_found(monkeypatch) -> None:
     monkeypatch.setattr("blumkin.skills.people.load_config", lambda: SimpleNamespace(client_id="x"))
     with pytest.raises(LookupError, match="found a match but it has no email address"):
         asyncio.run(people_resolve(name="Ada Example"))
+
+
+def test_the_graph_select_asks_for_phones(monkeypatch) -> None:
+    person = SimpleNamespace(
+        company_name=None,
+        display_name="Ada Example",
+        id="uid-ada",
+        job_title=None,
+        phones=[],
+        scored_email_addresses=[SimpleNamespace(address="ada@example.com", relevance_score=5.0)],
+        user_principal_name=None,
+    )
+    client = MagicMock()
+    client.me.people.get = AsyncMock(return_value=SimpleNamespace(value=[person]))
+    monkeypatch.setattr("blumkin.skills.people.create_graph_client", lambda _cfg: client)
+    monkeypatch.setattr("blumkin.skills.people.load_config", lambda: SimpleNamespace(client_id="x"))
+    asyncio.run(people_resolve(name="Ada Example"))
+    await_args = client.me.people.get.await_args
+    assert await_args is not None
+    assert "phones" in await_args.args[0].query_parameters.select
+
+
+def test_the_human_output_lists_phones_with_control_characters_removed() -> None:
+    payload = {
+        "ambiguous": False,
+        "query": {"name": "Ada", "email": None},
+        "matches": [
+            {
+                "display_name": "Ada",
+                "email": "ada@example.com",
+                "phones": ["+1 555 0100\x1b[31m", "555 0101"],
+            }
+        ],
+    }
+    text = "\n".join(format_resolve_human(payload))
+    assert "phone: +1 555 0100" in text and "555 0101" in text
+    assert "\x1b" not in text

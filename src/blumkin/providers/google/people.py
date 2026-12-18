@@ -104,8 +104,8 @@ async def people_resolve(
     if not ambiguous and not matches[0].get("email"):
         label = query_name or query_email
         raise LookupError(
-            f"found a match but it has no email address for {label!r}: people resolve returns "
-            "contacts that have an email, so a contact without one is dropped"
+            f"found a match but it has no email address for {label!r}: there is no address to "
+            "return, so it is refused (a lookup that matches several people still lists it)"
         )
     return {
         "ambiguous": ambiguous,
