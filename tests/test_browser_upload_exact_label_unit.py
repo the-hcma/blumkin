@@ -93,7 +93,9 @@ def test_a_whole_name_never_reaches_an_input_whose_name_only_contains_it(tmp_pat
         browser, page, driver = _driver(playwright)
         try:
             # `Memo` names a plain text box; the file input `Memo for payroll` only contains it.
-            with pytest.raises(BrowserActionError, match="field labelled 'Memo' to be a file input"):
+            with pytest.raises(
+                BrowserActionError, match="field labelled 'Memo' to be a file input"
+            ):
                 driver.upload("Memo", receipt, FieldTarget(exact=True))
 
             assert _files(page, "payroll") == []  # nothing was attached to the unrelated input
