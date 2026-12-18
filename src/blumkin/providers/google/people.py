@@ -115,6 +115,12 @@ async def people_resolve(
     }
 
 
+def _companies_agree(first: object, second: object) -> bool:
+    """Two rows can be one person unless both name a company and the companies differ."""
+    left, right = str(first or "").casefold(), str(second or "").casefold()
+    return not left or not right or left == right
+
+
 def _merge_by_any_address(people: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Dedupe on any shared address, then fall back to the shared identity keys.
 
@@ -149,8 +155,9 @@ def _merge_by_any_address(people: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 seen[addr] = len(out)
             out.append(person)
             continue
-        # No address in either source: the same name is one person, and the second row's phone
-        # numbers must not be lost to the name dedupe below.
+        # No address in either source: the same name (with no conflicting company) is taken as
+        # one person, so the second row's phone numbers are not lost to the name dedupe below.
+        # Two people who share a name and a company cannot be told apart here.
         name_key = str(person.get("display_name") or "").casefold()
         twin = next(
             (
@@ -159,6 +166,7 @@ def _merge_by_any_address(people: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 if not row.get("email")
                 and not row.get("emails")
                 and str(row.get("display_name") or "").casefold() == name_key
+                and _companies_agree(row.get("company"), person.get("company"))
             ),
             None,
         )

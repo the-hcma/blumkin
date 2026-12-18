@@ -402,3 +402,14 @@ def _merged_rows(service: MagicMock) -> list[dict]:
         )
     ]
     return google_people._merge_by_any_address(rows)
+
+
+def test_no_email_rows_with_different_companies_do_not_share_phone_numbers() -> None:
+    from blumkin.providers.google import people as google_people
+
+    first = _contact("Sam Lee", company="Acme", phones=("+1 555 0100",))["person"]
+    second = _contact("Sam Lee", company="Globex", phones=("+1 555 0199",))["person"]
+    rows = google_people._merge_by_any_address(
+        [google_people._person_to_dict(first), google_people._person_to_dict(second)]
+    )
+    assert [row["phones"] for row in rows][0] == ["+1 555 0100"]
