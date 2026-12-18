@@ -38,6 +38,9 @@ def format_resolve_human(payload: dict[str, Any]) -> list[str]:
         detail = ", ".join(part for part in (title, company) if part)
         suffix = f" - {detail}" if detail else ""
         lines.append(f"  • {name} <{email}>{suffix}")
+        phones = [sanitize_terminal(str(number)) for number in person.get("phones") or []]
+        if phones:
+            lines.append(f"      phone: {', '.join(phones)}")
     return lines
 
 
@@ -80,6 +83,7 @@ async def people_resolve(
             "displayName",
             "id",
             "jobTitle",
+            "phones",
             "scoredEmailAddresses",
             "userPrincipalName",
         ],
@@ -109,7 +113,10 @@ async def people_resolve(
     ambiguous = len(matches) != 1
     if not ambiguous and not matches[0].get("email"):
         label = query_name or query_email
-        raise LookupError(f"no email on people match for {label!r}")
+        raise LookupError(
+            f"found a match but it has no email address for {label!r}: people resolve returns "
+            "people that have an email, so a person without one is dropped"
+        )
     return {
         "ambiguous": ambiguous,
         "matches": matches,
@@ -169,5 +176,10 @@ def _person_to_dict(person: Any) -> dict[str, Any]:
         "emails": emails,
         "id": getattr(person, "id", None),
         "job_title": getattr(person, "job_title", None),
+        "phones": [
+            str(number)
+            for item in getattr(person, "phones", None) or []
+            if (number := getattr(item, "number", None))
+        ],
         "user_principal_name": getattr(person, "user_principal_name", None),
     }

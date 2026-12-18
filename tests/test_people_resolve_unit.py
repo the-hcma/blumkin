@@ -520,3 +520,34 @@ def test_people_resolve_selects_the_directory_id_and_returns_it(monkeypatch) -> 
     assert await_args is not None
     assert "id" in await_args.args[0].query_parameters.select
     assert payload["person"]["id"] == "uid-ada"
+
+
+def test_person_to_dict_lists_phone_numbers_and_the_no_email_refusal_names_the_match() -> None:
+    person = SimpleNamespace(
+        company_name=None,
+        display_name="Ada Example",
+        id="uid-ada",
+        job_title=None,
+        phones=[SimpleNamespace(number="+1 555 0100"), SimpleNamespace(number=None)],
+        scored_email_addresses=[],
+        user_principal_name=None,
+    )
+    assert _person_to_dict(person)["phones"] == ["+1 555 0100"]
+
+
+def test_the_graph_no_email_refusal_says_a_match_was_found(monkeypatch) -> None:
+    person = SimpleNamespace(
+        company_name=None,
+        display_name="Ada Example",
+        id="uid-ada",
+        job_title=None,
+        phones=[],
+        scored_email_addresses=[],
+        user_principal_name=None,
+    )
+    client = MagicMock()
+    client.me.people.get = AsyncMock(return_value=SimpleNamespace(value=[person]))
+    monkeypatch.setattr("blumkin.skills.people.create_graph_client", lambda _cfg: client)
+    monkeypatch.setattr("blumkin.skills.people.load_config", lambda: SimpleNamespace(client_id="x"))
+    with pytest.raises(LookupError, match="found a match but it has no email address"):
+        asyncio.run(people_resolve(name="Ada Example"))
