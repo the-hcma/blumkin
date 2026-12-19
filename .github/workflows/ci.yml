@@ -15,11 +15,9 @@ on:
 
   merge_group:
 
-# Cancel in-progress reruns for the same trigger only. push and pull_request must
-# not share a group: cancel-in-progress would leave CANCELLED required checks on
-# the PR commit and block merge even when pull_request CI passed. pull_request
-# actions are also split (opened/synchronize vs edited) so review-bot description
-# patches do not cancel an in-flight test run for the same commit.
+# Cancel in-progress reruns for the same trigger only. pull_request actions are
+# split (opened/synchronize vs edited) so review-bot description patches do not
+# cancel an in-flight test run for the same commit.
 #
 # Overlapping runs can still leave CANCELLED rows beside SUCCESS for the same
 # check name on one head. scripts/lib/ci-check-rollup prefers non-CANCELLED
@@ -75,38 +73,14 @@ jobs:
 
       - id: set-skip
         env:
-          GH_TOKEN: ${{ github.token }}
-          HEAD_REF: ${{ github.head_ref || github.ref_name }}
           PR_STATE: ${{ steps.pr-state.outputs.state }}
         run: |
-          # Skip Graphite MQ staging branches only (gtmq_merge_*). GitHub's
-          # native merge queue uses merge_group events — those MUST run CI
-          # (required checks). Pushes to gh-readonly-queue/** are ignored via
-          # branches-ignore above so they do not double-trigger.
-          # Skip when the PR is already merged — a restack push after merge would
-          # otherwise trigger a redundant CI run on an already-validated diff.
-          if [[ "$HEAD_REF" == gtmq_merge_* ]] || [[ "$PR_STATE" == "MERGED" ]]; then
+          # Skip when the PR is already merged — a stack rebase can push a commit to the
+          # next branch after a merge lands, which would otherwise trigger a redundant CI
+          # run on an already-validated diff.
+          if [[ "$PR_STATE" == "MERGED" ]]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
-          fi
-
-
-          # Skip push CI when an open PR already covers this branch.
-          # GitHub always delivers pull_request synchronize for PR-head pushes;
-          # the push trigger is only for restacks without an open PR.
-          if [[ "${{ github.event_name }}" == "push" ]]; then
-            BRANCH="${GITHUB_REF#refs/heads/}"
-            PR_COUNT=0
-            if count="$(gh pr list --repo "$GITHUB_REPOSITORY" \
-                --head "$BRANCH" --state open \
-                --json number --jq 'length' 2>/dev/null)"; then
-              PR_COUNT="$count"
-            fi
-            if [[ "$PR_COUNT" -gt 0 ]]; then
-              echo "skip=true" >> "$GITHUB_OUTPUT"
-              echo "Push CI skipped: open PR exists; pull_request handles this push"
-              exit 0
-            fi
           fi
           echo "skip=false" >> "$GITHUB_OUTPUT"
 
