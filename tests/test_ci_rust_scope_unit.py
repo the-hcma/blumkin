@@ -2,7 +2,7 @@
 
 `.github/ci/rust-changed` decides from the list of changed files; ci.yml feeds it the pull
 request's files and runs the macOS job only when it says so. Other events (merge queue,
-schedule, manual run, a push with no pull request) always run it.
+schedule, manual run) always run it.
 """
 
 from __future__ import annotations
@@ -121,7 +121,7 @@ def test_the_guard_job_publishes_rust_changed_from_the_pull_request_files() -> N
     # A file renamed out of rust-agent/ shows up under its old name too.
     assert guard.count("previous_filename") >= 2
     assert ".github/ci/rust-changed" in guard
-    # With neither a pull request nor a merge-queue entry (schedule, manual, push) it always runs.
+    # With neither a pull request nor a merge-queue entry (schedule, manual) it always runs.
     step = guard.split("id: rust-scope", 1)[1]
     assert re.search(r'else\n\s+echo "rust_changed=true" >> "\$GITHUB_OUTPUT"\n\s+exit 0', step)
 

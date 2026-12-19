@@ -86,8 +86,8 @@ jobs:
 
       # The macOS Rust job is slow and its runner scarce, so it runs only when the change
       # touches something that can affect it (issue #570): a pull request's files, or the
-      # merge queue entry's own diff. The schedule, a manual run and a push with no pull
-      # request always run it, and a failure to read the file list fails safe to running it.
+      # merge queue entry's own diff. The schedule and a manual run always run it, and a
+      # failure to read the file list fails safe to running it.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
