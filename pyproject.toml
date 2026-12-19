@@ -45,7 +45,7 @@ dependencies = [
     "httplib2>=0.32.1",
     "icalendar>=7.3.3",
     "mcp>=2.3.0",
-    "msal>=1.39.0",
+    "msal>=1.40.0",
     # msgraph-core 1.5.2 is the first release whose AsyncGraphTransport honors
     # request.extensions["kiota_request_options"], which microsoft-kiota-http
     # >=1.13.0 uses; older msgraph-core silently breaks every `.me` call (404 on
