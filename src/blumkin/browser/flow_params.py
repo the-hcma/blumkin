@@ -57,6 +57,52 @@ def validate_params(flow: Flow, values: Mapping[str, str]) -> dict[str, str]:
     return dict(values)
 
 
+def validate_bindings(flow: Flow, values: Mapping[str, str], start_at: int = 1) -> None:
+    """Refuse a run that lacks a value a step it will run needs, before anything is touched.
+
+    A flow that declares `params` is checked for them already; one that does not keeps the older,
+    unchecked bindings, so a missing value would show only when its step ran, after earlier steps
+    changed the page. This names the bindings that are missing for the steps from `start_at` on
+    (1-based), mirroring what each action reads: a `fill` takes its `bind` or its control's name
+    unless it has a literal, a `select` or `pick` its `bind` unless it has a literal, a `cell` its
+    `bind` and any `$name` row or column, an `upload` its `bind` or `path` or `file`. The run's
+    own `item` binding counts as supplied. Only names are shown, never values.
+    """
+    have = set(values) | RESERVED_BINDINGS
+    missing: list[str] = []
+
+    def need(name: str | None, number: int) -> None:
+        if name and name not in have:
+            missing.append(f"{name} (step {number})")
+
+    for number, step in enumerate(flow.steps, start=1):
+        if number < start_at:
+            continue
+        action = step.action.strip().lower()
+        if action == "fill":
+            if step.bind is not None or step.value is None:
+                need(step.bind or step.control, number)
+        elif action in {"select", "pick"}:
+            if step.bind is not None:
+                need(step.bind, number)
+        elif action == "cell":
+            if step.bind is not None:
+                need(step.bind, number)
+            for ref in (step.row, step.column):
+                if ref and ref.startswith("$") and not ref.startswith("$$"):
+                    need(ref[1:], number)
+        elif action == "upload":
+            if step.bind is not None:
+                need(step.bind, number)
+            elif "path" not in have and "file" not in have:
+                missing.append(f"path (step {number})")
+    if missing:
+        raise LedgerError(
+            f"Expected a value for every binding of flow {flow.name!r} that its steps use, got "
+            f"none for: {', '.join(missing)}"
+        )
+
+
 def validate_cell_values(flow: Flow, values: Mapping[str, str]) -> None:
     """Refuse a value a `cell` step would type, or a row or column it names, that is too long.
 

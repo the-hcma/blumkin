@@ -24,7 +24,7 @@ from blumkin.browser.cdp import (
     CellEditedError,
     CellNotCommittedError,
 )
-from blumkin.browser.flow_params import validate_cell_values, validate_params
+from blumkin.browser.flow_params import validate_bindings, validate_cell_values, validate_params
 from blumkin.browser.guard import SubmitBlockedError
 from blumkin.browser.handoff import HandoffResult
 from blumkin.browser.ledger import (
@@ -404,6 +404,7 @@ def _refuse_by_request(
             "Expected an item that an earlier run staged to resume from a later step, got "
             f"{'none' if existing is None else 'a failed one'}; run the flow from step 1"
         )
+    validate_bindings(flow, values or {}, start_at)
     return start_at
 
 
@@ -1093,15 +1094,21 @@ def _default_run_step(task: str, site: SiteModel | None = None) -> StepRunner:
                 field_role = None
                 if step.nth is not None:
                     recorded = False
-            actions.upload_task(
+            uploaded = actions.upload_task(
                 config,
                 task,
                 label,
                 target,
+                # A file a parameter supplied is the user's data: refusals never name it.
+                private=step.bind is not None,
                 settle=False,
                 nth=step.nth,
                 **_field_kw(field_role, recorded),
             )
+            if isinstance(uploaded, Mapping) and uploaded.get("attached") is False:
+                # The page shows no file: nothing was attached, so the way on is this same
+                # step (None, when the page cannot say, is not a refusal).
+                raise StepNotMadeError("the page shows no attached file after the upload step")
             return
         if action in {"expect", "check", "landmark"}:
             return
