@@ -315,7 +315,8 @@ def apply_item(
                 try:
                     outcome = runner(step, bindings)
                 finally:
-                    # A step that stopped the run (a handoff, a refusal) is timed too.
+                    # Timed even when it pauses the run (a handoff). A step that raises ends the
+                    # run with the error, which carries no timing: that is not reported (#1045).
                     timing.append((number, step.action, round(time.monotonic() - began, 2)))
                 if isinstance(outcome, str):
                     matched.append(outcome)

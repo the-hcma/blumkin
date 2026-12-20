@@ -149,7 +149,7 @@ def test_apply_reports_the_seconds_each_step_took(tmp_path: Path) -> None:
     assert timing["total_seconds"] >= 0
 
 
-def test_a_step_that_stops_the_run_is_timed_too(tmp_path: Path) -> None:
+def test_the_step_a_handoff_paused_the_run_at_is_timed_too(tmp_path: Path) -> None:
     begin_instance(tmp_path, "expense-report", "trip-1")
 
     def run(step: Any, values: Any) -> None:
