@@ -2097,3 +2097,82 @@ def test_a_verified_item_is_not_held_to_its_bindings(tmp_path: Path) -> None:
     )
 
     assert [r.noop for r in result.done] == [True, False]
+
+
+def _leave_item_paused(tmp_path: Path, item: str = "b") -> None:
+    """Leave `item` staged and paused at the handoff of the `attach` flow (resume step 3)."""
+    begin_instance(tmp_path, "expense-report", "trip-1")
+
+    def run(step: Any, values: Any) -> None:
+        if step.action == "handoff":
+            raise HandoffRequired("Click OK.")
+
+    apply_item(
+        tmp_path, "expense-report", "trip-1", ItemKind.DAY, item,
+        flow_name="attach", model=_handoff_model(), run_step=run,
+    )  # fmt: skip
+
+
+def test_a_paused_item_with_no_resume_step_is_refused_before_the_first_item_runs(
+    tmp_path: Path,
+) -> None:
+    _leave_item_paused(tmp_path)
+    ran: list[str] = []
+
+    with pytest.raises(LedgerError, match="Item 2 of the batch.*--from-step 3"):
+        apply_batch(
+            tmp_path, "expense-report", "trip-1", ItemKind.DAY,
+            [BatchEntry("a"), BatchEntry("b")],
+            flow_name="attach", model=_handoff_model(), run_step=lambda s, v: ran.append(v["item"]),
+        )  # fmt: skip
+
+    assert ran == []
+
+
+def test_a_paused_item_in_another_flow_is_refused_before_the_first_item_runs(
+    tmp_path: Path,
+) -> None:
+    _leave_item_paused(tmp_path)
+    ran: list[str] = []
+    both = dataclasses.replace(_handoff_model(), flows=(*_handoff_model().flows, *_model().flows))
+
+    with pytest.raises(LedgerError, match="Item 2 of the batch.*flow 'attach'"):
+        apply_batch(
+            tmp_path, "expense-report", "trip-1", ItemKind.DAY,
+            [BatchEntry("a"), BatchEntry("b", from_step=3)],
+            flow_name="add-line", model=both, run_step=lambda s, v: ran.append(v["item"]),
+        )  # fmt: skip
+
+    assert ran == []
+
+
+def test_a_refused_supporting_hash_list_is_refused_before_the_first_item_runs(
+    tmp_path: Path,
+) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    ran: list[str] = []
+    own = "ab" * 32
+    bad = BatchEntry("b", sha256=own, also_sha256=(own,))  # the receipt's own hash again
+
+    with pytest.raises(LedgerError, match="Item 2 of the batch"):
+        apply_batch(
+            tmp_path, "expense-report", "trip-1", ItemKind.RECEIPT,
+            [BatchEntry("a", sha256="cd" * 32), bad],
+            flow_name="add-line", model=_model(), run_step=lambda s, v: ran.append(v["item"]),
+        )  # fmt: skip
+
+    assert ran == []
+
+
+def test_a_paused_item_that_names_its_resume_step_runs_in_a_batch(tmp_path: Path) -> None:
+    _leave_item_paused(tmp_path)
+    ran: list[tuple[str, str]] = []
+
+    result = apply_batch(
+        tmp_path, "expense-report", "trip-1", ItemKind.DAY,
+        [BatchEntry("b", from_step=3)],
+        flow_name="attach", model=_handoff_model(),
+        run_step=lambda s, v: ran.append((v["item"], s.action)),
+    )  # fmt: skip
+
+    assert result.stopped is None and ran == [("b", "fill")]

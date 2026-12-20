@@ -313,6 +313,15 @@ def begin_instance(
         return _status(journal, task, instance)
 
 
+def check_receipt_hash(kind: ItemKind, sha256: str | None) -> None:
+    """Refuse a file hash the ledger would refuse when the item is staged, writing nothing."""
+    if sha256 is not None and (kind is not ItemKind.RECEIPT or not _SHA256.fullmatch(sha256)):
+        raise LedgerError(
+            "Expected a sha256 of 64 lowercase hex digits for a receipt only, "
+            f"got {sha256!r} for a {kind.value}"
+        )
+
+
 def check_supporting(
     config_dir: Path,
     task: str,
