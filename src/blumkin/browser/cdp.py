@@ -4829,8 +4829,9 @@ _UPLOAD_POST_GRACE_MS = 2000
 #: Most file posts one `upload` lets through: Oracle ADF sends two, so a few more is slack, not
 #: an open door for a page that keeps posting.
 _UPLOAD_POSTS_MAX = 4
-#: How many times the detach stops one page: its first pass and the re-stops after later writes.
+#: Most bounded attempts the expiry fallback makes at stopping held posts, across all pages.
 _CANCEL_ATTEMPTS_MAX = 16
+#: How many times the detach stops one page: its first pass and the re-stops after later writes.
 _CANCEL_PASSES_MAX = 3
 _CELL_OPTION_POLL_MS = 500
 _CELL_OPTION_POLLS = 16
