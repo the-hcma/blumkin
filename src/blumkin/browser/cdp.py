@@ -719,6 +719,7 @@ class PlaywrightDriver:
         self._chain: list[str] = []
         self._chain_listening = False
         self._expired = False
+        self._net_released = False  # the net's route is gone: nothing is held any more
         self._cut = False  # a detach bound fired: the teardown steps stop at the next check
         self._detach_bound_s = DETACH_BOUND_S
         self._screencast: tuple[Any, list[dict[str, Any]], int, int] | None = None
@@ -856,7 +857,7 @@ class PlaywrightDriver:
             # called on the connection (the playwright stop would wait on it too), and the
             # process ending drops it. A form post the safety net holds is still cancelled,
             # bounded per page, exactly as `abandon` leaves it.
-            if self._net_handler is not None:
+            if self._net_handler is not None and not self._net_released:
                 self._cut = False
                 with contextlib.suppress(Exception):
                     with _deadline(self._detach_bound_s, "stop a held post", self._cut_detach):
@@ -892,6 +893,7 @@ class PlaywrightDriver:
                 self._check_cut()
                 with contextlib.suppress(_playwright_error()):
                     self._context.unroute("**/*", self._net_handler)
+                self._net_released = True
             self._check_cut()
             with contextlib.suppress(_playwright_error()):
                 self._browser.close()
