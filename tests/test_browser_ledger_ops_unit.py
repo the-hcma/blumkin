@@ -132,11 +132,22 @@ def test_apply_runs_flow_and_marks_filled(tmp_path: Path) -> None:
     assert steps == ["click:Add line:8", "fill:Amount:8"]
 
 
-def test_apply_reports_the_seconds_each_step_took(tmp_path: Path) -> None:
+def _clocked(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Replace the module's clock with one the runner advances: [now]."""
+    now = [100.0]
+    monkeypatch.setattr("blumkin.browser.ledger_ops.time.monotonic", lambda: now[0])
+    return now
+
+
+def test_apply_reports_the_seconds_each_step_took(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     begin_instance(tmp_path, "expense-report", "trip-1")
+    now = _clocked(monkeypatch)
+    took = {"click": 1.5, "fill": 4.25}
 
     def run(step: Any, values: Any) -> None:
-        pass
+        now[0] += took[step.action]
 
     result = apply_item(
         tmp_path, "expense-report", "trip-1", ItemKind.DAY, "2026-10-01",
@@ -144,15 +155,21 @@ def test_apply_reports_the_seconds_each_step_took(tmp_path: Path) -> None:
     )  # fmt: skip
 
     timing = result.as_dict()["timing"]
-    assert [(t["step"], t["action"]) for t in timing["steps"]] == [(1, "click"), (2, "fill")]
-    assert all(t["seconds"] >= 0 for t in timing["steps"])
-    assert timing["total_seconds"] >= 0
+    assert timing["steps"] == [
+        {"action": "click", "seconds": 1.5, "step": 1},
+        {"action": "fill", "seconds": 4.25, "step": 2},
+    ]
+    assert timing["total_seconds"] == 5.75
 
 
-def test_the_step_a_handoff_paused_the_run_at_is_timed_too(tmp_path: Path) -> None:
+def test_the_step_a_handoff_paused_the_run_at_is_timed_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     begin_instance(tmp_path, "expense-report", "trip-1")
+    now = _clocked(monkeypatch)
 
     def run(step: Any, values: Any) -> None:
+        now[0] += 2.0
         if step.action == "fill":
             raise HandoffRequired("Click OK.")
 
@@ -162,7 +179,8 @@ def test_the_step_a_handoff_paused_the_run_at_is_timed_too(tmp_path: Path) -> No
     )  # fmt: skip
 
     assert result.paused is not None
-    assert [t[:2] for t in result.timing] == [(1, "click"), (2, "fill")]
+    assert result.timing == ((1, "click", 2.0), (2, "fill", 2.0))
+    assert result.as_dict()["timing"]["total_seconds"] == 4.0
 
 
 def test_a_noop_apply_has_no_timing(tmp_path: Path) -> None:
