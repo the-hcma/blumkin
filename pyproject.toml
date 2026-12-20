@@ -38,8 +38,8 @@ classifiers = [
 dependencies = [
     "azure-identity>=1.27.1",
     "click>=8.5.1",
-    "google-api-python-client>=2.204.0",
-    "google-auth>=2.63.4",
+    "google-api-python-client>=2.204.1",
+    "google-auth>=2.63.5",
     "google-auth-httplib2>=0.4.4",
     "google-auth-oauthlib>=1.5.0",
     "httplib2>=0.32.1",
@@ -72,7 +72,7 @@ dependencies = [
     "pdfplumber>=0.11.11",
     "opentelemetry-api>=1.46.1",
     "pexpect>=4.9.0",
-    "playwright>=1.65.3",
+    "playwright>=1.66.0",
     "pyasn1>=0.6.5",
 ]
 
@@ -84,7 +84,7 @@ dev = [
     "pdfplumber>=0.11.11",
     "pyright>=1.1.414",
     "pytest>=9.2.0",
-    "ruff>=0.17.6",
+    "ruff>=0.17.7",
 ]
 # `keychain` and `mcp` are kept as no-op aliases for anyone still typing
 # `pipx install 'blumkin[keychain]'` / `'blumkin[mcp]'` from older docs/scripts:
@@ -156,7 +156,7 @@ dev = [
     "pdfplumber>=0.11.11",
     "pyright>=1.1.414",
     "pytest>=9.2.0",
-    "ruff>=0.17.6",
+    "ruff>=0.17.7",
     "mcp>=2.3.0",
     "keyring>=25.7.0",
     "hatchling>=1.33.0",
