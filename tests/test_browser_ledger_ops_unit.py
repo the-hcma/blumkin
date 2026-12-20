@@ -2380,11 +2380,11 @@ def test_a_resumed_run_is_not_held_to_the_bindings_of_the_steps_it_skips(tmp_pat
     assert result.item.state is ItemState.FILLED and ran == ["fill"]
 
 
-def test_an_upload_that_is_not_attached_leaves_the_item_staged_and_resumes_at_that_step(
+def test_an_upload_that_is_not_attached_leaves_the_item_staged_and_resumes_after_it(
     tmp_path: Path,
 ) -> None:
     from blumkin.browser.ledger import instance_status
-    from blumkin.browser.ledger_ops import StepNotMadeError
+    from blumkin.browser.ledger_ops import StepConditionError
 
     begin_instance(tmp_path, "expense-report", "trip-1")
     base = _model()
@@ -2398,9 +2398,9 @@ def test_an_upload_that_is_not_attached_leaves_the_item_staged_and_resumes_at_th
 
     def run(step: Any, values: Any) -> None:
         if step.action == "upload":
-            raise StepNotMadeError("the page shows no attached file after the upload step")
+            raise StepConditionError("the page shows no attached file after the upload step")
 
-    with pytest.raises(StepNotMadeError, match="--from-step 2"):
+    with pytest.raises(StepConditionError, match="--from-step 3"):
         apply_item(
             tmp_path, "expense-report", "trip-1", ItemKind.RECEIPT, "r1", flow_name="up",
             sha256="ab" * 32, values={"path": "receipt.pdf"},
@@ -2408,4 +2408,4 @@ def test_an_upload_that_is_not_attached_leaves_the_item_staged_and_resumes_at_th
         )  # fmt: skip
 
     (held,) = instance_status(tmp_path, "expense-report", "trip-1").items
-    assert held.state is ItemState.STAGED and (held.resume_flow, held.resume_step) == ("up", 2)
+    assert held.state is ItemState.STAGED and (held.resume_flow, held.resume_step) == ("up", 3)

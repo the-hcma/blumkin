@@ -1099,16 +1099,19 @@ def _default_run_step(task: str, site: SiteModel | None = None) -> StepRunner:
                 task,
                 label,
                 target,
-                # A file a parameter supplied is the user's data: refusals never name it.
-                private=step.bind is not None,
+                # The path always comes from a supplied value (a bound parameter, or `path` or
+                # `file`), which is the user's data: refusals never name the file.
+                private=True,
                 settle=False,
                 nth=step.nth,
                 **_field_kw(field_role, recorded),
             )
             if isinstance(uploaded, Mapping) and uploaded.get("attached") is False:
-                # The page shows no file: nothing was attached, so the way on is this same
-                # step (None, when the page cannot say, is not a refusal).
-                raise StepNotMadeError("the page shows no attached file after the upload step")
+                # The file was set on the input, so the step was made, but the page does not
+                # show it attached (another file, or a name nowhere on the page). A form may have
+                # posted it already, so the run does not repeat the step: the item stays staged
+                # and the person looks at the page (None, when the page cannot say, goes on).
+                raise StepConditionError("the page shows no attached file after the upload step")
             return
         if action in {"expect", "check", "landmark"}:
             return

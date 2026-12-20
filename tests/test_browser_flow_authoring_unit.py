@@ -805,15 +805,17 @@ def _upload_step(**kw: Any) -> Any:
     return FlowStep(action="upload", control="save", expect=None, page="draft", **kw)
 
 
-def test_an_upload_that_shows_no_attached_file_is_a_step_that_was_not_made(
+def test_an_upload_that_shows_no_attached_file_is_a_step_that_was_made_but_failed_its_condition(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from blumkin.browser.ledger_ops import StepNotMadeError
+    from blumkin.browser.ledger_ops import StepConditionError, StepNotMadeError
 
     run = _upload_runner(monkeypatch, {"attached": False}, [])
 
-    with pytest.raises(StepNotMadeError, match="no attached file"):
+    with pytest.raises(StepConditionError, match="no attached file") as excinfo:
         run(_upload_step(bind="f"), {"f": "r"})
+
+    assert not isinstance(excinfo.value, StepNotMadeError)  # the step is not repeated
 
 
 @pytest.mark.parametrize("payload", [{"attached": True}, {"attached": None}, {}, None])
@@ -825,7 +827,7 @@ def test_an_upload_that_is_attached_or_cannot_say_goes_on(
     run(_upload_step(bind="f"), {"f": "r"})  # does not raise
 
 
-def test_a_bound_file_is_uploaded_privately_and_a_literal_path_is_not(
+def test_every_flow_upload_is_private_whether_bound_or_read_from_path_or_file(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     seen: list[dict[str, Any]] = []
@@ -833,5 +835,6 @@ def test_a_bound_file_is_uploaded_privately_and_a_literal_path_is_not(
 
     run(_upload_step(bind="f"), {"f": "r"})
     run(_upload_step(), {"path": "r"})
+    run(_upload_step(), {"file": "r"})
 
-    assert [entry["private"] for entry in seen] == [True, False]
+    assert [entry["private"] for entry in seen] == [True, True, True]
