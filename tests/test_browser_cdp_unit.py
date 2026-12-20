@@ -1011,6 +1011,24 @@ def test_a_stalled_first_page_does_not_keep_a_second_pages_post_from_being_stopp
     assert "cdp:b:Page.stopLoading" in context.events  # reached despite the stalled page
 
 
+def test_a_post_recorded_during_a_stalled_fallback_still_gets_its_attempt() -> None:
+    import time as real_time
+
+    pw, driver = _driver()
+    driver._detach_bound_s = 0.3
+    driver.block_form_submission()
+    context = pw.browser.contexts[0]
+    pw.browser.contexts[0].stalled.add("page")  # the driven page stalls the first attempt
+    # the navigation unroute stalls first, so no post is recorded when the fallback starts
+    driver._navigation_handler = object()
+    context.unroute = lambda *_: real_time.sleep(5)  # type: ignore[method-assign]
+    context.during_send = lambda: _swallow_a_post(driver, _named_page("late"))
+
+    driver.close()
+
+    assert "cdp:late:Page.stopLoading" in context.events
+
+
 def test_both_calls_of_a_stalled_page_do_not_each_get_a_fresh_page_timeout() -> None:
     import time as real_time
 

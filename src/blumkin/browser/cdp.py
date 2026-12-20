@@ -862,7 +862,11 @@ class PlaywrightDriver:
             if self._net_handler is not None and not self._net_released:
                 # One bounded attempt per page that may hold a post: the progress is kept across
                 # attempts, so a stalled page uses up one attempt and the next page is reached.
-                for _ in range(len(self._swallowed_pages) + 1):
+                attempts = 0
+                # The budget is read again each time: a page whose post was recorded while an
+                # earlier attempt stalled gets its attempt too (capped, so it always ends).
+                while attempts <= min(len(self._swallowed_pages), _CANCEL_ATTEMPTS_MAX):
+                    attempts += 1
                     self._cut = False
                     try:
                         with _deadline(self._detach_bound_s, "stop a held post", self._cut_detach):
@@ -4826,6 +4830,7 @@ _UPLOAD_POST_GRACE_MS = 2000
 #: an open door for a page that keeps posting.
 _UPLOAD_POSTS_MAX = 4
 #: How many times the detach stops one page: its first pass and the re-stops after later writes.
+_CANCEL_ATTEMPTS_MAX = 16
 _CANCEL_PASSES_MAX = 3
 _CELL_OPTION_POLL_MS = 500
 _CELL_OPTION_POLLS = 16
