@@ -361,7 +361,7 @@ def test_an_option_with_both_labels_is_listed_by_the_name_select_matches() -> No
             listing = driver.list_options("Code")
             page.evaluate("document.getElementById('lb').style.display = 'block'")
 
-            # the last one is labelled by an element that has an `aria-label` of its own
+            # the third is labelled by an element that has an `aria-label` of its own
             # also a blank `aria-label` on a label (its text is used), references that resolve to
             # nothing (the option's own `aria-label` is used) and a label named twice (once)
             assert listing.options == (
@@ -372,8 +372,9 @@ def test_an_option_with_both_labels_is_listed_by_the_name_select_matches() -> No
                 "Lodging",
                 "Paid Time Off",
             )
-            for name in set(listing.options):  # a listed name is one select can match
-                assert page.get_by_role("option", name=name, exact=True).count() >= 1
+            for name in set(listing.options):  # select finds exactly the options listed by it
+                found = page.get_by_role("option", name=name, exact=True).count()
+                assert found == listing.options.count(name)
         finally:
             browser.close()
 
