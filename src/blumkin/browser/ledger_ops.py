@@ -62,7 +62,8 @@ _STARTS_ON_WAIT_S = 10.0
 #: How long a `handoff` step that states a heading looks for it before it pauses: the step before
 #: it (a save) may have only just been made, and a page still moving is not a page that waits for
 #: the person. A save that opened a dialog only they may answer never shows the heading, so that
-#: pause costs this long and no more.
+#: pause costs this much heading polling on top of the page's own settle wait (which can add a few
+#: seconds more while requests keep going): it is not a bound on the whole pause.
 _HANDOFF_LOOK_S = 6.0
 
 
