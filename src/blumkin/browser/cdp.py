@@ -4519,14 +4519,20 @@ _MAX_OPTION_SCROLLS = 60
 
 _NATIVE_OPTIONS_JS = "(e) => Array.from(e.options || []).map((o) => o.label || o.text || '')"
 
-#: Each option's accessible name as `select` matches it: its `aria-label`, the text of the
-#: elements it is labelled by, or its own text.
+#: Each option's accessible name as `select` matches it, in the order the accessible name is
+#: computed (and Playwright's role lookup follows): the elements it is labelled by (each by its
+#: own `aria-label`, else its text), then its `aria-label`, then its own text. Deeper naming is
+#: not followed: a label that is itself labelled by other elements, or a referenced element that
+#: is a control (a textbox, whose value the full computation uses), may be named differently.
 _OPTION_NAMES_JS = (
-    "(els) => els.map((e) => { const by = (e.getAttribute('aria-labelledby') || '').split(/\\s+/)"
-    ".map((id) => { const n = id ? document.getElementById(id) : null; "
-    "return n ? (n.innerText || n.textContent || '') : ''; }).join(' '); "
-    "return (e.getAttribute('aria-label') || by || e.innerText || e.textContent || '')"
-    ".replace(/\\s+/g, ' ').trim(); })"
+    "(els) => els.map((e) => { "
+    "const norm = (t) => (t || '').replace(/\\s+/g, ' ').trim(); "
+    "const ids = Array.from(new Set((e.getAttribute('aria-labelledby') || '').split(/\\s+/))); "
+    "const by = ids.map((id) => { const n = id ? document.getElementById(id) : null; "
+    "return n ? (norm(n.getAttribute('aria-label')) || norm(n.innerText) "
+    "|| norm(n.textContent)) : ''; }).filter(Boolean).join(' '); "
+    "return by || norm(e.getAttribute('aria-label')) || norm(e.innerText) "
+    "|| norm(e.textContent); })"
 )
 
 #: The elements a list scrolls in: itself, what is inside it, and the containers around it up

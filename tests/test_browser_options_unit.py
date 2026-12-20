@@ -335,6 +335,50 @@ def test_options_are_listed_by_the_name_select_would_match() -> None:
             browser.close()
 
 
+def test_an_option_with_both_labels_is_listed_by_the_name_select_matches() -> None:
+    # `aria-labelledby` comes before `aria-label` in the accessible name, as Playwright's role
+    # lookup (what `select` uses) computes it, so the listing must use the same order (#1070).
+    from playwright.sync_api import sync_playwright
+
+    html = """
+    <label id=l>Code</label>
+    <span id=right hidden>Regular Pay</span>
+    <span id=named aria-label="Paid Time Off" hidden>PTO text</span>
+    <span id=blank aria-label=" " hidden>Meals</span>
+    <div role=combobox tabindex=0 aria-labelledby=l aria-controls=lb aria-expanded=false id=cb
+      onclick="document.getElementById('lb').style.display='block'">x</div>
+    <div id=lb role=listbox style="display:none">
+      <div role=option aria-labelledby=right aria-label="Wrong">RP</div>
+      <div role=option aria-label="Holiday">H</div>
+      <div role=option aria-labelledby=named>PTO</div>
+      <div role=option aria-labelledby=blank>x</div>
+      <div role=option aria-labelledby="gone-a gone-b" aria-label="Lodging">y</div>
+      <div role=option aria-labelledby="named named">z</div>
+    </div>"""
+    with sync_playwright() as playwright:
+        browser, page, driver = _driver_page(playwright, html)
+        try:
+            listing = driver.list_options("Code")
+            page.evaluate("document.getElementById('lb').style.display = 'block'")
+
+            # the third is labelled by an element that has an `aria-label` of its own
+            # also a blank `aria-label` on a label (its text is used), references that resolve to
+            # nothing (the option's own `aria-label` is used) and a label named twice (once)
+            assert listing.options == (
+                "Regular Pay",
+                "Holiday",
+                "Paid Time Off",
+                "Meals",
+                "Lodging",
+                "Paid Time Off",
+            )
+            for name in set(listing.options):  # select finds exactly the options listed by it
+                found = page.get_by_role("option", name=name, exact=True).count()
+                assert found == listing.options.count(name)
+        finally:
+            browser.close()
+
+
 def test_a_popup_whose_scrollbar_is_on_a_wrapper_is_read_to_the_end() -> None:
     from playwright.sync_api import sync_playwright
 
