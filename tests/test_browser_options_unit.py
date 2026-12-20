@@ -343,11 +343,13 @@ def test_an_option_with_both_labels_is_listed_by_the_name_select_matches() -> No
     html = """
     <label id=l>Code</label>
     <span id=right hidden>Regular Pay</span>
+    <span id=named aria-label="Paid Time Off" hidden>PTO text</span>
     <div role=combobox tabindex=0 aria-labelledby=l aria-controls=lb aria-expanded=false id=cb
       onclick="document.getElementById('lb').style.display='block'">x</div>
     <div id=lb role=listbox style="display:none">
       <div role=option aria-labelledby=right aria-label="Wrong">RP</div>
       <div role=option aria-label="Holiday">H</div>
+      <div role=option aria-labelledby=named>PTO</div>
     </div>"""
     with sync_playwright() as playwright:
         browser, page, driver = _driver_page(playwright, html)
@@ -355,7 +357,8 @@ def test_an_option_with_both_labels_is_listed_by_the_name_select_matches() -> No
             listing = driver.list_options("Code")
             page.evaluate("document.getElementById('lb').style.display = 'block'")
 
-            assert listing.options == ("Regular Pay", "Holiday")
+            # the last one is labelled by an element that has an `aria-label` of its own
+            assert listing.options == ("Regular Pay", "Holiday", "Paid Time Off")
             for name in listing.options:  # each listed name is one select finds exactly once
                 assert page.get_by_role("option", name=name, exact=True).count() == 1
         finally:
