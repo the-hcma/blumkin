@@ -8708,3 +8708,32 @@ def test_attached_is_false_for_a_long_file_name_the_page_does_not_show(
 
     payload = _json(result)
     assert payload["attached"] is False and payload["persisted"] == "missing"
+
+
+def test_attached_is_unknown_when_the_form_emptied_the_input_and_shows_the_name(
+    raw: _Raw, _config_dir: Path, tmp_path: Path
+) -> None:
+    # The input is still on the page but holds no file (`holds_intended` is False), and the row
+    # shows the file's name: a good upload, so `attached` is None and a flow goes on.
+    ref = _file_receipt(_config_dir, tmp_path)["ref"]
+    raw.upload_result = UploadObservation("shown", False, (), False)
+
+    result = _run(
+        "browser", "upload", "expense-report", "Receipt", "--receipt-ref", ref, "--instance", "trip"
+    )
+
+    payload = _json(result)
+    assert payload["attached"] is None and payload["persisted"] == "shown"
+
+
+def test_attached_is_false_when_the_input_holds_another_file_though_the_name_is_shown(
+    raw: _Raw, _config_dir: Path, tmp_path: Path
+) -> None:
+    ref = _file_receipt(_config_dir, tmp_path)["ref"]
+    raw.upload_result = UploadObservation("shown", False, ("other.png",), False)
+
+    result = _run(
+        "browser", "upload", "expense-report", "Receipt", "--receipt-ref", ref, "--instance", "trip"
+    )
+
+    assert _json(result)["attached"] is False

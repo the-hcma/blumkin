@@ -2214,17 +2214,17 @@ def upload_task(
         # are unknown (None), not a match or a miss.
         capped = len(intended) >= 100 or any(len(name) >= 100 for name in seen.files)
         unread = not seen.files and seen.persisted == "unknown"
-        if seen.holds_intended is not None:  # the raw names were compared, exactly
+        if seen.persisted == "shown" and not seen.files:
+            # The form took the file and emptied the input (or replaced it), and the page shows
+            # the file's name instead (Oracle's attachments row): nothing the input held can say
+            # it is the file that was set, so it is neither attached nor missing (#1044).
+            payload["attached"] = None
+        elif seen.holds_intended is not None:  # the raw names were compared, exactly
             payload["attached"] = seen.holds_intended
         elif seen.persisted == "missing" and not seen.files:
             # The input was replaced and the name is nowhere on the page: not attached, whatever
             # the length of the name (nothing was held, so no capped name is being compared).
             payload["attached"] = False
-        elif seen.persisted == "shown" and not seen.files:
-            # The form replaced the input (Oracle's attachments row shows the file's name
-            # instead): the page shows the name, but nothing the input held can say it is the
-            # file that was set, so it is neither attached nor missing (#1044).
-            payload["attached"] = None
         else:
             payload["attached"] = None if capped or unread else intended in held
         if not private:
