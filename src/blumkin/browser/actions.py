@@ -36,6 +36,7 @@ from blumkin.browser.card import (
     parse_card_header,
     period_day_labels,
 )
+from blumkin.browser.card_list import NotACardListError, parse_card_list
 from blumkin.browser.cdp import (
     DEADLINE_SLACK_S,
     DEFAULT_ACTION_TIMEOUT_S,
@@ -1518,6 +1519,56 @@ def card_task(config: BrowserSetup, task: str) -> dict[str, Any]:
             "task": task,
             "total_hours": header.total_hours,
             "totals_agree": abs(rows_total - header.total_hours) < 0.0005,
+            "untrusted": UNTRUSTED_NOTE,
+            "url": driver.url,
+        }
+
+    return _with_driver(config, task, act)
+
+
+def cards_task(config: BrowserSetup, task: str) -> dict[str, Any]:
+    """List the time cards the open Existing Time Cards page shows, with their status; read-only.
+
+    One read of the page's role snapshot, with nothing clicked or typed: each row is a period
+    with its status and hours, and the filters that limit the list are reported with it (a
+    period that is not listed may be outside them). Everything that comes back is page text:
+    untrusted, a short checked token, and scanned for injection. A page that is not the list
+    fails with what was expected, and a page off the task's allowed hosts returns nothing.
+    """
+    hosts = _declared_hosts(config, task)
+
+    def act(driver: GuardedDriver) -> dict[str, Any]:
+        _require_allowed_page(driver, task, hosts, "reading the time cards")
+        snapshot = driver.aria_snapshot()
+        _require_allowed_page(driver, task, hosts, "reading the time cards")
+        try:
+            listing = parse_card_list(snapshot)
+        except NotACardListError as exc:
+            raise BrowserActionError(str(exc)) from exc
+        cards = [
+            {
+                "absence_hours": card.absence_hours,
+                "period_end": card.period_end,
+                "period_start": card.period_start,
+                "reported_hours": card.reported_hours,
+                "scheduled_hours": card.scheduled_hours,
+                "status": card.status,
+                "submitted_on": card.submitted_on,
+                "total_hours": card.total_hours,
+            }
+            for card in listing.cards
+        ]
+        warning = scan_for_injection(
+            "\n".join([*listing.filters, *(f"{c['status']}" for c in cards)]),
+            location="page.cards",
+        ).to_payload()
+        return {
+            "action": "cards",
+            "cards": cards,
+            "filters": list(listing.filters),
+            "injection_warning": warning,
+            "ok": True,
+            "task": task,
             "untrusted": UNTRUSTED_NOTE,
             "url": driver.url,
         }

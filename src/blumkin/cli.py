@@ -81,6 +81,7 @@ from blumkin.browser.actions import (
     UploadBlockedError,
     address_task,
     card_task,
+    cards_task,
     cell_row_task,
     cell_task,
     clear_cache_task,
@@ -5781,6 +5782,43 @@ def browser_card(ctx: click.Context, task: str, quiet: bool, as_json_flag: bool)
             f"  the rows add up to {payload['rows_total_hours']:.3f} hours, not the "
             f"{payload['total_hours']:.3f} the day totals show: read the card again"
         )
+    lines.extend(format_injection_warning_banner(payload["injection_warning"]))
+    if not quiet:
+        lines.append(payload["untrusted"])
+    emit_lines(lines)
+
+
+@browser.command("cards", epilog=help_text.BROWSER_CARDS_EPILOG)
+@click.argument("task")
+@click.option(
+    "--quiet",
+    "quiet",
+    is_flag=True,
+    help="Leave out the untrusted-page-text reminder (injection warnings are still shown).",
+)
+@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
+@click.pass_context
+def browser_cards(ctx: click.Context, task: str, quiet: bool, as_json_flag: bool) -> None:
+    """List the Oracle time cards the open Existing Time Cards page shows (read-only)."""
+    as_json = _as_json(ctx, as_json_flag)
+    try:
+        payload = cards_task(load_browser_setup(), task)
+    except Exception as exc:  # noqa: BLE001 - _browser_fail owns the mapping
+        _browser_fail(exc, as_json=as_json, task=task)
+    if as_json:
+        emit_json(payload)
+        return
+    cards = payload["cards"]
+    lines = [f"{task}: {len(cards)} time card(s) listed"]
+    for card in cards:
+        status = sanitize_terminal(card["status"])
+        hours = f", {card['total_hours']:g} hours" if card["total_hours"] is not None else ""
+        lines.append(f"  {card['period_start']} to {card['period_end']}: {status}{hours}")
+        if status in _CLOSED_CARD_STATUSES:
+            lines.append(f"    a {status} card takes no more hours: enter nothing for it")
+    if payload["filters"]:
+        shown = "; ".join(sanitize_terminal(f) for f in payload["filters"])
+        lines.append(f"limited by: {shown} (a period outside it is not listed)")
     lines.extend(format_injection_warning_banner(payload["injection_warning"]))
     if not quiet:
         lines.append(payload["untrusted"])
