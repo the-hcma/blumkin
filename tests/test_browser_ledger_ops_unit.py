@@ -2512,3 +2512,49 @@ def test_a_batch_that_stopped_on_an_error_reports_that_items_timing(
     stopped = result.as_dict()["stopped_timing"]
     assert stopped["total_seconds"] == 2.0 and [s["step"] for s in stopped["steps"]] == [1, 2]
     assert "stopped_timing" not in _batch(tmp_path, [BatchEntry("c")], lambda s, v: None).as_dict()
+
+
+def test_the_batch_total_includes_the_time_of_the_item_an_error_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    now = _clocked(monkeypatch)
+
+    def run(step: Any, values: Any) -> None:
+        now[0] += 2.0
+        if values["item"] == "b" and step.action == "fill":
+            raise RuntimeError("the page broke")
+
+    result = _batch(tmp_path, [BatchEntry("a"), BatchEntry("b")], run)
+
+    payload = result.as_dict()
+    assert payload["stopped_timing"]["total_seconds"] == 4.0
+    assert payload["total_seconds"] == 8.0  # a's two steps (4.0) and b's two steps (4.0)
+
+
+def test_a_ledger_write_that_fails_after_every_step_ran_still_reports_the_timing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.browser import ledger_ops
+
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    now = _clocked(monkeypatch)
+    real = ledger_ops.record_item
+
+    def failing(*args: Any, **kwargs: Any) -> Any:
+        if ItemState.FILLED in args:
+            raise OSError("the journal could not be written")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(ledger_ops, "record_item", failing)
+
+    def run(step: Any, values: Any) -> None:
+        now[0] += 1.0
+
+    with pytest.raises(OSError, match="journal") as excinfo:
+        apply_item(
+            tmp_path, "expense-report", "trip-1", ItemKind.DAY, "2026-10-01",
+            flow_name="add-line", values={"Amount": "8"}, model=_model(), run_step=run,
+        )  # fmt: skip
+
+    assert excinfo.value.step_timing["total_seconds"] == 2.0  # type: ignore[attr-defined]

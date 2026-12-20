@@ -139,6 +139,8 @@ class BatchResult:
 
     def as_dict(self) -> dict[str, Any]:
         total = sum(sum(s for _, _, s in r.timing) for r in self.done)
+        if self.stopped_timing is not None:  # the item an error stopped took time too
+            total += self.stopped_timing["total_seconds"]
         payload: dict[str, Any] = {
             "items": [r.as_dict() for r in self.done],
             "not_run": list(self.not_run),
@@ -573,22 +575,28 @@ def apply_item(
             also_sha256=also_sha256,
         )
         raise
-    record = record_item(
-        config_dir,
-        task,
-        instance,
-        kind,
-        item,
-        ItemState.FILLED,
-        low_confidence=low_confidence,
-        model_version=site.version,
-        sha256=sha256 if kind is ItemKind.RECEIPT else None,
-        also_sha256=also_sha256,
-    )
+    try:
+        record = record_item(
+            config_dir,
+            task,
+            instance,
+            kind,
+            item,
+            ItemState.FILLED,
+            low_confidence=low_confidence,
+            model_version=site.version,
+            sha256=sha256 if kind is ItemKind.RECEIPT else None,
+            also_sha256=also_sha256,
+        )
+        status_after = instance_status(config_dir, task, instance)
+    except Exception as finishing:
+        # Every step ran: a ledger write or read that fails now still says how long they took.
+        _attach_timing(finishing, timing)
+        raise
     return ApplyResult(
         item=record,
         noop=False,
-        status=instance_status(config_dir, task, instance),
+        status=status_after,
         verified=tuple(matched),
         timing=tuple(timing),
     )
