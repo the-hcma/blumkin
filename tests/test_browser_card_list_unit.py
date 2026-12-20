@@ -113,6 +113,14 @@ def test_a_list_with_no_rows_is_an_empty_list_not_an_error() -> None:
     assert parse_card_list(_page()).cards == ()
 
 
+def test_a_list_page_whose_table_is_not_drawn_yet_is_refused_not_read_as_empty() -> None:
+    # The heading shows before the table does: "no rows" must not be taken for "no periods".
+    loading = _HEAD + _CHIP
+
+    with pytest.raises(NotACardListError, match="table"):
+        parse_card_list(loading)
+
+
 def test_the_card_page_is_not_a_card_list() -> None:
     card_page = (
         '- main:\n  - heading "Time Card" [level=1]\n  - text: Time Card Period 01/03/2027\n'

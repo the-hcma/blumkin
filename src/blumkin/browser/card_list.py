@@ -52,12 +52,20 @@ def parse_card_list(snapshot: str) -> CardList:
 
     A page without the `Existing Time Cards` heading raises `NotACardListError`, as does a row
     with no period or status, a date that is not a real date, hours that are not plain numbers,
-    a status that is not a short plain line, and more than `MAX_LISTED_CARDS` rows.
+    a status that is not a short plain line, more than `MAX_LISTED_CARDS` rows, and a page whose
+    table is not drawn yet (the heading shows first; that is not an empty list).
     """
     lines = snapshot.splitlines()
     if not any(_HEADING.search(line) for line in lines):
         raise NotACardListError(
             "Expected a page with the heading 'Existing Time Cards', got a different page"
+        )
+    if not any(_TABLE.search(line) for line in lines):
+        # The heading is drawn before the table is: a list with no table yet is not an empty
+        # list, and reading it as one would say that no period has a card.
+        raise NotACardListError(
+            "Expected the Existing Timecards table on the page, got none; wait for the list "
+            "to finish loading and read it again"
         )
     filters = tuple(match.group(1) for line in lines if (match := _FILTER.search(line)))
     cards = tuple(_parse_row(block) for block in _rows(lines))
@@ -81,6 +89,7 @@ _HOURS_COLUMNS = {
 }
 _ROW = re.compile(r'^(\s*)- row "(?!Period Start Date)')
 _STATUS = re.compile(r"[A-Za-z][A-Za-z ]{0,29}")
+_TABLE = re.compile(r'application "Existing Timecards"')
 
 
 def _date(text: str, what: str) -> str:
