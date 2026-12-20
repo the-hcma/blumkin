@@ -4521,8 +4521,9 @@ _NATIVE_OPTIONS_JS = "(e) => Array.from(e.options || []).map((o) => o.label || o
 
 #: Each option's accessible name as `select` matches it, in the order the accessible name is
 #: computed (and Playwright's role lookup follows): the elements it is labelled by (each by its
-#: own `aria-label`, else its text), then its `aria-label`, then its own text. A label that is
-#: itself labelled by other elements is not followed further.
+#: own `aria-label`, else its text), then its `aria-label`, then its own text. Deeper naming is
+#: not followed: a label that is itself labelled by other elements, or a referenced element that
+#: is a control (a textbox, whose value the full computation uses), may be named differently.
 _OPTION_NAMES_JS = (
     "(els) => els.map((e) => { "
     "const norm = (t) => (t || '').replace(/\\s+/g, ' ').trim(); "
