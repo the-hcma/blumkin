@@ -934,15 +934,27 @@ def test_a_stalled_detach_still_cancels_a_swallowed_post_first() -> None:
     driver.block_form_submission()
     context = pw.browser.contexts[0]
     _swallow_a_post(driver, _named_page("a"))
-    pw.browser.close = lambda: real_time.sleep(5)  # type: ignore[method-assign]
+
+    real_cancel = driver._cancel_pending_navigations
+    calls: list[str] = []
+
+    def cancel() -> None:
+        calls.append("cancel")
+        if len(calls) == 1:
+            real_time.sleep(5)  # the normal cancel stalls, so the detach's bound fires
+        else:
+            real_cancel()  # the expiry branch's own cancel
+
+    driver._cancel_pending_navigations = cancel  # type: ignore[method-assign]
 
     driver.close()
 
-    assert "cdp:a:Page.stopLoading" in context.events  # the held post was stopped
-    assert pw.stopped == 0
+    assert calls == ["cancel", "cancel"]
+    assert "cdp:a:Page.stopLoading" in context.events  # only the expiry branch could stop it
+    assert pw.browser.close_calls == 0 and pw.stopped == 0
 
 
-def test_a_stalled_detach_is_reported_once_and_close_stays_idempotent() -> None:
+def test_a_stalled_detach_leaves_the_driver_abandoned_and_close_stays_idempotent() -> None:
     import time as real_time
 
     pw, driver = _driver()
@@ -954,6 +966,7 @@ def test_a_stalled_detach_is_reported_once_and_close_stays_idempotent() -> None:
     driver.close()
 
     assert calls == ["close"]
+    assert driver._expired
 
 
 def test_a_detach_that_answers_runs_every_step_as_before() -> None:
