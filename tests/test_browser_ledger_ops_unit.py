@@ -2176,3 +2176,55 @@ def test_a_paused_item_that_names_its_resume_step_runs_in_a_batch(tmp_path: Path
     )  # fmt: skip
 
     assert result.stopped is None and ran == [("b", "fill")]
+
+
+def test_a_new_receipt_without_a_hash_is_refused_before_the_first_item_runs(
+    tmp_path: Path,
+) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    ran: list[str] = []
+
+    with pytest.raises(LedgerError, match="Item 2 of the batch.*sha256 for the new receipt"):
+        apply_batch(
+            tmp_path, "expense-report", "trip-1", ItemKind.RECEIPT,
+            [BatchEntry("a", sha256="cd" * 32), BatchEntry("b")],
+            flow_name="add-line", model=_model(), run_step=lambda s, v: ran.append(v["item"]),
+        )  # fmt: skip
+
+    assert ran == []
+
+
+def test_a_changed_hash_for_an_item_on_record_is_refused_before_the_first_item_runs(
+    tmp_path: Path,
+) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    stage_item(tmp_path, "expense-report", "trip-1", ItemKind.RECEIPT, "b", sha256="ab" * 32)
+    ran: list[str] = []
+
+    with pytest.raises(LedgerError, match="Item 2 of the batch.*sha256 of 'b' to stay the same"):
+        apply_batch(
+            tmp_path, "expense-report", "trip-1", ItemKind.RECEIPT,
+            [BatchEntry("a", sha256="cd" * 32), BatchEntry("b", sha256="ef" * 32)],
+            flow_name="add-line", model=_model(), run_step=lambda s, v: ran.append(v["item"]),
+        )  # fmt: skip
+
+    assert ran == []
+
+
+@pytest.mark.parametrize("close", ["discard", "submitted"])
+def test_a_batch_on_a_closed_instance_is_refused_before_any_item_runs(
+    tmp_path: Path, close: str
+) -> None:
+    from blumkin.browser.ledger import LedgerClosedError, discard_instance, mark_submitted
+
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    if close == "discard":
+        discard_instance(tmp_path, "expense-report", "trip-1")
+    else:
+        mark_submitted(tmp_path, "expense-report", "trip-1")
+    ran: list[str] = []
+
+    with pytest.raises(LedgerClosedError, match="open instance"):
+        _batch(tmp_path, [BatchEntry("a")], lambda s, v: ran.append(v["item"]))
+
+    assert ran == []

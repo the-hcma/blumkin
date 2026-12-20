@@ -192,6 +192,10 @@ def apply_batch(
         raise LedgerError(f"Expected a saved site model for task {task!r}, got none")
     flow = _require_flow(site, flow_name)
     status = instance_status(config_dir, task, instance)
+    if status.phase is not Phase.OPEN:
+        raise LedgerClosedError(
+            f"Expected an open instance to apply a batch, got a {status.phase.value} one"
+        )
     for number, entry in enumerate(entries, start=1):
         existing = _find(status, kind, entry.item)
         try:
@@ -334,6 +338,10 @@ def _refuse_by_request(
     apply would refuse, before any item runs. It changes nothing.
     """
     check_receipt_hash(kind, sha256)
+    if existing is None and kind is ItemKind.RECEIPT and sha256 is None:
+        raise LedgerError(f"Expected a sha256 for the new receipt {item!r}, got none")
+    if existing is not None and sha256 is not None and sha256 != existing.sha256:
+        raise LedgerError(f"Expected the sha256 of {item!r} to stay the same, got another")
     if also_sha256:
         # Refused before the browser is touched, whatever state the item is in.
         check_supporting(
