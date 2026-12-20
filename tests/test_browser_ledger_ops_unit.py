@@ -132,6 +132,56 @@ def test_apply_runs_flow_and_marks_filled(tmp_path: Path) -> None:
     assert steps == ["click:Add line:8", "fill:Amount:8"]
 
 
+def test_apply_reports_the_seconds_each_step_took(tmp_path: Path) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+
+    def run(step: Any, values: Any) -> None:
+        pass
+
+    result = apply_item(
+        tmp_path, "expense-report", "trip-1", ItemKind.DAY, "2026-10-01",
+        flow_name="add-line", values={"Amount": "8"}, model=_model(), run_step=run,
+    )  # fmt: skip
+
+    timing = result.as_dict()["timing"]
+    assert [(t["step"], t["action"]) for t in timing["steps"]] == [(1, "click"), (2, "fill")]
+    assert all(t["seconds"] >= 0 for t in timing["steps"])
+    assert timing["total_seconds"] >= 0
+
+
+def test_a_step_that_stops_the_run_is_timed_too(tmp_path: Path) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+
+    def run(step: Any, values: Any) -> None:
+        if step.action == "fill":
+            raise HandoffRequired("Click OK.")
+
+    result = apply_item(
+        tmp_path, "expense-report", "trip-1", ItemKind.DAY, "2026-10-01",
+        flow_name="add-line", values={"Amount": "8"}, model=_model(), run_step=run,
+    )  # fmt: skip
+
+    assert result.paused is not None
+    assert [t[:2] for t in result.timing] == [(1, "click"), (2, "fill")]
+
+
+def test_a_noop_apply_has_no_timing(tmp_path: Path) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    digest = "ab12cd34" * 8
+    stage_item(tmp_path, "expense-report", "trip-1", ItemKind.RECEIPT, "r1", sha256=digest)
+    verify_item(
+        tmp_path, "expense-report", "trip-1", ItemKind.RECEIPT, "r1",
+        present_on_page=True, sha256=digest,
+    )  # fmt: skip
+
+    result = apply_item(
+        tmp_path, "expense-report", "trip-1", ItemKind.RECEIPT, "r1",
+        flow_name="add-line", model=_model(), run_step=lambda s, v: None,
+    )  # fmt: skip
+
+    assert result.noop and "timing" not in result.as_dict()
+
+
 def test_apply_carries_supporting_files_and_refuses_another_list_before_any_step(
     tmp_path: Path,
 ) -> None:

@@ -4818,6 +4818,10 @@ def browser_ledger_apply(
     noop = " (already verified)" if payload["noop"] else ""
     lines = [f"{task}/{instance}: {kind} {item} {state}{noop}; {payload['status']['summary']}"]
     lines.extend(f"verified {v['parameter']}: {v['status']}" for v in payload.get("verified", ()))
+    timing = payload.get("timing")
+    if timing:
+        each = ", ".join(f"{t['step']} {t['action']} {t['seconds']:g}s" for t in timing["steps"])
+        lines.append(f"timing: {timing['total_seconds']:g}s ({each})")
     paused = payload.get("paused")
     if paused:
         lines.append(f"paused at step {paused['step']}: {sanitize_terminal(paused['instruction'])}")
