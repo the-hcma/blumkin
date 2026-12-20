@@ -451,3 +451,35 @@ def test_verify_and_goto_name_the_bindings_they_read() -> None:
     validate_bindings(_flow_of(_step("verify", control="Amount")), {"Amount": "8"})
     validate_bindings(_flow_of(_step("goto")), {"page_url": "https://x.example"})
     validate_bindings(_flow_of(_step("goto")), {"url": "https://x.example"})
+
+
+@pytest.mark.parametrize(
+    ("step", "values", "name"),
+    [
+        (_step("select", bind="opt", control="Type"), {"opt": ""}, "opt"),
+        (_step("pick", bind="row"), {"row": ""}, "row"),
+        (_step("goto"), {"url": ""}, "url"),
+        (_step("goto"), {"url": "", "page_url": ""}, "url"),
+        (_step("upload", bind="f"), {"f": ""}, "f"),
+        (_step("upload"), {"path": ""}, "path"),
+        (_step("upload"), {"path": "", "file": ""}, "path"),
+    ],
+)
+def test_an_empty_value_is_missing_for_the_actions_that_refuse_one(
+    step: Any, values: dict[str, str], name: str
+) -> None:
+    from blumkin.browser.flow_params import validate_bindings
+
+    with pytest.raises(LedgerError, match=rf"{name} \(step 1\)"):
+        validate_bindings(_flow_of(step), values)
+
+
+def test_an_empty_value_is_fine_where_the_step_clears_the_field_and_one_alternative_is_enough() -> (
+    None
+):
+    from blumkin.browser.flow_params import validate_bindings
+
+    validate_bindings(_flow_of(_step("fill", control="Amount")), {"Amount": ""})
+    validate_bindings(_flow_of(_step("cell", row="1", column="2", bind="h")), {"h": ""})
+    validate_bindings(_flow_of(_step("goto")), {"url": "", "page_url": "https://x.example"})
+    validate_bindings(_flow_of(_step("upload")), {"path": "", "file": "x"})
