@@ -810,7 +810,7 @@ def test_an_upload_that_shows_no_attached_file_is_a_step_that_was_made_but_faile
 ) -> None:
     from blumkin.browser.ledger_ops import StepConditionError, StepNotMadeError
 
-    run = _upload_runner(monkeypatch, {"attached": False}, [])
+    run = _upload_runner(monkeypatch, {"attached": False, "persisted": "missing"}, [])
 
     with pytest.raises(StepConditionError, match="no attached file") as excinfo:
         run(_upload_step(bind="f"), {"f": "r"})
@@ -818,7 +818,17 @@ def test_an_upload_that_shows_no_attached_file_is_a_step_that_was_made_but_faile
     assert not isinstance(excinfo.value, StepNotMadeError)  # the step is not repeated
 
 
-@pytest.mark.parametrize("payload", [{"attached": True}, {"attached": None}, {}, None])
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"attached": True},
+        {"attached": None},
+        {},
+        None,
+        # the form took the file and emptied the input, and the row now shows its name
+        {"attached": False, "persisted": "shown"},
+    ],
+)
 def test_an_upload_that_is_attached_or_cannot_say_goes_on(
     monkeypatch: pytest.MonkeyPatch, payload: Any
 ) -> None:
@@ -838,3 +848,15 @@ def test_every_flow_upload_is_private_whether_bound_or_read_from_path_or_file(
     run(_upload_step(), {"file": "r"})
 
     assert [entry["private"] for entry in seen] == [True, True, True]
+
+
+@pytest.mark.parametrize("persisted", ["missing", "input", "unknown"])
+def test_an_upload_the_page_neither_holds_nor_shows_is_a_failed_condition(
+    monkeypatch: pytest.MonkeyPatch, persisted: str
+) -> None:
+    from blumkin.browser.ledger_ops import StepConditionError
+
+    run = _upload_runner(monkeypatch, {"attached": False, "persisted": persisted}, [])
+
+    with pytest.raises(StepConditionError):
+        run(_upload_step(bind="f"), {"f": "r"})

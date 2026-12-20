@@ -1106,11 +1106,17 @@ def _default_run_step(task: str, site: SiteModel | None = None) -> StepRunner:
                 nth=step.nth,
                 **_field_kw(field_role, recorded),
             )
-            if isinstance(uploaded, Mapping) and uploaded.get("attached") is False:
-                # The file was set on the input, so the step was made, but the page does not
-                # show it attached (another file, or a name nowhere on the page). A form may have
-                # posted it already, so the run does not repeat the step: the item stays staged
-                # and the person looks at the page (None, when the page cannot say, goes on).
+            if (
+                isinstance(uploaded, Mapping)
+                and uploaded.get("attached") is False
+                and uploaded.get("persisted") != "shown"
+            ):
+                # The file was set on the input, so the step was made, but the page neither holds
+                # it nor shows its name (the input holds another file, or the name is nowhere on
+                # the page). A page that does show the name is not a failure even when the input
+                # was emptied, as a form that takes the file and re-renders does. A form may have
+                # posted the file already, so the run does not repeat the step: the item stays
+                # staged and the person looks at the page (None, the page cannot say, goes on).
                 raise StepConditionError("the page shows no attached file after the upload step")
             return
         if action in {"expect", "check", "landmark"}:
