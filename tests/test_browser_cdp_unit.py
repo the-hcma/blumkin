@@ -912,6 +912,171 @@ def test_abandoning_makes_the_connection_refuse_further_use_and_close_skip_the_t
     assert context.unrouted == []
 
 
+def test_a_stalled_detach_ends_within_its_bound_and_calls_nothing_further() -> None:
+    import time as real_time
+
+    pw, driver = _driver()
+    driver._detach_bound_s = 0.3
+    pw.browser.close = lambda: real_time.sleep(5)  # type: ignore[method-assign]
+
+    started = real_time.monotonic()
+    driver.close()
+
+    assert real_time.monotonic() - started < 3
+    assert pw.stopped == 0  # the stop would wait on the same connection
+
+
+def test_a_stalled_detach_still_cancels_a_swallowed_post_first() -> None:
+    import time as real_time
+
+    pw, driver = _driver()
+    driver._detach_bound_s = 0.3
+    driver.block_form_submission()
+    context = pw.browser.contexts[0]
+    _swallow_a_post(driver, _named_page("a"))
+
+    real_cancel = driver._cancel_pending_navigations
+    calls: list[str] = []
+
+    def cancel() -> None:
+        calls.append("cancel")
+        if len(calls) == 1:
+            real_time.sleep(5)  # the normal cancel stalls, so the detach's bound fires
+        else:
+            real_cancel()  # the expiry branch's own cancel
+
+    driver._cancel_pending_navigations = cancel  # type: ignore[method-assign]
+
+    driver.close()
+
+    assert calls == ["cancel", "cancel"]
+    assert "cdp:a:Page.stopLoading" in context.events  # only the expiry branch could stop it
+    assert pw.browser.close_calls == 0 and pw.stopped == 0
+
+
+def test_a_stall_inside_the_real_cancel_ends_the_detach_and_never_reaches_the_browser_close() -> (
+    None
+):
+    import time as real_time
+
+    pw, driver = _driver()
+    driver._detach_bound_s = 0.3
+    driver.block_form_submission()
+    context = pw.browser.contexts[0]
+    _swallow_a_post(driver, _named_page("a"))
+    context.stalled.add("a")  # Page.stopLoading never answers; the per-page deadline is longer
+
+    started = real_time.monotonic()
+    driver.close()
+
+    assert real_time.monotonic() - started < 3  # each of the two cancels is cut at 0.3 seconds
+    assert pw.browser.close_calls == 0 and pw.stopped == 0
+    assert context.unrouted == []  # no connection call followed the cut cancel
+
+
+def test_a_stall_in_the_playwright_stop_does_not_cancel_again_on_a_released_net() -> None:
+    import time as real_time
+
+    pw, driver = _driver()
+    driver._detach_bound_s = 0.3
+    driver.block_form_submission()
+    context = pw.browser.contexts[0]
+    _swallow_a_post(driver, _named_page("a"))
+    pw.stop = lambda: real_time.sleep(5)  # type: ignore[method-assign]
+    stops_before = context.events.count("cdp:a:Page.stopLoading")
+
+    started = real_time.monotonic()
+    driver.close()
+
+    assert real_time.monotonic() - started < 3
+    # the one normal cancel ran before the release; the expiry branch added none
+    assert context.events.count("cdp:a:Page.stopLoading") == stops_before + 1
+
+
+def test_a_stalled_first_page_does_not_keep_a_second_pages_post_from_being_stopped() -> None:
+    import time as real_time
+
+    pw, driver = _driver()
+    driver._detach_bound_s = 0.3
+    driver.block_form_submission()
+    context = pw.browser.contexts[0]
+    _swallow_a_post(driver, _named_page("a"))
+    _swallow_a_post(driver, _named_page("b"))
+    context.stalled.add("a")  # the first page never answers; the second is responsive
+
+    started = real_time.monotonic()
+    driver.close()
+
+    assert real_time.monotonic() - started < 5
+    assert "cdp:b:Page.stopLoading" in context.events  # reached despite the stalled page
+
+
+def test_a_post_recorded_during_a_stalled_fallback_still_gets_its_attempt() -> None:
+    import time as real_time
+
+    pw, driver = _driver()
+    driver._detach_bound_s = 0.3
+    driver.block_form_submission()
+    context = pw.browser.contexts[0]
+    pw.browser.contexts[0].stalled.add("page")  # the driven page stalls the first attempt
+    # the navigation unroute stalls first, so no post is recorded when the fallback starts
+    driver._navigation_handler = object()
+    context.unroute = lambda *_: real_time.sleep(5)  # type: ignore[method-assign]
+    context.during_send = lambda: _swallow_a_post(driver, _named_page("late"))
+
+    driver.close()
+
+    assert "cdp:late:Page.stopLoading" in context.events
+
+
+def test_both_calls_of_a_stalled_page_do_not_each_get_a_fresh_page_timeout() -> None:
+    import time as real_time
+
+    pw, driver = _driver()
+    driver._detach_bound_s = 0.3
+    driver._timeout_s = 60.0  # far longer than the detach bound
+    driver.block_form_submission()
+    context = pw.browser.contexts[0]
+    _swallow_a_post(driver, _named_page("a"))
+    context.stalled.add("a")
+    context.stalled_detach.add("a")  # the session detach would stall too
+
+    started = real_time.monotonic()
+    driver.close()
+
+    assert real_time.monotonic() - started < 5
+    assert "cdp:a:detach" not in context.events  # nothing ran after the bound fired
+
+
+def test_a_stalled_detach_leaves_the_driver_abandoned_and_close_stays_idempotent() -> None:
+    import time as real_time
+
+    pw, driver = _driver()
+    driver._detach_bound_s = 0.3
+    calls: list[str] = []
+    pw.browser.close = lambda: (calls.append("close"), real_time.sleep(5))  # type: ignore[method-assign]
+
+    driver.close()
+    driver.close()
+
+    assert calls == ["close"]
+    assert driver._expired
+
+
+def test_a_detach_that_answers_runs_every_step_as_before() -> None:
+    pw, driver = _driver()
+
+    driver.close()
+
+    assert pw.browser.close_calls == 1 and pw.stopped == 1
+
+
+def test_the_detach_bound_is_a_short_constant() -> None:
+    from blumkin.browser import cdp
+
+    assert 0 < cdp.DETACH_BOUND_S <= 30
+
+
 def test_the_safety_net_is_installed_once_and_released_on_detach() -> None:
     pw, driver = _driver()
     driver.block_form_submission()

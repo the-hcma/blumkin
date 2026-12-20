@@ -444,6 +444,11 @@ _MAX_CHAIN = 40
 _DEADLINE_SLACK_S = 10.0
 #: The longest the cosmetic window mark may take.
 _INDICATOR_DEADLINE_S = 5.0
+#: The longest the normal detach after a command may take (the unroute, the browser close and
+#: the playwright stop together), and again the longest the cancel of a held form post may take
+#: after it ran out. It is short because the work was already done: a connection
+#: that stops answering during teardown must not hold the command (#1048).
+DETACH_BOUND_S = 15.0
 #: Most headings a settled page reports: the first, then the last ones (a popup comes late).
 HEADINGS_REPORTED = 20
 SETTLE_GRACE_MS = 300
@@ -714,6 +719,11 @@ class PlaywrightDriver:
         self._chain: list[str] = []
         self._chain_listening = False
         self._expired = False
+        self._cancel_done: dict[Any, int] = {}  # the cancel's progress, kept across attempts
+        self._cancel_passes: dict[Any, int] = {}
+        self._net_released = False  # the net's route is gone: nothing is held any more
+        self._cut = False  # a detach bound fired: the teardown steps stop at the next check
+        self._detach_bound_s = DETACH_BOUND_S
         self._screencast: tuple[Any, list[dict[str, Any]], int, int] | None = None
         self._masks: tuple[tuple[str, str | None], ...] = ()  # a masked recording's masks
         self._last_masked: bytes | None = None  # the last masked picture, to skip a repeat
@@ -841,30 +851,72 @@ class PlaywrightDriver:
                 with contextlib.suppress(Exception):
                     self._cancel_pending_navigations()
             return
-        self._disconnect()
+        try:
+            with _deadline(self._detach_bound_s, "detach from the browser", self._cut_detach):
+                self._disconnect()
+        except _DeadlineExpired:
+            # The teardown stopped answering after the command did its work: nothing more is
+            # called on the connection (the playwright stop would wait on it too), and the
+            # process ending drops it. A form post the safety net holds is still cancelled,
+            # bounded per page, exactly as `abandon` leaves it.
+            if self._net_handler is not None and not self._net_released:
+                # One bounded attempt per page that may hold a post: the progress is kept across
+                # attempts, so a stalled page uses up one attempt and the next page is reached.
+                attempts = 0
+                # The budget is read again each time: a page whose post was recorded while an
+                # earlier attempt stalled gets its attempt too (capped, so it always ends).
+                while attempts <= min(len(self._swallowed_pages), _CANCEL_ATTEMPTS_MAX):
+                    attempts += 1
+                    self._cut = False
+                    try:
+                        with _deadline(self._detach_bound_s, "stop a held post", self._cut_detach):
+                            self._cancel_pending_navigations()
+                    except _DeadlineExpired:
+                        continue
+                    except Exception:
+                        break
+                    break
+
+    def _cut_detach(self) -> None:
+        """Run when a detach bound fires, inside the alarm: stop trusting the connection and make
+        every teardown step that follows (even after a broad `except` swallowed the expiry) stop."""
+        self._expired = True
+        self._cut = True
+
+    def _check_cut(self) -> None:
+        if self._cut:
+            raise _DeadlineExpired("Expected to detach from the browser in time, got no answer")
 
     def _disconnect(self) -> None:
         try:
             if self._existing_frames is not None:
                 with contextlib.suppress(Exception):
                     self._existing_frames.close()
+            self._check_cut()
             if self._navigation_handler is not None:
                 # Before the cancel: this call waits on the browser, and a write that reaches
                 # the net meanwhile must be counted before the cancel reads the counts.
                 with contextlib.suppress(_playwright_error()):
                     self._context.unroute("**/*", self._navigation_handler)
+            self._check_cut()
             if self._net_handler is not None:
                 # A swallowed form post stays pending in the page, and the browser sends it as
                 # soon as the route is removed (seen on Chrome and Edge, whatever the answer).
                 # Cancel it while the net still holds it.
                 self._cancel_pending_navigations()
+                self._check_cut()
                 with contextlib.suppress(_playwright_error()):
                     self._context.unroute("**/*", self._net_handler)
+                self._net_released = True
+            self._check_cut()
             with contextlib.suppress(_playwright_error()):
                 self._browser.close()
         finally:
-            with contextlib.suppress(_playwright_error()):
-                self._playwright.stop()
+            # An abandoned connection (the detach's own bound ran out) stops nothing more: the
+            # playwright stop would wait on the same connection that stopped answering.
+            if not self._expired:
+                with contextlib.suppress(_playwright_error()):
+                    self._playwright.stop()
 
     def _cancel_pending_navigations(self) -> None:
         """Stop loading on the page this driver drives and on any page the net saw a write on.
@@ -882,9 +934,9 @@ class PlaywrightDriver:
         is skipped while the rest are still stopped (best effort: there is nothing to raise on
         the way out).
         """
-        done: dict[Any, int] = {}
-        passes: dict[Any, int] = {}
-        while True:
+        done = self._cancel_done
+        passes = self._cancel_passes
+        while not self._cut:
             # Read again on every pass: a login that finishes while another page is being
             # stopped makes this page an ordinary one again, and it is stopped like any other.
             # A page mid-login is left alone only while the net holds no write it swallowed while
@@ -917,7 +969,7 @@ class PlaywrightDriver:
                     session.send("Page.stopLoading")
             except _playwright_error(), BrowserActionError:
                 pass
-            if session is not None:
+            if session is not None and not self._cut:
                 try:
                     with _deadline(self._timeout_s, "detach a page's session"):
                         session.detach()
@@ -4777,6 +4829,9 @@ _UPLOAD_POST_GRACE_MS = 2000
 #: Most file posts one `upload` lets through: Oracle ADF sends two, so a few more is slack, not
 #: an open door for a page that keeps posting.
 _UPLOAD_POSTS_MAX = 4
+#: Most pages, beyond the driven one, that the expiry fallback gives its own bounded attempt at
+#: stopping a held post.
+_CANCEL_ATTEMPTS_MAX = 16
 #: How many times the detach stops one page: its first pass and the re-stops after later writes.
 _CANCEL_PASSES_MAX = 3
 _CELL_OPTION_POLL_MS = 500
