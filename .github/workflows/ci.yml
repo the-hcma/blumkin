@@ -9,25 +9,15 @@ name: CI
 on:
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review, edited]
-    branches-ignore:
-      - '**/graphite-base/**'
-
-  push:
-    branches-ignore:
-      - 'gh-readonly-queue/**'
-      - main
-      - '**/graphite-base/**'
   schedule:
     - cron: '0 7 * * 4'
   workflow_dispatch:
 
   merge_group:
 
-# Cancel in-progress reruns for the same trigger only. push and pull_request must
-# not share a group: cancel-in-progress would leave CANCELLED required checks on
-# the PR commit and block merge even when pull_request CI passed. pull_request
-# actions are also split (opened/synchronize vs edited) so review-bot description
-# patches do not cancel an in-flight test run for the same commit.
+# Cancel in-progress reruns for the same trigger only. pull_request actions are
+# split (opened/synchronize vs edited) so review-bot description patches do not
+# cancel an in-flight test run for the same commit.
 #
 # Overlapping runs can still leave CANCELLED rows beside SUCCESS for the same
 # check name on one head. scripts/lib/ci-check-rollup prefers non-CANCELLED
@@ -44,6 +34,18 @@ permissions:
   contents: read
 
 jobs:
+  signed-commits:
+    name: Signed commits
+    permissions:
+      contents: read
+      pull-requests: read
+    # Pinned image (never -latest) recognized natively by actionlint 1.7.12 without
+    # requiring a consumer .github/actionlint.yaml allowlist entry (#928).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: the-hcma/repository-helpers/actions/check-signed-commits@612748d0daee7517097fdbb5bee7b4a00643f49f
+
   guard:
     permissions:
       contents: read
@@ -71,45 +73,21 @@ jobs:
 
       - id: set-skip
         env:
-          GH_TOKEN: ${{ github.token }}
-          HEAD_REF: ${{ github.head_ref || github.ref_name }}
           PR_STATE: ${{ steps.pr-state.outputs.state }}
         run: |
-          # Skip Graphite MQ staging branches only (gtmq_merge_*). GitHub's
-          # native merge queue uses merge_group events — those MUST run CI
-          # (required checks). Pushes to gh-readonly-queue/** are ignored via
-          # branches-ignore above so they do not double-trigger.
-          # Skip when the PR is already merged — a restack push after merge would
-          # otherwise trigger a redundant CI run on an already-validated diff.
-          if [[ "$HEAD_REF" == gtmq_merge_* ]] || [[ "$PR_STATE" == "MERGED" ]]; then
+          # Skip only when the triggering PR is already merged. A late event
+          # or a run that starts after the merge would otherwise repeat CI.
+          # A restacked next branch has its own open PR, so its CI still runs.
+          if [[ "$PR_STATE" == "MERGED" ]]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
-          fi
-
-
-          # Skip push CI when an open PR already covers this branch.
-          # GitHub always delivers pull_request synchronize for PR-head pushes;
-          # the push trigger is only for restacks without an open PR.
-          if [[ "${{ github.event_name }}" == "push" ]]; then
-            BRANCH="${GITHUB_REF#refs/heads/}"
-            PR_COUNT=0
-            if count="$(gh pr list --repo "$GITHUB_REPOSITORY" \
-                --head "$BRANCH" --state open \
-                --json number --jq 'length' 2>/dev/null)"; then
-              PR_COUNT="$count"
-            fi
-            if [[ "$PR_COUNT" -gt 0 ]]; then
-              echo "skip=true" >> "$GITHUB_OUTPUT"
-              echo "Push CI skipped: open PR exists; pull_request handles this push"
-              exit 0
-            fi
           fi
           echo "skip=false" >> "$GITHUB_OUTPUT"
 
       # The macOS Rust job is slow and its runner scarce, so it runs only when the change
       # touches something that can affect it (issue #570): a pull request's files, or the
-      # merge queue entry's own diff. The schedule, a manual run and a push with no pull
-      # request always run it, and a failure to read the file list fails safe to running it.
+      # merge queue entry's own diff. The schedule and a manual run always run it, and a
+      # failure to read the file list fails safe to running it.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
