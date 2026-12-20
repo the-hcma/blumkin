@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1149,6 +1149,12 @@ def _require_frame_for_host(frame: int | None, host: str | None) -> None:
         raise click.UsageError("--host needs --frame")
 
 
+def _timing_line(timing: Mapping[str, Any]) -> str:
+    """`timing: 5.75s (1 click 1.5s, 2 fill 4.25s)` from a result's or an error's timing."""
+    each = ", ".join(f"{t['step']} {t['action']} {t['seconds']:g}s" for t in timing["steps"])
+    return f"timing: {timing['total_seconds']:g}s ({each})"
+
+
 def _browser_fail(
     exc: BaseException, *, as_json: bool, task: str, restart_note: str | None = None
 ) -> NoReturn:
@@ -1158,6 +1164,10 @@ def _browser_fail(
     that fails after the browser started does not lose the advice (#987).
     """
     hint: str | None = None
+    # A flow run that ended in an error carries how long each of its steps took (#1045).
+    step_timing = getattr(exc, "step_timing", None)
+    if step_timing and not as_json:
+        click.echo(_timing_line(step_timing), err=True)
     if isinstance(exc, TaskNotFoundError):
         slug, code = "not_found", EXIT_NOT_FOUND
         hint = f"Create it first: `blumkin browser profile create {task or 'TASK'}`."
@@ -1306,6 +1316,8 @@ def _browser_fail(
     extra: dict[str, Any] = {}
     if chain:
         extra["chain"] = chain
+    if step_timing:
+        extra["timing"] = step_timing
     if restart_note:
         extra["browser_args_note"] = restart_note
         if not as_json:
@@ -4821,8 +4833,7 @@ def browser_ledger_apply(
     lines.extend(f"verified {v['parameter']}: {v['status']}" for v in payload.get("verified", ()))
     timing = payload.get("timing")
     if timing:
-        each = ", ".join(f"{t['step']} {t['action']} {t['seconds']:g}s" for t in timing["steps"])
-        lines.append(f"timing: {timing['total_seconds']:g}s ({each})")
+        lines.append(_timing_line(timing))
     paused = payload.get("paused")
     if paused:
         lines.append(f"paused at step {paused['step']}: {sanitize_terminal(paused['instruction'])}")
@@ -4878,10 +4889,7 @@ def browser_ledger_apply_batch(
         lines.append(f"{sanitize_terminal(item['item'])}: {item['state']}{noop}")
         timing = entry.get("timing")
         if timing:
-            each = ", ".join(
-                f"{t['step']} {t['action']} {t['seconds']:g}s" for t in timing["steps"]
-            )
-            lines.append(f"timing: {timing['total_seconds']:g}s ({each})")
+            lines.append(_timing_line(timing))
         paused = entry.get("paused")
         if paused:
             lines.append(
@@ -4897,6 +4905,8 @@ def browser_ledger_apply_batch(
             f"stopped at {sanitize_terminal(payload['stopped_item'])}{left}: "
             f"{sanitize_terminal(payload['error'])}"
         )
+        if payload.get("stopped_timing"):
+            lines.append(_timing_line(payload["stopped_timing"]))
     if payload["not_run"]:
         lines.append(f"not run: {sanitize_terminal(', '.join(payload['not_run']))}")
     emit_lines(lines)

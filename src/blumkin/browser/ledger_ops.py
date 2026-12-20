@@ -95,13 +95,7 @@ class ApplyResult:
         if self.verified:
             payload["verified"] = [{"parameter": name, "status": "match"} for name in self.verified]
         if self.timing:
-            payload["timing"] = {
-                "steps": [
-                    {"action": action, "seconds": round(seconds, 2), "step": number}
-                    for number, action, seconds in self.timing
-                ],
-                "total_seconds": round(sum(seconds for _, _, seconds in self.timing), 2),
-            }
+            payload["timing"] = _timing_payload(self.timing)
         if self.paused is not None:
             payload["paused"] = {
                 "instruction": self.paused.instruction,
@@ -139,6 +133,9 @@ class BatchResult:
     #: The ledger state the item that an error stopped was left in (failed, or still staged when
     #: the run could be resumed), read back from the ledger; None when it was never staged.
     stopped_state: str | None = None
+    #: The per-step timing of the item an error stopped (up to and including the step that
+    #: failed), when any step ran; the same shape as an item's `timing`.
+    stopped_timing: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         total = sum(sum(s for _, _, s in r.timing) for r in self.done)
@@ -154,6 +151,8 @@ class BatchResult:
             payload["error"] = self.error
         if self.stopped_state is not None:
             payload["stopped_state"] = self.stopped_state
+        if self.stopped_timing is not None:
+            payload["stopped_timing"] = self.stopped_timing
         return payload
 
 
@@ -255,6 +254,7 @@ def apply_batch(
                 error=f"{type(exc).__name__}: {exc}",
                 not_run=rest,
                 stopped_state=left.state.value if left is not None else None,
+                stopped_timing=getattr(exc, "step_timing", None),
             )
         done.append(result)
         if result.paused is not None:
@@ -516,8 +516,8 @@ def apply_item(
                 try:
                     outcome = runner(step, bindings)
                 finally:
-                    # Timed even when it pauses the run (a handoff). A step that raises ends the
-                    # run with the error, which carries no timing: that is not reported (#1045).
+                    # Timed even when it pauses the run (a handoff) or raises: the error that
+                    # ends the run carries the timing up to this step (`_attach_timing`).
                     timing.append((number, step.action, time.monotonic() - began))
                 if isinstance(outcome, str):
                     matched.append(outcome)
@@ -553,11 +553,13 @@ def apply_item(
                 ) from failed
             except HandoffRequired as pause:
                 return paused_at(number, pause.instruction)
-    except StepConditionError, BrowserAccountError:
+    except (StepConditionError, BrowserAccountError) as stopped_early:
         # A refusal before anything was attached (the browser is not signed in, #1009) made no
         # change and says so: the item is not marked failed, and the run is repeated as it was.
+        _attach_timing(stopped_early, timing)
         raise
-    except Exception:
+    except Exception as failed_run:
+        _attach_timing(failed_run, timing)
         record_item(
             config_dir,
             task,
@@ -1141,6 +1143,17 @@ def _remember_stop(
         record_resume(config_dir, task, instance, kind, item, flow, step)
 
 
+def _attach_timing(exc: BaseException, timing: Sequence[tuple[int, str, float]]) -> None:
+    """Hang the per-step timing on an error that ends a run, for the command to report.
+
+    The error keeps its type and message; only an attribute is added, read with `getattr` by
+    the commands. Nothing is added when no step ran.
+    """
+    if timing:
+        with contextlib.suppress(AttributeError):  # an exception type without a __dict__
+            exc.step_timing = _timing_payload(timing)  # type: ignore[attr-defined]
+
+
 def _find(status: LedgerStatus, kind: ItemKind, item: str) -> ItemRecord | None:
     for record in status.items:
         if record.kind is kind and record.item == item:
@@ -1161,6 +1174,17 @@ def _status_payload(status: LedgerStatus) -> dict[str, Any]:
         "phase": status.phase.value,
         "summary": status.summary(),
         "task": status.task,
+    }
+
+
+def _timing_payload(timing: Sequence[tuple[int, str, float]]) -> dict[str, Any]:
+    """The per-step seconds and their total, each rounded once at the end."""
+    return {
+        "steps": [
+            {"action": action, "seconds": round(seconds, 2), "step": number}
+            for number, action, seconds in timing
+        ],
+        "total_seconds": round(sum(seconds for _, _, seconds in timing), 2),
     }
 
 
