@@ -805,12 +805,15 @@ def _upload_step(**kw: Any) -> Any:
     return FlowStep(action="upload", control="save", expect=None, page="draft", **kw)
 
 
+@pytest.mark.parametrize("persisted", ["missing", "shown"])
 def test_an_upload_that_shows_no_attached_file_is_a_step_that_was_made_but_failed_its_condition(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, persisted: str
 ) -> None:
     from blumkin.browser.ledger_ops import StepConditionError, StepNotMadeError
 
-    run = _upload_runner(monkeypatch, {"attached": False, "persisted": "missing"}, [])
+    # `shown` with `attached=False` is an input that holds another file while the name appears
+    # elsewhere on the page: a known mismatch, so it stops like a missing file.
+    run = _upload_runner(monkeypatch, {"attached": False, "persisted": persisted}, [])
 
     with pytest.raises(StepConditionError, match="no attached file") as excinfo:
         run(_upload_step(bind="f"), {"f": "r"})
@@ -826,7 +829,7 @@ def test_an_upload_that_shows_no_attached_file_is_a_step_that_was_made_but_faile
         {},
         None,
         # the form took the file and emptied the input, and the row now shows its name
-        {"attached": False, "persisted": "shown"},
+        {"attached": None, "persisted": "shown"},
     ],
 )
 def test_an_upload_that_is_attached_or_cannot_say_goes_on(

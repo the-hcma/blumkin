@@ -4554,7 +4554,10 @@ def test_a_private_upload_keeps_the_field_error_kind_and_its_advice(
     kind = getattr(cdp, error_type)
 
     def failing(label: str, path: Path, target: Any = None) -> UploadObservation:
-        raise kind("Expected one field labelled 'Receipt', got 2; narrow it with --exact")
+        raise kind(
+            "Expected one field labelled 'Receipt', got 2: 'receipt-secret.png'; "
+            "narrow it with --exact"
+        )
 
     monkeypatch.setattr(raw, "upload", failing)
 
@@ -4565,6 +4568,8 @@ def test_a_private_upload_keeps_the_field_error_kind_and_its_advice(
         )  # fmt: skip
 
     assert str(tmp_path) not in str(excinfo.value)
+    if error_type == "AmbiguousFieldError":  # page-supplied names are left out of a private error
+        assert "receipt-secret" not in str(excinfo.value)
 
 
 def test_a_reference_is_refused_when_the_filed_file_changed(

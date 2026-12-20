@@ -2187,9 +2187,17 @@ def upload_task(
         _refuse_frame_write(config, task, driver, target)
         try:
             seen = driver.upload(label, resolved, target)
-        except AmbiguousFieldError, MissingFieldError:
-            # These describe the page's fields (a label and a count), never the file, so the
-            # caller keeps the specific kind and the advice to narrow the field.
+        except AmbiguousFieldError:
+            if not private:
+                raise
+            # The message lists the matching fields by their page-supplied names, which can be
+            # the file's name: a private upload keeps the kind and the advice, not the names.
+            raise AmbiguousFieldError(
+                f"Expected one field labelled {label!r}, got several; narrow it with --exact, "
+                "--role or --nth"
+            ) from None
+        except MissingFieldError:
+            # It names only the label and two counts, never the file.
             raise
         except BrowserActionError as exc:
             if not private:
