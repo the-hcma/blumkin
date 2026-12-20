@@ -2228,3 +2228,36 @@ def test_a_batch_on_a_closed_instance_is_refused_before_any_item_runs(
         _batch(tmp_path, [BatchEntry("a")], lambda s, v: ran.append(v["item"]))
 
     assert ran == []
+
+
+def test_a_bad_item_id_is_refused_before_the_first_item_runs(tmp_path: Path) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    ran: list[str] = []
+
+    with pytest.raises(LedgerError, match="Item 2 of the batch.*item id"):
+        _batch(
+            tmp_path, [BatchEntry("a"), BatchEntry("Bad Id")], lambda s, v: ran.append(v["item"])
+        )
+
+    assert ran == []
+
+
+def test_a_new_receipt_with_an_excluded_items_file_is_refused_before_the_first_item_runs(
+    tmp_path: Path,
+) -> None:
+    from blumkin.browser.ledger import exclude_item
+
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    held = "ab" * 32
+    stage_item(tmp_path, "expense-report", "trip-1", ItemKind.RECEIPT, "x", sha256=held)
+    exclude_item(tmp_path, "expense-report", "trip-1", ItemKind.RECEIPT, "x", "duplicate")
+    ran: list[str] = []
+
+    with pytest.raises(LedgerError, match="Item 2 of the batch.*was not excluded"):
+        apply_batch(
+            tmp_path, "expense-report", "trip-1", ItemKind.RECEIPT,
+            [BatchEntry("a", sha256="cd" * 32), BatchEntry("b", sha256=held)],
+            flow_name="add-line", model=_model(), run_step=lambda s, v: ran.append(v["item"]),
+        )  # fmt: skip
+
+    assert ran == []

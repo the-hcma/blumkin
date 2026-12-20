@@ -878,3 +878,34 @@ def test_the_batch_payload_is_not_ok_only_when_an_error_stopped_it(
     )
 
     assert payload["ok"] is ok
+
+
+def test_apply_batch_text_output_strips_terminal_escapes_from_item_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fake(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return {
+            "error": "BrowserActionError: x",
+            "items": [
+                {
+                    "item": {"item": "a\x1b[31m", "kind": "day", "state": "failed"},
+                    "noop": False,
+                    "status": {"summary": "1 failed"},
+                }
+            ],
+            "not_run": ["b\x1b[32m"],
+            "ok": False,
+            "stopped": "error",
+            "stopped_item": "a\x1b[31m",
+            "total_seconds": 0,
+        }
+
+    monkeypatch.setattr("blumkin.cli.ledger_apply_batch", fake)
+    path = _batch_file(tmp_path, [{"item": "a"}])
+
+    result = _text(
+        "browser", "ledger", "apply-batch", "timesheet", "2026-p21", "day", str(path),
+        "--flow", "fill-day",
+    )  # fmt: skip
+
+    assert "\x1b" not in result.output

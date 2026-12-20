@@ -4867,7 +4867,7 @@ def browser_ledger_apply_batch(
     for entry in payload["items"]:
         item = entry["item"]
         noop = " (already verified)" if entry["noop"] else ""
-        lines.append(f"{item['item']}: {item['state']}{noop}")
+        lines.append(f"{sanitize_terminal(item['item'])}: {item['state']}{noop}")
         timing = entry.get("timing")
         if timing:
             each = ", ".join(
@@ -4884,9 +4884,12 @@ def browser_ledger_apply_batch(
                 f"--from-step {paused['resume_from_step']}, then another batch for the rest"
             )
     if payload.get("error"):
-        lines.append(f"stopped at {payload['stopped_item']}: {sanitize_terminal(payload['error'])}")
+        lines.append(
+            f"stopped at {sanitize_terminal(payload['stopped_item'])}: "
+            f"{sanitize_terminal(payload['error'])}"
+        )
     if payload["not_run"]:
-        lines.append(f"not run: {', '.join(payload['not_run'])}")
+        lines.append(f"not run: {sanitize_terminal(', '.join(payload['not_run']))}")
     emit_lines(lines)
     if not payload["ok"]:
         raise SystemExit(EXIT_OTHER)

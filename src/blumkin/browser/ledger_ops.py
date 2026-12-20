@@ -36,6 +36,7 @@ from blumkin.browser.ledger import (
     LedgerStatus,
     Phase,
     attach_supporting,
+    check_item_id,
     check_receipt_hash,
     check_supporting,
     instance_status,
@@ -337,19 +338,21 @@ def _refuse_by_request(
     `apply_item` and `apply_batch` both call it, so a batch is refused for exactly what a single
     apply would refuse, before any item runs. It changes nothing.
     """
+    # Checked before the item is staged or the browser touched: a refused run changes nothing.
+    validate_params(flow, values or {})
+    validate_cell_values(flow, values or {})
+    check_item_id(item)
     check_receipt_hash(kind, sha256)
     if existing is None and kind is ItemKind.RECEIPT and sha256 is None:
         raise LedgerError(f"Expected a sha256 for the new receipt {item!r}, got none")
     if existing is not None and sha256 is not None and sha256 != existing.sha256:
         raise LedgerError(f"Expected the sha256 of {item!r} to stay the same, got another")
-    if also_sha256:
-        # Refused before the browser is touched, whatever state the item is in.
+    if also_sha256 or (sha256 is not None and existing is None):
+        # Refused before the browser is touched, whatever state the item is in; a new receipt's
+        # own file is checked too (it may be the file of an item the person excluded).
         check_supporting(
-            config_dir, task, instance, kind, item, sha256=sha256, also_sha256=also_sha256
+            config_dir, task, instance, kind, item, sha256=sha256, also_sha256=also_sha256 or ()
         )
-    # Checked before the item is staged or the browser touched: a refused run changes nothing.
-    validate_params(flow, values or {})
-    validate_cell_values(flow, values or {})
     pending_step = (
         existing.resume_step
         if existing is not None and existing.state is ItemState.STAGED

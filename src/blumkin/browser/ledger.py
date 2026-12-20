@@ -313,6 +313,15 @@ def begin_instance(
         return _status(journal, task, instance)
 
 
+def check_item_id(item: str) -> None:
+    """Refuse an item id the ledger would refuse when the item is staged, writing nothing."""
+    if not _ITEM.fullmatch(item):
+        raise LedgerError(
+            "Expected an item id of 1-64 lowercase letters, digits, '.', '_' or '-' starting "
+            f"with a letter or digit, got {item!r}"
+        )
+
+
 def check_receipt_hash(kind: ItemKind, sha256: str | None) -> None:
     """Refuse a file hash the ledger would refuse when the item is staged, writing nothing."""
     if sha256 is not None and (kind is not ItemKind.RECEIPT or not _SHA256.fullmatch(sha256)):
@@ -340,7 +349,9 @@ def check_supporting(
     _check_instance(instance)
     also = _check_also(kind, sha256, also_sha256)
     directory = _existing_instance_dir(config_dir, task, instance)
-    if directory is None or not also:
+    # A new receipt's own file is checked too (it may be an excluded item's), though it has no
+    # supporting files: `stage` refuses it in the same way.
+    if directory is None or not (also or (kind is ItemKind.RECEIPT and sha256 is not None)):
         return
     with _reading(directory):
         folded = _fold(_read(directory / _JOURNAL_FILENAME, task, instance), task, instance)
