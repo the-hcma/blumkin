@@ -993,6 +993,43 @@ def test_a_stall_in_the_playwright_stop_does_not_cancel_again_on_a_released_net(
     assert context.events.count("cdp:a:Page.stopLoading") == stops_before + 1
 
 
+def test_a_stalled_first_page_does_not_keep_a_second_pages_post_from_being_stopped() -> None:
+    import time as real_time
+
+    pw, driver = _driver()
+    driver._detach_bound_s = 0.3
+    driver.block_form_submission()
+    context = pw.browser.contexts[0]
+    _swallow_a_post(driver, _named_page("a"))
+    _swallow_a_post(driver, _named_page("b"))
+    context.stalled.add("a")  # the first page never answers; the second is responsive
+
+    started = real_time.monotonic()
+    driver.close()
+
+    assert real_time.monotonic() - started < 5
+    assert "cdp:b:Page.stopLoading" in context.events  # reached despite the stalled page
+
+
+def test_both_calls_of_a_stalled_page_do_not_each_get_a_fresh_page_timeout() -> None:
+    import time as real_time
+
+    pw, driver = _driver()
+    driver._detach_bound_s = 0.3
+    driver._timeout_s = 60.0  # far longer than the detach bound
+    driver.block_form_submission()
+    context = pw.browser.contexts[0]
+    _swallow_a_post(driver, _named_page("a"))
+    context.stalled.add("a")
+    context.stalled_detach.add("a")  # the session detach would stall too
+
+    started = real_time.monotonic()
+    driver.close()
+
+    assert real_time.monotonic() - started < 5
+    assert "cdp:a:detach" not in context.events  # nothing ran after the bound fired
+
+
 def test_a_stalled_detach_leaves_the_driver_abandoned_and_close_stays_idempotent() -> None:
     import time as real_time
 

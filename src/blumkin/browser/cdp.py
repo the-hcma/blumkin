@@ -719,6 +719,8 @@ class PlaywrightDriver:
         self._chain: list[str] = []
         self._chain_listening = False
         self._expired = False
+        self._cancel_done: dict[Any, int] = {}  # the cancel's progress, kept across attempts
+        self._cancel_passes: dict[Any, int] = {}
         self._net_released = False  # the net's route is gone: nothing is held any more
         self._cut = False  # a detach bound fired: the teardown steps stop at the next check
         self._detach_bound_s = DETACH_BOUND_S
@@ -858,10 +860,18 @@ class PlaywrightDriver:
             # process ending drops it. A form post the safety net holds is still cancelled,
             # bounded per page, exactly as `abandon` leaves it.
             if self._net_handler is not None and not self._net_released:
-                self._cut = False
-                with contextlib.suppress(Exception):
-                    with _deadline(self._detach_bound_s, "stop a held post", self._cut_detach):
-                        self._cancel_pending_navigations()
+                # One bounded attempt per page that may hold a post: the progress is kept across
+                # attempts, so a stalled page uses up one attempt and the next page is reached.
+                for _ in range(len(self._swallowed_pages) + 1):
+                    self._cut = False
+                    try:
+                        with _deadline(self._detach_bound_s, "stop a held post", self._cut_detach):
+                            self._cancel_pending_navigations()
+                    except _DeadlineExpired:
+                        continue
+                    except Exception:
+                        break
+                    break
 
     def _cut_detach(self) -> None:
         """Run when a detach bound fires, inside the alarm: stop trusting the connection and make
@@ -920,8 +930,8 @@ class PlaywrightDriver:
         is skipped while the rest are still stopped (best effort: there is nothing to raise on
         the way out).
         """
-        done: dict[Any, int] = {}
-        passes: dict[Any, int] = {}
+        done = self._cancel_done
+        passes = self._cancel_passes
         while not self._cut:
             # Read again on every pass: a login that finishes while another page is being
             # stopped makes this page an ordinary one again, and it is stopped like any other.
@@ -955,7 +965,7 @@ class PlaywrightDriver:
                     session.send("Page.stopLoading")
             except _playwright_error(), BrowserActionError:
                 pass
-            if session is not None:
+            if session is not None and not self._cut:
                 try:
                     with _deadline(self._timeout_s, "detach a page's session"):
                         session.detach()
