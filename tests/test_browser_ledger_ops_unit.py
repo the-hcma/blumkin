@@ -595,8 +595,8 @@ def test_the_default_runner_checks_a_step_heading_and_a_handoff_waits_for_the_hu
 
     assert calls == [
         ("Edit Report", None, "click step"),
-        ("Report saved", 0.0, "handoff"),
-        ("Report saved", 0.0, "handoff"),
+        ("Report saved", ledger_ops._HANDOFF_LOOK_S, "handoff"),
+        ("Report saved", ledger_ops._HANDOFF_LOOK_S, "handoff"),
     ]
 
 
@@ -2409,3 +2409,37 @@ def test_an_upload_that_is_not_attached_leaves_the_item_staged_and_resumes_after
 
     (held,) = instance_status(tmp_path, "expense-report", "trip-1").items
     assert held.state is ItemState.STAGED and (held.resume_flow, held.resume_step) == ("up", 3)
+
+
+def test_a_handoff_that_states_a_heading_waits_a_little_for_the_page_to_settle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A save that opens a dialog only the person may answer (Oracle's duplicate-expenses one)
+    # leaves the form's own heading showing, so the handoff after the save pauses; a save that
+    # went through shows the report, but only after the page has moved, so it is waited for.
+    from blumkin.browser import actions, ledger_ops
+
+    monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "config.toml").write_text('[profiles.default]\nclient_id = "abc-123"\n')
+    waits: list[float | None] = []
+    on_page = {"Expense Report:": False}
+
+    def fake_heading(config: Any, task: str, text: str, **kw: Any) -> dict:
+        waits.append(kw.get("wait_s"))
+        return {"expect_heading": on_page.get(text, False)}
+
+    monkeypatch.setattr(actions, "heading_task", fake_heading)
+    run = ledger_ops._default_run_step("expense-report")
+    handoff = FlowStep(
+        action="handoff", control=None, expect=None, page=None,
+        instruction="A duplicate dialog is open: choose in the browser, then resume.",
+        expect_heading="Expense Report:",
+    )  # fmt: skip
+
+    with pytest.raises(HandoffRequired, match="duplicate dialog"):
+        run(handoff, {})  # the form is still open behind the dialog
+    on_page["Expense Report:"] = True
+    run(handoff, {})  # the save went through: the report shows, so the run goes on
+
+    looked = [wait for wait in waits if wait is not None]
+    assert len(looked) == len(waits) and all(0 < wait <= 10 for wait in looked)  # bounded
