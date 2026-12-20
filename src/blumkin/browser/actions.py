@@ -206,9 +206,9 @@ UNTRUSTED_NOTE = (
 
 
 class GotoDeadlineError(BrowserActionError):
-    """A `goto` ran out its overall deadline: where the browser is and how to go on are in the
-    message. The navigation's outcome is not known, so a flow step that raises it was not
-    made as far as the ledger can tell, and the item stays resumable at that step (#1042)."""
+    """A `goto` or a `sign-in` ran out its overall deadline: where the browser is and how to go
+    on are in the message. The outcome is not known, so a flow step that raises it was not made
+    as far as the ledger can tell, and the item stays resumable at that step (#1042)."""
 
 
 class SignInTimeoutError(HostBlockedError):
@@ -877,6 +877,38 @@ def goto_task(
     return _with_driver(config, task, act, check_before=False, check_after=True)
 
 
+def sign_in_deadline_s(wait_s: float) -> float:
+    """How long a whole `sign-in` may take before it ends with where the browser is (#1042).
+
+    The click is one driver call at its own bound (a call deadline: the action timeout twice
+    plus a slack), and the wait after it runs the sign-in wait with its settle allowance once.
+    A deadline below the real worst case would cut off a slow sign-in that is still making
+    progress, and one that is too high only delays the message.
+    """
+    click = 2 * DEFAULT_ACTION_TIMEOUT_S + DEADLINE_SLACK_S
+    return click + wait_s + SIGN_IN_SETTLE_MAX_S + DEADLINE_SLACK_S
+
+
+def _deadline_error(
+    driver: GuardedDriver, total: float | None, retry: str, *, started_page: str
+) -> GotoDeadlineError:
+    """The error for a command that ran out of time: where the browser is, and what to run.
+
+    `total` is the command's own limit, or None when a single call's bound ran out first: no
+    limit is named then, because the time that passed is not one.
+    """
+    limit = f" within {total:g} seconds" if total is not None else ""
+    parts = urlsplit(driver.url)
+    host = parts.hostname or "" if parts.scheme in ("http", "https") else ""
+    where = f"on {host}" if host else f"on 'no host' ({_hostless_kind(parts.scheme)})"
+    return GotoDeadlineError(
+        f"Expected to finish the {started_page}{limit}, got no answer from "
+        f"the page; the action may or may not have happened. The browser is {where}; it may "
+        f"still be moving through a sign-in redirect, so wait a few seconds and run `{retry}` "
+        "again, and if it is on a sign-in page, sign in by hand first"
+    )
+
+
 def _is_expiry(exc: BrowserActionError, started: float, total: float) -> bool:
     """Whether an error is a deadline running out: a `DeadlineExpired` of any call, or any error
     that arrives once the whole command's time has passed (an inner handler may have turned the
@@ -1083,6 +1115,7 @@ def sign_in_task(
     wait_s: float = DEFAULT_PICK_WAIT_S,
     sleep: Callable[[float], None] | None = None,
     now: Callable[[], float] = time.monotonic,
+    deadline_s: float | None = None,
 ) -> dict[str, Any]:
     """Pick the profile's own account on an identity provider's account picker.
 
@@ -1095,6 +1128,13 @@ def sign_in_task(
     task, and nothing needs undoing. After the click it waits up to `wait_s` seconds for the
     page to reach an allowed host; if a password, code or consent page follows, the result says
     the user must finish.
+
+    The click and the wait after it are bounded by `deadline_s` (default:
+    `sign_in_deadline_s(wait_s)`): a page that stops answering ends the command with where the
+    browser is stuck, instead of blocking with no output (#1042). The bound is a timer signal,
+    so it applies only in a POSIX process's main thread, and it does not cover attaching to the
+    browser or the window mark that surrounds the click. The host check after the click is
+    inside the bound.
     """
     declared = config.browser.tasks.get(task)
     if declared is None or not declared.sign_in_account:
@@ -1128,7 +1168,35 @@ def sign_in_task(
     sign_in_hosts = sign_in_hosts_for(config, task)
     hosts = declared.allowed_hosts
 
+    total = sign_in_deadline_s(wait_s) if deadline_s is None else deadline_s
+    abandoned = [False]
+
+    def abandon(driver: GuardedDriver) -> None:
+        if not abandoned[0]:
+            abandoned[0] = True
+            driver.abandon()
+
     def act(driver: GuardedDriver) -> dict[str, Any]:
+        started = time.monotonic()
+        try:
+            with _goto_deadline(total, "pick the account", lambda: abandon(driver)):
+                return _pick_in_deadline(driver)
+        except BrowserActionError as exc:
+            if not _is_expiry(exc, started, total):
+                raise
+            abandon(driver)
+            # A call's own bound (the click) can run out before the whole command's: the
+            # sign-in cannot go on either way, so both end with where the browser is and the
+            # command to run again; the limit is named only when it is the whole command's.
+            ran = time.monotonic() - started
+            raise _deadline_error(
+                driver,
+                total if ran >= total else None,
+                f"blumkin browser sign-in {task}",
+                started_page="sign-in",
+            ) from exc
+
+    def _pick_in_deadline(driver: GuardedDriver) -> dict[str, Any]:
         pause = sleep or (lambda seconds: driver.wait_ms(round(seconds * 1000)))
         with driver.sign_in_pass(
             lambda host: host_allowed(host, sign_in_hosts), lambda host: host_allowed(host, hosts)
@@ -2971,6 +3039,8 @@ def _describe_page(
         return f"page on {shown_host}"
     try:
         raw = driver.title()
+    except DeadlineExpired:
+        raise  # the connection stopped answering: the command's own handler reports it
     except BrowserActionError:
         raw = ""
     if driver.url != address:

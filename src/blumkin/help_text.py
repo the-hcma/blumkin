@@ -1035,6 +1035,9 @@ not wait for you to click your own tile. It needs `sign_in_account = true` in th
 `[browser.tasks.TASK]` table (which must declare `allowed_hosts`) and the account address on
 the profile (`profiles set-email`).
 
+The click and the wait after it end at a deadline: a page that stops answering ends the
+command with where the browser is and to run `sign-in` again, not a silent block.
+
 If the sign-in ends on the identity provider's "You cannot access this right now" page (a
 Conditional Access block, most often because the browser itself is not signed in to the
 account), `goto` and

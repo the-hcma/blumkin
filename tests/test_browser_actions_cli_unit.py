@@ -4025,6 +4025,121 @@ def test_sign_in_picks_the_profiles_account_on_the_builtin_sign_in_hosts(
     assert not any(call[0] in ("fill", "upload", "press") for call in raw.calls)
 
 
+def test_a_sign_in_that_hangs_ends_within_its_deadline_and_says_where_the_browser_is(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    import time as real_time
+
+    from blumkin.browser.actions import BrowserActionError, sign_in_task
+    from blumkin.config import load_browser_setup
+
+    _authorize_sign_in(_config_dir)
+    raw.url = "https://login.microsoftonline.com/common/oauth2"
+
+    def never_answers(*_args: Any, **_kwargs: Any) -> Any:
+        real_time.sleep(5)
+
+    raw.pick_account = never_answers  # type: ignore[method-assign]
+
+    started = real_time.monotonic()
+    with pytest.raises(BrowserActionError) as excinfo:
+        sign_in_task(
+            load_browser_setup(), "expense-report", email="ada@example.com", wait_s=0.0,
+            deadline_s=0.3,
+        )  # fmt: skip
+
+    assert real_time.monotonic() - started < 3
+    message = str(excinfo.value)
+    assert "within 0.3 seconds" in message
+    assert "The browser is on login.microsoftonline.com" in message
+    assert "run `blumkin browser sign-in expense-report` again" in message
+    assert "ada@example.com" not in message
+    assert raw.abandoned == 1  # the connection is not trusted again
+
+
+def test_a_calls_own_bound_running_out_first_still_says_where_the_browser_is(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    from blumkin.browser.actions import GotoDeadlineError, sign_in_task
+    from blumkin.browser.cdp import DeadlineExpired
+    from blumkin.config import load_browser_setup
+
+    _authorize_sign_in(_config_dir)
+    raw.url = "https://login.microsoftonline.com/common/oauth2"
+
+    def call_bound_expires(*_args: Any, **_kwargs: Any) -> Any:
+        raise DeadlineExpired("Expected the click within 30 seconds, got no answer")
+
+    raw.pick_account = call_bound_expires  # type: ignore[method-assign]
+
+    with pytest.raises(GotoDeadlineError) as excinfo:
+        sign_in_task(
+            load_browser_setup(), "expense-report", email="ada@example.com", wait_s=0.0,
+            deadline_s=120.0,
+        )  # fmt: skip
+
+    message = str(excinfo.value)
+    assert "The browser is on login.microsoftonline.com" in message
+    assert "run `blumkin browser sign-in expense-report` again" in message
+    assert "ada@example.com" not in message
+    assert " within " not in message  # no limit is named: the elapsed time is not one
+    assert raw.abandoned == 1
+
+
+def test_a_sign_in_refusal_well_within_the_deadline_is_not_taken_for_an_expiry(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    from blumkin.browser.actions import SignInRefusedError, sign_in_task
+    from blumkin.config import load_browser_setup
+
+    _authorize_sign_in(_config_dir)
+    raw.url = "https://login.microsoftonline.com/common/oauth2"
+    raw.pick_result = AccountPick("ambiguous", 2)
+
+    with pytest.raises(SignInRefusedError):
+        sign_in_task(
+            load_browser_setup(), "expense-report", email="ada@example.com", wait_s=0.0,
+            deadline_s=30.0,
+        )  # fmt: skip
+
+    assert raw.abandoned == 0  # a plain refusal keeps the connection
+
+
+def test_a_title_read_that_expires_on_a_refusal_ends_with_the_sign_in_retry_guidance(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    from blumkin.browser.actions import GotoDeadlineError, sign_in_task
+    from blumkin.browser.cdp import DeadlineExpired
+    from blumkin.config import load_browser_setup
+
+    _authorize_sign_in(_config_dir)
+    raw.url = _IDP
+    raw.pick_result = AccountPick("ambiguous", 2)
+
+    def title_never_answers() -> str:
+        raise DeadlineExpired("Expected the page title within 70 seconds, got no answer")
+
+    raw.title = title_never_answers  # type: ignore[method-assign]
+
+    with pytest.raises(GotoDeadlineError) as excinfo:
+        sign_in_task(
+            load_browser_setup(), "expense-report", email="ada@example.com", wait_s=0.0,
+            deadline_s=120.0,
+        )  # fmt: skip
+
+    message = str(excinfo.value)
+    assert "run `blumkin browser sign-in expense-report` again" in message
+    assert " within " not in message
+    assert raw.abandoned == 1
+
+
+def test_the_sign_in_deadline_covers_the_click_and_the_wait_after_it() -> None:
+    from blumkin.browser import actions
+
+    assert actions.sign_in_deadline_s(20.0) > 20.0
+    assert actions.sign_in_deadline_s(60.0) > actions.sign_in_deadline_s(20.0)
+
+
 def test_sign_in_includes_the_tasks_own_sign_in_hosts(raw: _Raw, _config_dir: Path) -> None:
     _authorize_sign_in(_config_dir, 'sign_in_hosts = ["sso.corp.example"]')
     raw.url = _FORM
