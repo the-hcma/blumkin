@@ -206,9 +206,9 @@ UNTRUSTED_NOTE = (
 
 
 class GotoDeadlineError(BrowserActionError):
-    """A `goto` ran out its overall deadline: where the browser is and how to go on are in the
-    message. The navigation's outcome is not known, so a flow step that raises it was not
-    made as far as the ledger can tell, and the item stays resumable at that step (#1042)."""
+    """A `goto` or a `sign-in` ran out its overall deadline: where the browser is and how to go
+    on are in the message. The outcome is not known, so a flow step that raises it was not made
+    as far as the ledger can tell, and the item stays resumable at that step (#1042)."""
 
 
 class SignInTimeoutError(HostBlockedError):
@@ -1128,7 +1128,8 @@ def sign_in_task(
     `sign_in_deadline_s(wait_s)`): a page that stops answering ends the command with where the
     browser is stuck, instead of blocking with no output (#1042). The bound is a timer signal,
     so it applies only in a POSIX process's main thread, and it does not cover attaching to the
-    browser or the window mark and host check that surround the click.
+    browser or the window mark that surrounds the click. The host check after the click is
+    inside the bound.
     """
     declared = config.browser.tasks.get(task)
     if declared is None or not declared.sign_in_account:
