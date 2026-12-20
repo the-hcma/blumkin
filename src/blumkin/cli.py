@@ -4857,13 +4857,21 @@ def browser_ledger_apply_batch(
         )
     except Exception as exc:  # noqa: BLE001 - _browser_fail owns the mapping
         _browser_fail(exc, as_json=as_json, task=task)
+    if not payload["ok"]:
+        # The failure is in the result (partial items, not_run), so it is printed whole; the
+        # message on stderr keeps the output contract of a failing command.
+        click.echo(
+            f"error: the batch stopped at {sanitize_terminal(payload['stopped_item'])}: "
+            f"{sanitize_terminal(payload['error'])}",
+            err=True,
+        )
     if as_json:
         emit_json(payload)
         if not payload["ok"]:
             raise SystemExit(EXIT_OTHER)
         return
     count, seconds = len(payload["items"]), payload["total_seconds"]
-    lines = [f"{task}/{instance}: {count} {kind} item(s) finished in {seconds:g}s"]
+    lines = [f"{task}/{instance}: {count} {kind} item(s) listed, {seconds:g}s in steps"]
     for entry in payload["items"]:
         item = entry["item"]
         noop = " (already verified)" if entry["noop"] else ""

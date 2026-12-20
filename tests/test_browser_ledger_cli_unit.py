@@ -780,7 +780,7 @@ def test_apply_batch_text_output_names_the_pause_and_the_items_not_run(
         "--flow", "attach",
     )  # fmt: skip
 
-    assert "1 receipt item(s) finished in 4.5s" in result.output
+    assert "1 receipt item(s) listed, 4.5s in steps" in result.output
     assert "paused at step 2: Click OK." in result.output
     assert "--from-step 3" in result.output
     assert "not run: b, c" in result.output
@@ -821,7 +821,7 @@ def test_apply_batch_that_stops_on_an_error_exits_nonzero_in_both_modes(
     as_json = _run(*args, "--flow", "attach")
     as_text = _text(*args, "--flow", "attach")
 
-    assert as_json.exit_code == EXIT_OTHER and _json(as_json)["ok"] is False
+    assert as_json.exit_code == EXIT_OTHER and json.loads(as_json.stdout)["ok"] is False
     assert as_text.exit_code == EXIT_OTHER
     assert "stopped at a: BrowserActionError: the page broke" in as_text.output
     assert "not run: b" in as_text.output
@@ -909,6 +909,7 @@ def test_apply_batch_text_output_strips_terminal_escapes_from_item_names(
     )  # fmt: skip
 
     assert "\x1b" not in result.output
+    assert "stopped at a" in result.output and "not run: b" in result.output  # it rendered
 
 
 def test_apply_batch_counts_and_names_the_item_an_error_failed_at(
@@ -934,5 +935,22 @@ def test_apply_batch_counts_and_names_the_item_an_error_failed_at(
         "--flow", "fill-day",
     )  # fmt: skip
 
-    assert "0 day item(s) finished" in result.output  # only items the result lists are counted
+    assert "0 day item(s) listed" in result.output  # only items the result lists are counted
     assert "stopped at a (failed): BrowserActionError: the page broke" in result.output
+
+
+def test_a_failed_batch_writes_one_message_to_stderr_and_the_whole_result_to_stdout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stopped_batch(monkeypatch, "error")
+    path = _batch_file(tmp_path, [{"item": "a"}])
+
+    result = CliRunner().invoke(
+        main,
+        ["--json", "browser", "ledger", "apply-batch", "timesheet", "2026-p21", "receipt",
+         str(path), "--flow", "attach"],
+    )  # fmt: skip
+
+    assert result.exit_code == EXIT_OTHER
+    assert json.loads(result.stdout)["ok"] is False  # stdout stays one JSON document
+    assert "the batch stopped at a: BrowserActionError: the page broke" in result.stderr
