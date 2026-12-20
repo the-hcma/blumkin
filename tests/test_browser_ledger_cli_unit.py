@@ -402,6 +402,31 @@ def test_apply_prints_what_the_human_is_to_do_and_how_to_resume(
     assert seen == [None]
 
 
+def test_apply_prints_one_timing_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake(config: Any, task: str, instance: str, kind: str, item: str, **kw: Any) -> dict:
+        return {
+            "item": {"item": item, "kind": kind, "state": "filled"},
+            "noop": False,
+            "ok": True,
+            "status": {"summary": "1 filled"},
+            "timing": {
+                "steps": [
+                    {"action": "click", "seconds": 1.5, "step": 1},
+                    {"action": "fill", "seconds": 4.25, "step": 2},
+                ],
+                "total_seconds": 5.75,
+            },
+        }
+
+    monkeypatch.setattr("blumkin.cli.ledger_apply", fake)
+
+    result = _text(
+        "browser", "ledger", "apply", "timesheet", "2026-p21", "receipt", "r1", "--flow", "attach"
+    )
+
+    assert "timing: 5.75s (1 click 1.5s, 2 fill 4.25s)" in result.output
+
+
 def test_apply_from_step_is_passed_on_and_json_carries_the_pause(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

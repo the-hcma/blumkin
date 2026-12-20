@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -69,6 +70,9 @@ class ApplyResult:
     paused: Paused | None = None
     #: The parameters a `verify` step found to match, by name (never a value).
     verified: tuple[str, ...] = ()
+    #: The seconds each step that ran took, as (step number, action, seconds), so a slow run
+    #: shows where the time went (#1045). Empty when no step ran (an item already verified).
+    timing: tuple[tuple[int, str, float], ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -82,6 +86,14 @@ class ApplyResult:
         }
         if self.verified:
             payload["verified"] = [{"parameter": name, "status": "match"} for name in self.verified]
+        if self.timing:
+            payload["timing"] = {
+                "steps": [
+                    {"action": action, "seconds": round(seconds, 2), "step": number}
+                    for number, action, seconds in self.timing
+                ],
+                "total_seconds": round(sum(seconds for _, _, seconds in self.timing), 2),
+            }
         if self.paused is not None:
             payload["paused"] = {
                 "instruction": self.paused.instruction,
@@ -273,6 +285,7 @@ def apply_item(
     bindings["item"] = item
 
     matched: list[str] = []
+    timing: list[tuple[int, str, float]] = []
 
     def paused_at(number: int, instruction: str) -> ApplyResult:
         _remember_stop(config_dir, task, instance, kind, item, flow_name, number + 1)
@@ -286,6 +299,7 @@ def apply_item(
             status=paused_status,
             paused=Paused(instruction=instruction, resume_from_step=number + 1, step=number),
             verified=tuple(matched),
+            timing=tuple(timing),
         )
 
     try:
@@ -296,14 +310,22 @@ def apply_item(
             outstanding = number == start_at - 1 and step.action == "handoff"
             if number < start_at and not (outstanding and step.expect_heading):
                 continue
+            began = time.monotonic()
             try:
-                outcome = runner(step, bindings)
+                try:
+                    outcome = runner(step, bindings)
+                finally:
+                    # Timed even when it pauses the run (a handoff). A step that raises ends the
+                    # run with the error, which carries no timing: that is not reported (#1045).
+                    timing.append((number, step.action, time.monotonic() - began))
                 if isinstance(outcome, str):
                     matched.append(outcome)
             except StepNotMadeError as stopped:
                 if outstanding:
                     # The paused handoff is looked at again and is neither done nor where it
-                    # starts: it is still the person's, so it pauses again where it did.
+                    # starts: it is still the person's, so it pauses again where it did. It did
+                    # not run, so the wait for its precondition is not timed as a step.
+                    timing.pop()
                     return paused_at(number, step.instruction or "Finish this step by hand.")
                 # Nothing was done by this step, so the way on is this same step once the page
                 # (or the field) is as the plan expects; the item is not marked failed.
@@ -365,6 +387,7 @@ def apply_item(
         noop=False,
         status=instance_status(config_dir, task, instance),
         verified=tuple(matched),
+        timing=tuple(timing),
     )
 
 
