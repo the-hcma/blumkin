@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -145,6 +146,52 @@ class BatchResult:
 
 
 BATCH_ITEMS_MAX = 200
+_HEX64 = re.compile(r"[0-9a-f]{64}")
+
+
+def _preflight(entry: BatchEntry, flow: Flow, kind: ItemKind, existing: ItemRecord | None) -> None:
+    """The refusals of `apply_item` that need no browser, raised before any item runs."""
+    if existing is not None and existing.state is ItemState.VERIFIED:
+        return  # a no-op whatever the entry says: its bindings are never used
+    if entry.restart and entry.from_step is not None:
+        raise LedgerError("Expected either a step to start from or a restart, got both")
+    if existing is not None and existing.state is ItemState.EXCLUDED:
+        raise LedgerError(
+            f"Expected {entry.item!r} to be in the report to apply a flow, got one the person "
+            f"excluded ({existing.excluded_reason})"
+        )
+    if existing is not None and existing.state is ItemState.FILLED:
+        raise LedgerError(
+            f"Expected {entry.item!r} to be staged or failed to apply a flow, got one that is "
+            "already filled"
+        )
+    validate_params(flow, entry.values or {})
+    validate_cell_values(flow, entry.values or {})
+    if entry.sha256 is not None and (
+        kind is not ItemKind.RECEIPT or not _HEX64.fullmatch(entry.sha256)
+    ):
+        raise LedgerError("Expected a sha256 of 64 lowercase hex digits for a receipt only")
+    if entry.also_sha256 and (
+        kind is not ItemKind.RECEIPT
+        or not all(_HEX64.fullmatch(h) for h in entry.also_sha256)
+        or len({*entry.also_sha256, *([entry.sha256] if entry.sha256 else [])})
+        != len(entry.also_sha256) + (1 if entry.sha256 else 0)
+    ):
+        raise LedgerError(
+            "Expected also_sha256 to be distinct 64-digit lowercase hex hashes, other than the "
+            "receipt's own, for a receipt only"
+        )
+    if entry.from_step is not None:
+        if not 1 <= entry.from_step <= len(flow.steps) + 1:
+            raise LedgerError(
+                f"Expected a step to start from between 1 and {len(flow.steps) + 1}, "
+                f"got {entry.from_step}"
+            )
+        if entry.from_step > 1 and (existing is None or existing.state is ItemState.FAILED):
+            raise LedgerError(
+                "Expected an item that an earlier run staged to resume from a later step, got "
+                f"{'none' if existing is None else 'a failed one'}"
+            )
 
 
 def apply_batch(
@@ -161,8 +208,11 @@ def apply_batch(
 ) -> BatchResult:
     """Run one flow for each of ``entries`` in order, stopping at the first handoff or error.
 
-    Every entry is checked first (a flow that exists, each item once, every binding valid), so
-    a bad entry changes nothing and the browser is never touched for it. An item that was
+    Every entry is checked first (a flow that exists, each item once, its bindings, hashes and
+    step to start from, and that the ledger lets the item be applied), so a bad entry of those
+    kinds changes nothing and the browser is never touched. What only a run can tell (a page
+    that is not as the flow expects, a step that is refused) stops the batch where it happens.
+    An item that was
     already verified is a no-op and the run goes on. A `handoff` step pauses the whole batch
     at that item, and an error stops it there; the items after it are listed as `not_run`, so
     the caller deals with the one that stopped and runs the rest as another batch.
@@ -187,10 +237,10 @@ def apply_batch(
     if site is None:
         raise LedgerError(f"Expected a saved site model for task {task!r}, got none")
     flow = _require_flow(site, flow_name)
+    status = instance_status(config_dir, task, instance)
     for number, entry in enumerate(entries, start=1):
         try:
-            validate_params(flow, entry.values or {})
-            validate_cell_values(flow, entry.values or {})
+            _preflight(entry, flow, kind, _find(status, kind, entry.item))
         except LedgerError as exc:
             raise LedgerError(f"Item {number} of the batch: {exc}") from None
     done: list[ApplyResult] = []

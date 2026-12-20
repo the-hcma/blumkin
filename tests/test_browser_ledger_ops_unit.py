@@ -2048,3 +2048,52 @@ def test_a_batch_over_the_limit_is_refused(tmp_path: Path) -> None:
 
     with pytest.raises(LedgerError, match="at most 200"):
         _batch(tmp_path, entries, lambda s, v: None)
+
+
+@pytest.mark.parametrize(
+    ("bad", "wording"),
+    [
+        (BatchEntry("b", sha256="nothex"), "sha256"),
+        (BatchEntry("b", restart=True, from_step=2), "or a restart"),
+        (BatchEntry("b", from_step=9), "between 1 and 3"),
+        (BatchEntry("b", from_step=2), "resume from a later step"),
+    ],
+)
+def test_a_later_entry_that_apply_item_would_refuse_is_refused_before_the_first_runs(
+    tmp_path: Path, bad: BatchEntry, wording: str
+) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    ran: list[str] = []
+
+    with pytest.raises(LedgerError, match=wording):
+        _batch(tmp_path, [BatchEntry("a"), bad], lambda s, v: ran.append(v["item"]))
+
+    assert ran == [] and instance_status_items(tmp_path) == []
+
+
+def test_a_filled_item_in_a_batch_is_refused_before_any_item_runs(tmp_path: Path) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    _batch(tmp_path, [BatchEntry("b")], lambda s, v: None)  # b is now filled
+    ran: list[str] = []
+
+    with pytest.raises(LedgerError, match="already filled"):
+        _batch(tmp_path, [BatchEntry("a"), BatchEntry("b")], lambda s, v: ran.append(v["item"]))
+
+    assert ran == []
+
+
+def test_a_verified_item_is_not_held_to_its_bindings(tmp_path: Path) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    stage_item(tmp_path, "expense-report", "trip-1", ItemKind.DAY, "a")
+    verify_item(tmp_path, "expense-report", "trip-1", ItemKind.DAY, "a", present_on_page=True)
+    model = _model()
+    flow = dataclasses.replace(
+        model.flows[0], params=(FlowParam(name="Amount", kind=ParamKind.TEXT),)
+    )
+    model = dataclasses.replace(model, flows=(flow,))
+
+    result = _batch(
+        tmp_path, [BatchEntry("a", {}), BatchEntry("b", {"Amount": "8"})], lambda s, v: None, model
+    )
+
+    assert [r.noop for r in result.done] == [True, False]

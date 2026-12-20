@@ -4859,6 +4859,8 @@ def browser_ledger_apply_batch(
         _browser_fail(exc, as_json=as_json, task=task)
     if as_json:
         emit_json(payload)
+        if not payload["ok"]:
+            raise SystemExit(EXIT_OTHER)
         return
     count, seconds = len(payload["items"]), payload["total_seconds"]
     lines = [f"{task}/{instance}: {count} {kind} item(s) run in {seconds:g}s"]
@@ -4866,6 +4868,12 @@ def browser_ledger_apply_batch(
         item = entry["item"]
         noop = " (already verified)" if entry["noop"] else ""
         lines.append(f"{item['item']}: {item['state']}{noop}")
+        timing = entry.get("timing")
+        if timing:
+            each = ", ".join(
+                f"{t['step']} {t['action']} {t['seconds']:g}s" for t in timing["steps"]
+            )
+            lines.append(f"timing: {timing['total_seconds']:g}s ({each})")
         paused = entry.get("paused")
         if paused:
             lines.append(
@@ -4880,6 +4888,8 @@ def browser_ledger_apply_batch(
     if payload["not_run"]:
         lines.append(f"not run: {', '.join(payload['not_run'])}")
     emit_lines(lines)
+    if not payload["ok"]:
+        raise SystemExit(EXIT_OTHER)
 
 
 @browser_ledger.command("begin", epilog=help_text.BROWSER_LEDGER_BEGIN_EPILOG)

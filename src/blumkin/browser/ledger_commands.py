@@ -101,7 +101,7 @@ def ledger_apply_batch(
     `sha256`, `also_sha256` (a list), `from_step` and `restart`. Anything else in an entry is
     refused, so a typo cannot be taken for a value.
     """
-    return apply_batch(
+    payload = apply_batch(
         config.config_dir,
         task,
         instance,
@@ -109,7 +109,9 @@ def ledger_apply_batch(
         _read_batch(batch_file),
         flow_name=flow,
         models_store=resolve_store(config),
-    ).as_dict() | {"ok": True}
+    ).as_dict()
+    # A pause for the person's step is an answer, like `ledger apply`; an error is a failure.
+    return payload | {"ok": payload["stopped"] != "error"}
 
 
 _BATCH_KEYS = {"also_sha256", "from_step", "item", "restart", "sha256", "values"}

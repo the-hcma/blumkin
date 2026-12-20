@@ -1148,10 +1148,12 @@ Examples:
 Runs one recorded flow for every item of a JSON file, in order, and reports once, with the
 seconds each step took. The file is a list of objects: `item` (required), `values` (KEY to text, as
 --value on `ledger apply`), `sha256`, `also_sha256` (a list), `from_step` and `restart`; any other
-key is refused. Every item is checked before the browser is touched, so a bad entry changes
-nothing. An item already verified is a no-op and the run goes on. A `handoff` step pauses the whole
-batch at that item and an error stops it there: the items after it are listed as not run, and the
-person's step is done by hand before `ledger apply --from-step` finishes that item. It fills and
+key is refused. Every item is checked before the browser is touched (its values, hashes and step to
+start from, and that the ledger lets it be applied), so a bad entry of those kinds changes nothing;
+what only a run can tell stops the batch where it happens. An item already verified is a no-op and
+the run goes on. A `handoff` step pauses the whole batch at that item (exit 0) and an error stops it
+there (exit 1): the items after it are listed as not run, and the person's step is done by hand
+before `ledger apply --from-step` finishes that item. It fills and
 uploads; it never submits. At most 200 items.
 """
 
