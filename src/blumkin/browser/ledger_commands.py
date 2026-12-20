@@ -8,7 +8,9 @@ statement about the real form, so a command line cannot make it by accident.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 from blumkin.browser.commands import close_task_browser, require_profile
@@ -35,6 +37,8 @@ from blumkin.browser.ledger import (
     resolve_decision,
 )
 from blumkin.browser.ledger_ops import (
+    BatchEntry,
+    apply_batch,
     apply_item,
     handoff_from_ledger,
     reconcile,
@@ -80,6 +84,87 @@ def ledger_apply(
         restart=restart,
     )
     return result.as_dict() | {"ok": True}
+
+
+def ledger_apply_batch(
+    config: BrowserSetup,
+    task: str,
+    instance: str,
+    kind: str,
+    batch_file: Path,
+    *,
+    flow: str,
+) -> dict[str, Any]:
+    """Run one recorded flow for every item of a batch file; stop at the first handoff or error.
+
+    The file is a JSON list of objects: `item` (required), `values` (an object of KEY to text),
+    `sha256`, `also_sha256` (a list), `from_step` and `restart`. Anything else in an entry is
+    refused, so a typo cannot be taken for a value.
+    """
+    return apply_batch(
+        config.config_dir,
+        task,
+        instance,
+        ItemKind(kind),
+        _read_batch(batch_file),
+        flow_name=flow,
+        models_store=resolve_store(config),
+    ).as_dict() | {"ok": True}
+
+
+_BATCH_KEYS = {"also_sha256", "from_step", "item", "restart", "sha256", "values"}
+
+
+def _read_batch(path: Path) -> list[BatchEntry]:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise LedgerError(
+            f"Expected a readable JSON batch file, got {type(exc).__name__}"
+        ) from None
+    if not isinstance(raw, list):
+        raise LedgerError("Expected the batch file to hold a JSON list of items, got another type")
+    entries: list[BatchEntry] = []
+    for number, entry in enumerate(raw, start=1):
+        if not isinstance(entry, dict):
+            raise LedgerError(f"Expected item {number} of the batch to be an object, got another")
+        unknown = sorted(set(entry) - _BATCH_KEYS)
+        if unknown:
+            raise LedgerError(
+                f"Expected only {', '.join(sorted(_BATCH_KEYS))} in item {number} of the batch, "
+                f"got {len(unknown)} other key(s)"
+            )
+        name = entry.get("item")
+        if not isinstance(name, str) or not name:
+            raise LedgerError(f"Expected item {number} of the batch to name its item, got none")
+        values = entry.get("values", {})
+        if not isinstance(values, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in values.items()
+        ):
+            raise LedgerError(f"Expected the values of item {number} to be text for each key")
+        also = entry.get("also_sha256", [])
+        if not isinstance(also, list) or not all(isinstance(h, str) for h in also):
+            raise LedgerError(f"Expected also_sha256 of item {number} to be a list of text")
+        sha = entry.get("sha256")
+        if sha is not None and not isinstance(sha, str):
+            raise LedgerError(f"Expected sha256 of item {number} to be text")
+        step = entry.get("from_step")
+        if step is not None and (not isinstance(step, int) or isinstance(step, bool) or step < 1):
+            raise LedgerError(f"Expected from_step of item {number} to be a number from 1")
+        restart = entry.get("restart", False)
+        if not isinstance(restart, bool):
+            raise LedgerError(f"Expected restart of item {number} to be true or false")
+        entries.append(
+            BatchEntry(
+                item=name,
+                values=values,
+                sha256=sha,
+                also_sha256=tuple(also),
+                from_step=step,
+                restart=restart,
+            )
+        )
+    return entries
 
 
 def ledger_begin(

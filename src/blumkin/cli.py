@@ -167,6 +167,7 @@ from blumkin.browser.ledger import (
 )
 from blumkin.browser.ledger_commands import (
     ledger_apply,
+    ledger_apply_batch,
     ledger_begin,
     ledger_close,
     ledger_decide,
@@ -4828,6 +4829,56 @@ def browser_ledger_apply(
         lines.append(
             f"when it is done, run the same command with --from-step {paused['resume_from_step']}"
         )
+    emit_lines(lines)
+
+
+@browser_ledger.command("apply-batch", epilog=help_text.BROWSER_LEDGER_APPLY_BATCH_EPILOG)
+@click.argument("task")
+@click.argument("instance")
+@click.argument("kind", type=click.Choice(["day", "receipt"]))
+@click.argument("batch_file", type=click.Path(dir_okay=False, path_type=Path))
+@click.option("--flow", required=True, help="Recorded site-model flow name to run for each item.")
+@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
+@click.pass_context
+def browser_ledger_apply_batch(
+    ctx: click.Context,
+    task: str,
+    instance: str,
+    kind: str,
+    batch_file: Path,
+    flow: str,
+    as_json_flag: bool,
+) -> None:
+    """Run one recorded flow for every item in a JSON file; stop at the first handoff or error."""
+    as_json = _as_json(ctx, as_json_flag)
+    try:
+        payload = ledger_apply_batch(
+            load_browser_setup(), task, instance, kind, batch_file, flow=flow
+        )
+    except Exception as exc:  # noqa: BLE001 - _browser_fail owns the mapping
+        _browser_fail(exc, as_json=as_json, task=task)
+    if as_json:
+        emit_json(payload)
+        return
+    count, seconds = len(payload["items"]), payload["total_seconds"]
+    lines = [f"{task}/{instance}: {count} {kind} item(s) run in {seconds:g}s"]
+    for entry in payload["items"]:
+        item = entry["item"]
+        noop = " (already verified)" if entry["noop"] else ""
+        lines.append(f"{item['item']}: {item['state']}{noop}")
+        paused = entry.get("paused")
+        if paused:
+            lines.append(
+                f"paused at step {paused['step']}: {sanitize_terminal(paused['instruction'])}"
+            )
+            lines.append(
+                "when it is done, run `blumkin browser ledger apply` for that item with "
+                f"--from-step {paused['resume_from_step']}, then another batch for the rest"
+            )
+    if payload.get("error"):
+        lines.append(f"stopped at {payload['stopped_item']}: {sanitize_terminal(payload['error'])}")
+    if payload["not_run"]:
+        lines.append(f"not run: {', '.join(payload['not_run'])}")
     emit_lines(lines)
 
 

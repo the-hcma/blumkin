@@ -104,6 +104,130 @@ class ApplyResult:
         return payload
 
 
+@dataclass(frozen=True, slots=True)
+class BatchEntry:
+    """One item of a batch: what `apply_item` takes for it, from the batch file."""
+
+    item: str
+    values: Mapping[str, str] | None = None
+    sha256: str | None = None
+    also_sha256: tuple[str, ...] = ()
+    from_step: int | None = None
+    restart: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class BatchResult:
+    """What a batch did: the items it ran, and why it stopped before the rest (if it did)."""
+
+    done: tuple[ApplyResult, ...]
+    #: Why the run stopped early: "handoff" (the person's step) or "error"; None when it ran all.
+    stopped: str | None
+    #: The item the run stopped at, the error that stopped it (an error never holds a value) and
+    #: the items that were not run, in order.
+    stopped_item: str | None = None
+    error: str | None = None
+    not_run: tuple[str, ...] = ()
+
+    def as_dict(self) -> dict[str, Any]:
+        total = sum(sum(s for _, _, s in r.timing) for r in self.done)
+        payload: dict[str, Any] = {
+            "items": [r.as_dict() for r in self.done],
+            "not_run": list(self.not_run),
+            "stopped": self.stopped,
+            "total_seconds": round(total, 2),
+        }
+        if self.stopped_item is not None:
+            payload["stopped_item"] = self.stopped_item
+        if self.error is not None:
+            payload["error"] = self.error
+        return payload
+
+
+BATCH_ITEMS_MAX = 200
+
+
+def apply_batch(
+    config_dir: Path,
+    task: str,
+    instance: str,
+    kind: ItemKind,
+    entries: Sequence[BatchEntry],
+    *,
+    flow_name: str,
+    model: SiteModel | None = None,
+    models_store: Path | None = None,
+    run_step: StepRunner | None = None,
+) -> BatchResult:
+    """Run one flow for each of ``entries`` in order, stopping at the first handoff or error.
+
+    Every entry is checked first (a flow that exists, each item once, every binding valid), so
+    a bad entry changes nothing and the browser is never touched for it. An item that was
+    already verified is a no-op and the run goes on. A `handoff` step pauses the whole batch
+    at that item, and an error stops it there; the items after it are listed as `not_run`, so
+    the caller deals with the one that stopped and runs the rest as another batch.
+    """
+    if not entries:
+        raise LedgerError("Expected at least one item in the batch, got none")
+    if len(entries) > BATCH_ITEMS_MAX:
+        raise LedgerError(
+            f"Expected at most {BATCH_ITEMS_MAX} items in a batch, got {len(entries)}"
+        )
+    names = [entry.item for entry in entries]
+    repeated = sorted({name for name in names if names.count(name) > 1})
+    if repeated:
+        raise LedgerError(f"Expected each item once in a batch, got {len(repeated)} repeated")
+    site = (
+        model
+        if model is not None
+        else load_model(
+            models_store if models_store is not None else default_store(config_dir), task
+        )
+    )
+    if site is None:
+        raise LedgerError(f"Expected a saved site model for task {task!r}, got none")
+    flow = _require_flow(site, flow_name)
+    for number, entry in enumerate(entries, start=1):
+        try:
+            validate_params(flow, entry.values or {})
+            validate_cell_values(flow, entry.values or {})
+        except LedgerError as exc:
+            raise LedgerError(f"Item {number} of the batch: {exc}") from None
+    done: list[ApplyResult] = []
+    for index, entry in enumerate(entries):
+        rest = tuple(e.item for e in entries[index + 1 :])
+        try:
+            result = apply_item(
+                config_dir,
+                task,
+                instance,
+                kind,
+                entry.item,
+                flow_name=flow_name,
+                values=entry.values,
+                sha256=entry.sha256,
+                also_sha256=entry.also_sha256,
+                model=site,
+                run_step=run_step,
+                start_at=entry.from_step,
+                restart=entry.restart,
+            )
+        except Exception as exc:  # noqa: BLE001 - the batch reports it and stops
+            return BatchResult(
+                done=tuple(done),
+                stopped="error",
+                stopped_item=entry.item,
+                error=f"{type(exc).__name__}: {exc}",
+                not_run=rest,
+            )
+        done.append(result)
+        if result.paused is not None:
+            return BatchResult(
+                done=tuple(done), stopped="handoff", stopped_item=entry.item, not_run=rest
+            )
+    return BatchResult(done=tuple(done), stopped=None)
+
+
 class HandoffRequired(Exception):  # noqa: N818 - a pause the run reports, not a failure
     """A `handoff` step needs the human to act before the run can go on."""
 
