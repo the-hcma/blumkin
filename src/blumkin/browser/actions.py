@@ -3034,6 +3034,8 @@ def _describe_page(
         return f"page on {shown_host}"
     try:
         raw = driver.title()
+    except DeadlineExpired:
+        raise  # the connection stopped answering: the command's own handler reports it
     except BrowserActionError:
         raw = ""
     if driver.url != address:

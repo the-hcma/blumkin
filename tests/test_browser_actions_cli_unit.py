@@ -4104,6 +4104,32 @@ def test_a_sign_in_refusal_well_within_the_deadline_is_not_taken_for_an_expiry(
     assert raw.abandoned == 0  # a plain refusal keeps the connection
 
 
+def test_a_title_read_that_expires_on_a_refusal_ends_with_the_sign_in_retry_guidance(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    from blumkin.browser.actions import GotoDeadlineError, sign_in_task
+    from blumkin.browser.cdp import DeadlineExpired
+    from blumkin.config import load_browser_setup
+
+    _authorize_sign_in(_config_dir)
+    raw.url = _IDP
+    raw.pick_result = AccountPick("ambiguous", 2)
+
+    def title_never_answers() -> str:
+        raise DeadlineExpired("Expected the page title within 70 seconds, got no answer")
+
+    raw.title = title_never_answers  # type: ignore[method-assign]
+
+    with pytest.raises(GotoDeadlineError) as excinfo:
+        sign_in_task(
+            load_browser_setup(), "expense-report", email="ada@example.com", wait_s=0.0,
+            deadline_s=120.0,
+        )  # fmt: skip
+
+    assert "run `blumkin browser sign-in expense-report` again" in str(excinfo.value)
+    assert raw.abandoned == 1
+
+
 def test_the_sign_in_deadline_covers_the_click_and_the_wait_after_it() -> None:
     from blumkin.browser import actions
 
