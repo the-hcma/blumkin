@@ -912,6 +912,64 @@ def test_abandoning_makes_the_connection_refuse_further_use_and_close_skip_the_t
     assert context.unrouted == []
 
 
+def test_a_stalled_detach_ends_within_its_bound_and_calls_nothing_further() -> None:
+    import time as real_time
+
+    pw, driver = _driver()
+    driver._detach_bound_s = 0.3
+    pw.browser.close = lambda: real_time.sleep(5)  # type: ignore[method-assign]
+
+    started = real_time.monotonic()
+    driver.close()
+
+    assert real_time.monotonic() - started < 3
+    assert pw.stopped == 0  # the stop would wait on the same connection
+
+
+def test_a_stalled_detach_still_cancels_a_swallowed_post_first() -> None:
+    import time as real_time
+
+    pw, driver = _driver()
+    driver._detach_bound_s = 0.3
+    driver.block_form_submission()
+    context = pw.browser.contexts[0]
+    _swallow_a_post(driver, _named_page("a"))
+    pw.browser.close = lambda: real_time.sleep(5)  # type: ignore[method-assign]
+
+    driver.close()
+
+    assert "cdp:a:Page.stopLoading" in context.events  # the held post was stopped
+    assert pw.stopped == 0
+
+
+def test_a_stalled_detach_is_reported_once_and_close_stays_idempotent() -> None:
+    import time as real_time
+
+    pw, driver = _driver()
+    driver._detach_bound_s = 0.3
+    calls: list[str] = []
+    pw.browser.close = lambda: (calls.append("close"), real_time.sleep(5))  # type: ignore[method-assign]
+
+    driver.close()
+    driver.close()
+
+    assert calls == ["close"]
+
+
+def test_a_detach_that_answers_runs_every_step_as_before() -> None:
+    pw, driver = _driver()
+
+    driver.close()
+
+    assert pw.browser.close_calls == 1 and pw.stopped == 1
+
+
+def test_the_detach_bound_is_a_short_constant() -> None:
+    from blumkin.browser import cdp
+
+    assert 0 < cdp.DETACH_BOUND_S <= 30
+
+
 def test_the_safety_net_is_installed_once_and_released_on_detach() -> None:
     pw, driver = _driver()
     driver.block_form_submission()

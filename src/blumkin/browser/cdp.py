@@ -444,6 +444,10 @@ _MAX_CHAIN = 40
 _DEADLINE_SLACK_S = 10.0
 #: The longest the cosmetic window mark may take.
 _INDICATOR_DEADLINE_S = 5.0
+#: The longest the normal detach after a command may take (the unroute, the browser close and
+#: the playwright stop together). It is short because the work was already done: a connection
+#: that stops answering during teardown must not hold the command (#1048).
+DETACH_BOUND_S = 15.0
 #: Most headings a settled page reports: the first, then the last ones (a popup comes late).
 HEADINGS_REPORTED = 20
 SETTLE_GRACE_MS = 300
@@ -714,6 +718,7 @@ class PlaywrightDriver:
         self._chain: list[str] = []
         self._chain_listening = False
         self._expired = False
+        self._detach_bound_s = DETACH_BOUND_S
         self._screencast: tuple[Any, list[dict[str, Any]], int, int] | None = None
         self._masks: tuple[tuple[str, str | None], ...] = ()  # a masked recording's masks
         self._last_masked: bytes | None = None  # the last masked picture, to skip a repeat
@@ -841,7 +846,17 @@ class PlaywrightDriver:
                 with contextlib.suppress(Exception):
                     self._cancel_pending_navigations()
             return
-        self._disconnect()
+        try:
+            with _deadline(self._detach_bound_s, "detach from the browser", self.abandon):
+                self._disconnect()
+        except _DeadlineExpired:
+            # The teardown stopped answering after the command did its work: nothing more is
+            # called on the connection (the playwright stop would wait on it too), and the
+            # process ending drops it. A form post the safety net holds is still cancelled,
+            # bounded per page, exactly as `abandon` leaves it.
+            if self._net_handler is not None:
+                with contextlib.suppress(Exception):
+                    self._cancel_pending_navigations()
 
     def _disconnect(self) -> None:
         try:
@@ -863,8 +878,11 @@ class PlaywrightDriver:
             with contextlib.suppress(_playwright_error()):
                 self._browser.close()
         finally:
-            with contextlib.suppress(_playwright_error()):
-                self._playwright.stop()
+            # An abandoned connection (the detach's own bound ran out) stops nothing more: the
+            # playwright stop would wait on the same connection that stopped answering.
+            if not self._expired:
+                with contextlib.suppress(_playwright_error()):
+                    self._playwright.stop()
 
     def _cancel_pending_navigations(self) -> None:
         """Stop loading on the page this driver drives and on any page the net saw a write on.
