@@ -4542,6 +4542,31 @@ def test_a_private_upload_does_not_leak_the_path_through_a_driver_error(
     assert str(tmp_path) not in result.output and "1234" not in result.output
 
 
+@pytest.mark.parametrize("error_type", ["AmbiguousFieldError", "MissingFieldError"])
+def test_a_private_upload_keeps_the_field_error_kind_and_its_advice(
+    raw: _Raw, _config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error_type: str
+) -> None:
+    from blumkin.browser import cdp
+    from blumkin.browser.actions import upload_task
+    from blumkin.config import load_browser_setup
+
+    ref = _file_receipt(_config_dir, tmp_path)["ref"]
+    kind = getattr(cdp, error_type)
+
+    def failing(label: str, path: Path, target: Any = None) -> UploadObservation:
+        raise kind("Expected one field labelled 'Receipt', got 2; narrow it with --exact")
+
+    monkeypatch.setattr(raw, "upload", failing)
+
+    with pytest.raises(kind, match="narrow it with --exact") as excinfo:
+        upload_task(
+            load_browser_setup(), "expense-report", "Receipt",
+            receipt_ref=ref, instance="trip", private=True,
+        )  # fmt: skip
+
+    assert str(tmp_path) not in str(excinfo.value)
+
+
 def test_a_reference_is_refused_when_the_filed_file_changed(
     raw: _Raw, _config_dir: Path, tmp_path: Path
 ) -> None:

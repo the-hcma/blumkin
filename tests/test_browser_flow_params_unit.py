@@ -436,3 +436,18 @@ def test_the_error_names_bindings_and_never_shows_a_value() -> None:
 
     assert "SECRET-VALUE" not in str(excinfo.value)
     assert "Amount (step 1)" in str(excinfo.value) and "Merchant (step 2)" in str(excinfo.value)
+
+
+def test_verify_and_goto_name_the_bindings_they_read() -> None:
+    from blumkin.browser.flow_params import validate_bindings
+
+    with pytest.raises(LedgerError, match=r"Amount \(step 1\)"):
+        validate_bindings(_flow_of(_step("verify", control="Amount")), {})
+    with pytest.raises(LedgerError, match=r"amt \(step 1\)"):
+        validate_bindings(_flow_of(_step("verify", control="Amount", bind="amt")), {})
+    with pytest.raises(LedgerError, match=r"url \(step 1\)"):
+        validate_bindings(_flow_of(_step("goto")), {})
+
+    validate_bindings(_flow_of(_step("verify", control="Amount")), {"Amount": "8"})
+    validate_bindings(_flow_of(_step("goto")), {"page_url": "https://x.example"})
+    validate_bindings(_flow_of(_step("goto")), {"url": "https://x.example"})

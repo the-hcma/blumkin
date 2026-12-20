@@ -65,7 +65,8 @@ def validate_bindings(flow: Flow, values: Mapping[str, str], start_at: int = 1) 
     changed the page. This names the bindings that are missing for the steps from `start_at` on
     (1-based), mirroring what each action reads: a `fill` takes its `bind` or its control's name
     unless it has a literal, a `select` or `pick` its `bind` unless it has a literal, a `cell` its
-    `bind` and any `$name` row or column, an `upload` its `bind` or `path` or `file`. The run's
+    `bind` and any `$name` row or column, a `verify` its `bind` or its control's name, a `goto`
+    a `url` or `page_url`, an `upload` its `bind` or `path` or `file`. The run's
     own `item` binding counts as supplied. Only names are shown, never values.
     """
     have = set(values) | RESERVED_BINDINGS
@@ -91,6 +92,11 @@ def validate_bindings(flow: Flow, values: Mapping[str, str], start_at: int = 1) 
             for ref in (step.row, step.column):
                 if ref and ref.startswith("$") and not ref.startswith("$$"):
                     need(ref[1:], number)
+        elif action == "verify":
+            need(step.bind or step.control, number)
+        elif action == "goto":
+            if "url" not in have and "page_url" not in have:
+                missing.append(f"url (step {number})")
         elif action == "upload":
             if step.bind is not None:
                 need(step.bind, number)

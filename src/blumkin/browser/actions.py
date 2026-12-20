@@ -47,9 +47,11 @@ from blumkin.browser.cdp import (
     INSPECT_ROLES,
     SETTLE_EXPECT_WAIT_S,
     STUCK_BUDGET_S,
+    AmbiguousFieldError,
     BrowserActionError,
     DeadlineExpired,
     FieldTarget,
+    MissingFieldError,
     PageText,
     RequestEntry,
     UploadObservation,
@@ -2185,6 +2187,10 @@ def upload_task(
         _refuse_frame_write(config, task, driver, target)
         try:
             seen = driver.upload(label, resolved, target)
+        except AmbiguousFieldError, MissingFieldError:
+            # These describe the page's fields (a label and a count), never the file, so the
+            # caller keeps the specific kind and the advice to narrow the field.
+            raise
         except BrowserActionError as exc:
             if not private:
                 raise
