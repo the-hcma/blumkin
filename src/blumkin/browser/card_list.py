@@ -55,7 +55,7 @@ def parse_card_list(snapshot: str) -> CardList:
     a status that is not a short plain line, more than `MAX_LISTED_CARDS` rows, and a page whose
     table is not drawn yet (the heading shows first; that is not an empty list).
     """
-    lines = snapshot.splitlines()
+    lines = [_unquoted(line) for line in snapshot.splitlines()]
     if not any(_HEADING.search(line) for line in lines):
         raise NotACardListError(
             "Expected a page with the heading 'Existing Time Cards', got a different page"
@@ -68,7 +68,7 @@ def parse_card_list(snapshot: str) -> CardList:
             "to finish loading and read it again"
         )
     filters = tuple(match.group(1) for line in lines if (match := _FILTER.search(line)))
-    cards = tuple(_parse_row(block) for block in _rows(lines))
+    cards = tuple(_parse_row(block) for block in _rows(_table(lines)))
     if len(cards) > MAX_LISTED_CARDS:
         raise NotACardListError(
             f"Expected at most {MAX_LISTED_CARDS} time cards in the list, got {len(cards)}"
@@ -89,7 +89,40 @@ _HOURS_COLUMNS = {
 }
 _ROW = re.compile(r'^(\s*)- row "(?!Period Start Date)')
 _STATUS = re.compile(r"[A-Za-z][A-Za-z ]{0,29}")
+_QUOTED = re.compile(r"^( *)- '((?:[^']|'')*)'(.*)$")
 _TABLE = re.compile(r'application "Existing Timecards"')
+
+
+def _table(lines: list[str]) -> list[str]:
+    """The lines inside the Existing Timecards table, and only those.
+
+    The snapshot covers the whole page, so a dialog or another table beside the list can hold
+    rows of its own: they are not the person's time cards.
+    """
+    inside: list[str] = []
+    indent = -1
+    for line in lines:
+        depth = len(line) - len(line.lstrip(" "))
+        if indent >= 0 and line.strip() and depth <= indent:
+            indent = -1  # the table's subtree ended
+        if indent >= 0:
+            inside.append(line)
+        elif _TABLE.search(line):
+            indent = depth
+    return inside
+
+
+def _unquoted(line: str) -> str:
+    """A snapshot line with Playwright's single quotes taken off its node.
+
+    A node whose name holds a colon or other YAML-special text comes quoted, with each quote
+    inside doubled (`- 'cell "N/A: x, Total Hours"':`). Read as it stands, such a row or cell
+    would be skipped, and a card the page lists would look absent.
+    """
+    match = _QUOTED.match(line)
+    if match is None:
+        return line
+    return f"{match.group(1)}- {match.group(2).replace(chr(39) * 2, chr(39))}{match.group(3)}"
 
 
 def _date(text: str, what: str) -> str:

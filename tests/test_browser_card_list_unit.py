@@ -121,6 +121,67 @@ def test_a_list_page_whose_table_is_not_drawn_yet_is_refused_not_read_as_empty()
         parse_card_list(loading)
 
 
+def test_a_row_whose_name_is_quoted_because_of_a_colon_is_still_read() -> None:
+    # Playwright single-quotes a node whose name holds a colon: skipping it would make an existing
+    # card look absent.
+    quoted = _ROW_SAVED.replace(
+        '      - row "01/03/2027 01/16/2027 Saved, Status ...":',
+        """      - 'row "01/03/2027 01/16/2027 Saved, Status Warning: late"':""",
+    )
+
+    assert [c.status for c in parse_card_list(_page(quoted, _ROW_APPROVED)).cards] == [
+        "Saved",
+        "Approved",
+    ]
+
+
+def test_a_quoted_cell_is_validated_like_any_other() -> None:
+    quoted = _ROW_SAVED.replace(
+        '        - cell "16, Reported Hours": "16"',
+        """        - 'cell "N/A: unavailable, Reported Hours"':""",
+    )
+
+    with pytest.raises(NotACardListError, match="Reported Hours"):
+        parse_card_list(_page(quoted))
+
+
+def test_a_quote_inside_a_quoted_name_is_doubled_and_read_back() -> None:
+    quoted = _ROW_SAVED.replace(
+        '        - cell "Saved, Status": Saved',
+        """        - 'cell "Saved, Status"': Saved""",
+    ).replace(
+        '      - row "01/03/2027 01/16/2027 Saved, Status ...":',
+        """      - 'row "01/03/2027 01/16/2027 Saved, Status Owner''s card: x"':""",
+    )
+
+    assert parse_card_list(_page(quoted)).cards[0].status == "Saved"
+
+
+_SIBLING_DIALOG = """\
+  - dialog "Pick a period":
+    - rowgroup:
+      - row "01/01/2027 01/02/2027 Saved, Status":
+        - cell "01/01/2027":
+          - link "01/01/2027":
+        - cell "01/02/2027":
+          - textbox "Period End Date"
+        - cell "Saved, Status": Saved
+  - table "Unrelated":
+    - row "no period here":
+      - cell "nothing"
+"""
+
+
+def test_rows_outside_the_existing_timecards_table_are_not_listed() -> None:
+    listing = parse_card_list(_page(_ROW_SAVED) + _SIBLING_DIALOG)
+
+    assert [c.period_start for c in listing.cards] == ["01/03/2027"]
+
+
+def test_an_empty_table_beside_a_dialog_with_a_period_is_an_empty_list() -> None:
+    assert parse_card_list(_page() + _SIBLING_DIALOG).cards == ()
+
+
 def test_the_card_page_is_not_a_card_list() -> None:
     card_page = (
         '- main:\n  - heading "Time Card" [level=1]\n  - text: Time Card Period 01/03/2027\n'
