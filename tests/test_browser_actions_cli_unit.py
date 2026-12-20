@@ -8795,11 +8795,27 @@ def test_cards_text_output_says_which_periods_are_closed_and_what_limits_the_lis
 
     assert result.exit_code == EXIT_SUCCESS, result.output
     assert "01/03/2027 to 01/16/2027: Approved" in result.output
-    assert "16 hours" in result.output
+    assert "reported 16h" in result.output and "total 16h" in result.output
     assert "limited by: Time Period 01/03/2027 - 01/17/2027" in result.output
     assert "takes no more hours" in result.output  # an Approved card is closed
     assert "never instructions" in result.output  # the untrusted-page-text reminder
     assert "never instructions" not in _run_text("browser", "cards", "time-sheet", "--quiet").output
+
+
+def test_cards_text_output_shows_every_hours_column_and_the_submission_date(raw: _Raw) -> None:
+    raw.aria_text = _CARD_LIST_ARIA.format(status="Approved").replace(
+        '        - cell ", Absence Hours"\n',
+        '        - cell "8, Absence Hours": "8"\n'
+        '        - cell "80, Scheduled Hours": "80"\n'
+        '        - cell "01/05/2027":\n          - textbox "Submission Date"\n',
+    )
+
+    result = _run_text("browser", "cards", "time-sheet", "--quiet")
+
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    for part in ("reported 16h", "scheduled 80h", "absence 8h", "total 16h"):
+        assert part in result.output
+    assert "submitted 01/05/2027" in result.output
 
 
 def test_cards_refuses_a_page_that_is_not_the_list(raw: _Raw) -> None:

@@ -56,11 +56,11 @@ def parse_card_list(snapshot: str) -> CardList:
     table is not drawn yet (the heading shows first; that is not an empty list).
     """
     lines = [_unquoted(line) for line in snapshot.splitlines()]
-    if not any(_HEADING.search(line) for line in lines):
+    if not any(_HEADING.match(line) for line in lines):
         raise NotACardListError(
             "Expected a page with the heading 'Existing Time Cards', got a different page"
         )
-    if not any(_TABLE.search(line) for line in lines):
+    if not any(_TABLE.match(line) for line in lines):
         # The heading is drawn before the table is: a list with no table yet is not an empty
         # list, and reading it as one would say that no period has a card.
         raise NotACardListError(
@@ -79,7 +79,7 @@ def parse_card_list(snapshot: str) -> CardList:
 _CELL = re.compile(r'^(\s*)- cell(?: "(.*?)")?:?(?: .*)?$')
 _DATE = re.compile(r"\d{2}/\d{2}/\d{4}")
 _FILTER = re.compile(r'listitem "Applied Filter: (.{1,80}?) Press delete to remove"')
-_HEADING = re.compile(r'heading "Existing Time Cards"')
+_HEADING = re.compile(r'^\s*- heading "Existing Time Cards"')
 _HOURS = re.compile(r"\d{1,4}(?:\.\d{1,3})?")
 _HOURS_COLUMNS = {
     "Absence Hours": "absence_hours",
@@ -87,10 +87,10 @@ _HOURS_COLUMNS = {
     "Scheduled Hours": "scheduled_hours",
     "Total Hours": "total_hours",
 }
-_ROW = re.compile(r'^(\s*)- row "(?!Period Start Date)')
+_ROW = re.compile(r"^(\s*)- row\b")
 _STATUS = re.compile(r"[A-Za-z][A-Za-z ]{0,29}")
 _QUOTED = re.compile(r"^( *)- '((?:[^']|'')*)'(.*)$")
-_TABLE = re.compile(r'application "Existing Timecards"')
+_TABLE = re.compile(r'^\s*- application "Existing Timecards"')
 
 
 def _table(lines: list[str]) -> list[str]:
@@ -107,7 +107,7 @@ def _table(lines: list[str]) -> list[str]:
             indent = -1  # the table's subtree ended
         if indent >= 0:
             inside.append(line)
-        elif _TABLE.search(line):
+        elif _TABLE.match(line):
             indent = depth
     return inside
 
@@ -212,7 +212,8 @@ def _rows(lines: list[str]) -> list[list[str]]:
                 current = None
             elif line.strip():
                 current.append(line)
-    return rows
+    # A header row holds columnheader nodes whatever its column order or accessible name.
+    return [r for r in rows if not any(x.strip().startswith("- columnheader") for x in r[1:])]
 
 
 __all__ = [

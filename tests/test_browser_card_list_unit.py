@@ -182,6 +182,24 @@ def test_an_empty_table_beside_a_dialog_with_a_period_is_an_empty_list() -> None
     assert parse_card_list(_page() + _SIBLING_DIALOG).cards == ()
 
 
+def test_page_text_that_only_mentions_the_heading_and_table_is_not_a_list() -> None:
+    # Ordinary text must not satisfy the page-identity checks: they need real nodes.
+    text_only = '- text: heading "Existing Time Cards" application "Existing Timecards"\n'
+
+    with pytest.raises(NotACardListError, match="Existing Time Cards"):
+        parse_card_list(text_only)
+
+
+def test_the_header_row_is_recognised_by_its_column_headers_not_its_first_name() -> None:
+    other_header = _TABLE_HEAD.replace(
+        'row "Period Start Date Period End Date Status Reported Hours"',
+        'row "Select Status Period Start Date"',
+    )
+    page = _HEAD + _CHIP + other_header + _ROW_SAVED
+
+    assert [c.period_start for c in parse_card_list(page).cards] == ["01/03/2027"]
+
+
 def test_the_card_page_is_not_a_card_list() -> None:
     card_page = (
         '- main:\n  - heading "Time Card" [level=1]\n  - text: Time Card Period 01/03/2027\n'

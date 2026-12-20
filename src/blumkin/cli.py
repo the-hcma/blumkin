@@ -5812,8 +5812,20 @@ def browser_cards(ctx: click.Context, task: str, quiet: bool, as_json_flag: bool
     lines = [f"{task}: {len(cards)} time card(s) listed"]
     for card in cards:
         status = sanitize_terminal(card["status"])
-        hours = f", {card['total_hours']:g} hours" if card["total_hours"] is not None else ""
-        lines.append(f"  {card['period_start']} to {card['period_end']}: {status}{hours}")
+        parts = [
+            f"{label} {card[key]:g}h"
+            for label, key in (
+                ("reported", "reported_hours"),
+                ("scheduled", "scheduled_hours"),
+                ("absence", "absence_hours"),
+                ("total", "total_hours"),
+            )
+            if card.get(key) is not None
+        ]
+        if card.get("submitted_on"):
+            parts.append(f"submitted {card['submitted_on']}")
+        detail = f", {', '.join(parts)}" if parts else ""
+        lines.append(f"  {card['period_start']} to {card['period_end']}: {status}{detail}")
         if status in _CLOSED_CARD_STATUSES:
             lines.append(f"    a {status} card takes no more hours: enter nothing for it")
     if payload["filters"]:
