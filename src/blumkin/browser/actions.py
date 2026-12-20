@@ -890,14 +890,19 @@ def sign_in_deadline_s(wait_s: float) -> float:
 
 
 def _deadline_error(
-    driver: GuardedDriver, total: float, retry: str, *, started_page: str
+    driver: GuardedDriver, total: float | None, retry: str, *, started_page: str
 ) -> GotoDeadlineError:
-    """The error for a command that ran out of time: where the browser is, and what to run."""
+    """The error for a command that ran out of time: where the browser is, and what to run.
+
+    `total` is the command's own limit, or None when a single call's bound ran out first: no
+    limit is named then, because the time that passed is not one.
+    """
+    limit = f" within {total:g} seconds" if total is not None else ""
     parts = urlsplit(driver.url)
     host = parts.hostname or "" if parts.scheme in ("http", "https") else ""
     where = f"on {host}" if host else f"on 'no host' ({_hostless_kind(parts.scheme)})"
     return GotoDeadlineError(
-        f"Expected to finish the {started_page} within {total:g} seconds, got no answer from "
+        f"Expected to finish the {started_page}{limit}, got no answer from "
         f"the page; the action may or may not have happened. The browser is {where}; it may "
         f"still be moving through a sign-in redirect, so wait a few seconds and run `{retry}` "
         "again, and if it is on a sign-in page, sign in by hand first"
@@ -1182,11 +1187,11 @@ def sign_in_task(
             abandon(driver)
             # A call's own bound (the click) can run out before the whole command's: the
             # sign-in cannot go on either way, so both end with where the browser is and the
-            # command to run again, and the time named is the one that actually ran out.
+            # command to run again; the limit is named only when it is the whole command's.
             ran = time.monotonic() - started
             raise _deadline_error(
                 driver,
-                total if ran >= total else ran,
+                total if ran >= total else None,
                 f"blumkin browser sign-in {task}",
                 started_page="sign-in",
             ) from exc

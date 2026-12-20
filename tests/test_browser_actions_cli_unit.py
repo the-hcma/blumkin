@@ -4082,6 +4082,7 @@ def test_a_calls_own_bound_running_out_first_still_says_where_the_browser_is(
     assert "The browser is on login.microsoftonline.com" in message
     assert "run `blumkin browser sign-in expense-report` again" in message
     assert "ada@example.com" not in message
+    assert " within " not in message  # no limit is named: the elapsed time is not one
     assert raw.abandoned == 1
 
 
@@ -4126,7 +4127,9 @@ def test_a_title_read_that_expires_on_a_refusal_ends_with_the_sign_in_retry_guid
             deadline_s=120.0,
         )  # fmt: skip
 
-    assert "run `blumkin browser sign-in expense-report` again" in str(excinfo.value)
+    message = str(excinfo.value)
+    assert "run `blumkin browser sign-in expense-report` again" in message
+    assert " within " not in message
     assert raw.abandoned == 1
 
 
