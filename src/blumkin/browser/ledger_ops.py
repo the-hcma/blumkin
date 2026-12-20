@@ -24,7 +24,7 @@ from blumkin.browser.cdp import (
     CellEditedError,
     CellNotCommittedError,
 )
-from blumkin.browser.flow_params import validate_cell_values, validate_params
+from blumkin.browser.flow_params import validate_bindings, validate_cell_values, validate_params
 from blumkin.browser.guard import SubmitBlockedError
 from blumkin.browser.handoff import HandoffResult
 from blumkin.browser.ledger import (
@@ -404,6 +404,7 @@ def _refuse_by_request(
             "Expected an item that an earlier run staged to resume from a later step, got "
             f"{'none' if existing is None else 'a failed one'}; run the flow from step 1"
         )
+    validate_bindings(flow, values or {}, start_at)
     return start_at
 
 
@@ -1093,15 +1094,25 @@ def _default_run_step(task: str, site: SiteModel | None = None) -> StepRunner:
                 field_role = None
                 if step.nth is not None:
                     recorded = False
-            actions.upload_task(
+            uploaded = actions.upload_task(
                 config,
                 task,
                 label,
                 target,
+                # The path always comes from a supplied value (a bound parameter, or `path` or
+                # `file`), which is the user's data: refusals never name the file.
+                private=True,
                 settle=False,
                 nth=step.nth,
                 **_field_kw(field_role, recorded),
             )
+            if isinstance(uploaded, Mapping) and uploaded.get("attached") is False:
+                # The file was set on the input, so the step was made, but the page does not
+                # hold it (the input holds another file, or the name is nowhere on the page). A
+                # form that takes the file and re-renders reads as None, not False. A form may have
+                # posted the file already, so the run does not repeat the step: the item stays
+                # staged and the person looks at the page (None, the page cannot say, goes on).
+                raise StepConditionError("the page shows no attached file after the upload step")
             return
         if action in {"expect", "check", "landmark"}:
             return

@@ -643,7 +643,9 @@ def test_an_upload_step_whose_control_is_recorded_as_a_button_finds_the_input_by
 
     # No role (a file input is not a button), but the recorded name is matched whole: it is the
     # input's whole label, and the hidden text boxes beside it only contain it.
-    assert seen == [{"label": "Save Draft", "exact": True, "settle": False, "nth": None}]
+    assert seen == [
+        {"label": "Save Draft", "exact": True, "private": True, "settle": False, "nth": None}
+    ]
 
 
 def test_an_upload_step_recorded_by_its_label_keeps_the_whole_name_match(
@@ -663,7 +665,9 @@ def test_an_upload_step_recorded_by_its_label_keeps_the_whole_name_match(
 
     run(FlowStep(action="upload", control="save", expect=None, page="draft", bind="f"), {"f": "r"})
 
-    assert seen == [{"label": "Receipt", "exact": True, "settle": False, "nth": None}]
+    assert seen == [
+        {"label": "Receipt", "exact": True, "private": True, "settle": False, "nth": None}
+    ]
 
 
 # ------------------------------------------------------------------ model flows (#695)
@@ -779,6 +783,83 @@ def test_a_button_recorded_upload_that_pins_nth_keeps_counting_every_substring_m
     run(FlowStep(action="upload", control="save", expect=None, page="draft", bind="f"), {"f": "r"})
 
     assert seen == [
-        {"label": "Save Draft", "settle": False, "nth": 2},
-        {"label": "Save Draft", "exact": True, "settle": False, "nth": None},
+        {"label": "Save Draft", "private": True, "settle": False, "nth": 2},
+        {"label": "Save Draft", "exact": True, "private": True, "settle": False, "nth": None},
     ]
+
+
+def _upload_runner(monkeypatch: pytest.MonkeyPatch, result: Any, seen: list[dict[str, Any]]) -> Any:
+    from blumkin.browser import actions, ledger_ops
+
+    def fake(c: Any, t: Any, label: Any, path: Any, **k: Any) -> Any:
+        seen.append({"label": label, **k})
+        return result
+
+    monkeypatch.setattr(actions, "upload_task", fake)
+    return ledger_ops._default_run_step("expense-report", _two_page_model())
+
+
+def _upload_step(**kw: Any) -> Any:
+    from blumkin.browser.model import FlowStep
+
+    return FlowStep(action="upload", control="save", expect=None, page="draft", **kw)
+
+
+@pytest.mark.parametrize("persisted", ["missing", "shown"])
+def test_an_upload_that_shows_no_attached_file_is_a_step_that_was_made_but_failed_its_condition(
+    monkeypatch: pytest.MonkeyPatch, persisted: str
+) -> None:
+    from blumkin.browser.ledger_ops import StepConditionError, StepNotMadeError
+
+    # `shown` with `attached=False` is an input that holds another file while the name appears
+    # elsewhere on the page: a known mismatch, so it stops like a missing file.
+    run = _upload_runner(monkeypatch, {"attached": False, "persisted": persisted}, [])
+
+    with pytest.raises(StepConditionError, match="no attached file") as excinfo:
+        run(_upload_step(bind="f"), {"f": "r"})
+
+    assert not isinstance(excinfo.value, StepNotMadeError)  # the step is not repeated
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"attached": True},
+        {"attached": None},
+        {},
+        None,
+        # the form took the file and emptied the input, and the row now shows its name
+        {"attached": None, "persisted": "shown"},
+    ],
+)
+def test_an_upload_that_is_attached_or_cannot_say_goes_on(
+    monkeypatch: pytest.MonkeyPatch, payload: Any
+) -> None:
+    run = _upload_runner(monkeypatch, payload, [])
+
+    run(_upload_step(bind="f"), {"f": "r"})  # does not raise
+
+
+def test_every_flow_upload_is_private_whether_bound_or_read_from_path_or_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[dict[str, Any]] = []
+    run = _upload_runner(monkeypatch, {"attached": True}, seen)
+
+    run(_upload_step(bind="f"), {"f": "r"})
+    run(_upload_step(), {"path": "r"})
+    run(_upload_step(), {"file": "r"})
+
+    assert [entry["private"] for entry in seen] == [True, True, True]
+
+
+@pytest.mark.parametrize("persisted", ["missing", "input", "unknown"])
+def test_an_upload_the_page_neither_holds_nor_shows_is_a_failed_condition(
+    monkeypatch: pytest.MonkeyPatch, persisted: str
+) -> None:
+    from blumkin.browser.ledger_ops import StepConditionError
+
+    run = _upload_runner(monkeypatch, {"attached": False, "persisted": persisted}, [])
+
+    with pytest.raises(StepConditionError):
+        run(_upload_step(bind="f"), {"f": "r"})

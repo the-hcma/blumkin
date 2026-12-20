@@ -50,7 +50,7 @@ def _model(task: str = "expense-report", *, version: int = 1) -> SiteModel:
                 name="add-line",
                 steps=(
                     FlowStep(action="click", control="Add line", expect=None, page="form"),
-                    FlowStep(action="fill", control="Amount", expect=None, page="form"),
+                    FlowStep(action="fill", control="Amount", expect=None, page="form", value="8"),
                 ),
             ),
         ),
@@ -479,7 +479,7 @@ def _handoff_model() -> SiteModel:
                 instruction="Click OK in the attachments dialog, then Save.",
                 page=None,
             ),
-            FlowStep(action="fill", control="Amount", expect=None, page="form"),
+            FlowStep(action="fill", control="Amount", expect=None, page="form", value="8"),
         ),
     )
     return dataclasses.replace(base, flows=(flow,))
@@ -2334,3 +2334,78 @@ def test_a_failing_read_back_does_not_replace_the_real_error(
     assert result.stopped == "error" and result.stopped_item == "a"
     assert "the page broke" in (result.error or "") and result.stopped_state is None
     assert result.not_run == ("b",)
+
+
+def test_apply_refuses_a_missing_binding_before_staging_or_touching_the_browser(
+    tmp_path: Path,
+) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    flow = dataclasses.replace(
+        _model().flows[0],
+        steps=(
+            FlowStep(action="click", control="Add line", expect=None, page="form"),
+            FlowStep(action="fill", control="Amount", expect=None, page="form"),
+        ),
+    )
+    ran: list[str] = []
+
+    with pytest.raises(LedgerError, match=r"Amount \(step 2\)"):
+        apply_item(
+            tmp_path, "expense-report", "trip-1", ItemKind.DAY, "a", flow_name="add-line",
+            model=dataclasses.replace(_model(), flows=(flow,)),
+            run_step=lambda s, v: ran.append(s.action),
+        )  # fmt: skip
+
+    assert ran == [] and instance_status_items(tmp_path) == []
+
+
+def test_a_resumed_run_is_not_held_to_the_bindings_of_the_steps_it_skips(tmp_path: Path) -> None:
+    _leave_item_paused(tmp_path)  # paused at step 2 of 'attach'; its fill (step 3) has a value
+    model = _handoff_model()
+    flow = dataclasses.replace(
+        model.flows[0],
+        steps=(
+            dataclasses.replace(model.flows[0].steps[0], action="fill", control="Gone"),
+            *model.flows[0].steps[1:],
+        ),
+    )
+    ran: list[str] = []
+
+    result = apply_item(
+        tmp_path, "expense-report", "trip-1", ItemKind.DAY, "b", flow_name="attach",
+        model=dataclasses.replace(model, flows=(flow,)), start_at=3,
+        run_step=lambda s, v: ran.append(s.action),
+    )  # fmt: skip
+
+    assert result.item.state is ItemState.FILLED and ran == ["fill"]
+
+
+def test_an_upload_that_is_not_attached_leaves_the_item_staged_and_resumes_after_it(
+    tmp_path: Path,
+) -> None:
+    from blumkin.browser.ledger import instance_status
+    from blumkin.browser.ledger_ops import StepConditionError
+
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    base = _model()
+    flow = Flow(
+        name="up",
+        steps=(
+            FlowStep(action="click", control="Add line", expect=None, page="form"),
+            FlowStep(action="upload", control="Add line", expect=None, page="form"),
+        ),
+    )
+
+    def run(step: Any, values: Any) -> None:
+        if step.action == "upload":
+            raise StepConditionError("the page shows no attached file after the upload step")
+
+    with pytest.raises(StepConditionError, match="--from-step 3"):
+        apply_item(
+            tmp_path, "expense-report", "trip-1", ItemKind.RECEIPT, "r1", flow_name="up",
+            sha256="ab" * 32, values={"path": "receipt.pdf"},
+            model=dataclasses.replace(base, flows=(flow,)), run_step=run,
+        )  # fmt: skip
+
+    (held,) = instance_status(tmp_path, "expense-report", "trip-1").items
+    assert held.state is ItemState.STAGED and (held.resume_flow, held.resume_step) == ("up", 3)

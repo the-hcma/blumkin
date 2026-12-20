@@ -47,9 +47,11 @@ from blumkin.browser.cdp import (
     INSPECT_ROLES,
     SETTLE_EXPECT_WAIT_S,
     STUCK_BUDGET_S,
+    AmbiguousFieldError,
     BrowserActionError,
     DeadlineExpired,
     FieldTarget,
+    MissingFieldError,
     PageText,
     RequestEntry,
     UploadObservation,
@@ -2185,6 +2187,18 @@ def upload_task(
         _refuse_frame_write(config, task, driver, target)
         try:
             seen = driver.upload(label, resolved, target)
+        except AmbiguousFieldError:
+            if not private:
+                raise
+            # The message lists the matching fields by their page-supplied names, which can be
+            # the file's name: a private upload keeps the kind and the advice, not the names.
+            raise AmbiguousFieldError(
+                f"Expected one field labelled {label!r}, got several; narrow it with --exact, "
+                "--role or --nth"
+            ) from None
+        except MissingFieldError:
+            # It names only the label and two counts, never the file.
+            raise
         except BrowserActionError as exc:
             if not private:
                 raise
@@ -2200,17 +2214,17 @@ def upload_task(
         # are unknown (None), not a match or a miss.
         capped = len(intended) >= 100 or any(len(name) >= 100 for name in seen.files)
         unread = not seen.files and seen.persisted == "unknown"
-        if seen.holds_intended is not None:  # the raw names were compared, exactly
+        if seen.persisted == "shown" and not seen.files:
+            # The form took the file and emptied the input (or replaced it), and the page shows
+            # the file's name instead (Oracle's attachments row): nothing the input held can say
+            # it is the file that was set, so it is neither attached nor missing (#1044).
+            payload["attached"] = None
+        elif seen.holds_intended is not None:  # the raw names were compared, exactly
             payload["attached"] = seen.holds_intended
         elif seen.persisted == "missing" and not seen.files:
             # The input was replaced and the name is nowhere on the page: not attached, whatever
             # the length of the name (nothing was held, so no capped name is being compared).
             payload["attached"] = False
-        elif seen.persisted == "shown" and not seen.files:
-            # The form replaced the input (Oracle's attachments row shows the file's name
-            # instead): the page shows the name, but nothing the input held can say it is the
-            # file that was set, so it is neither attached nor missing (#1044).
-            payload["attached"] = None
         else:
             payload["attached"] = None if capped or unread else intended in held
         if not private:

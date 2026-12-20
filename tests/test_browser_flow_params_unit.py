@@ -180,7 +180,7 @@ def test_the_default_runner_fills_and_uploads_the_bound_values(
     monkeypatch.setattr(
         actions,
         "upload_task",
-        lambda config, task, label, path, settle=True, nth=None: calls.append(
+        lambda config, task, label, path, settle=True, nth=None, private=False: calls.append(
             ("upload", (label, path))
         ),
     )
@@ -291,7 +291,9 @@ def test_a_bound_file_is_uploaded_as_the_same_absolute_path_that_was_validated(
     monkeypatch.setattr(
         actions,
         "upload_task",
-        lambda config, task, label, path, settle=True, nth=None: uploaded.append(path),
+        lambda config, task, label, path, settle=True, nth=None, private=False: uploaded.append(
+            path
+        ),
     )
     monkeypatch.setattr(
         "blumkin.config.load_browser_setup", lambda: BrowserSetup.__new__(BrowserSetup)
@@ -323,7 +325,9 @@ def test_a_bound_file_through_a_folder_link_and_dotdot_is_the_one_that_was_valid
     monkeypatch.setattr(
         actions,
         "upload_task",
-        lambda config, task, label, path, settle=True, nth=None: uploaded.append(path),
+        lambda config, task, label, path, settle=True, nth=None, private=False: uploaded.append(
+            path
+        ),
     )
     monkeypatch.setattr(
         "blumkin.config.load_browser_setup", lambda: BrowserSetup.__new__(BrowserSetup)
@@ -336,3 +340,146 @@ def test_a_bound_file_through_a_folder_link_and_dotdot_is_the_one_that_was_valid
 
     assert uploaded[0].is_absolute()
     assert uploaded[0].resolve() == (tmp_path / "actual" / "receipt.pdf").resolve()
+
+
+def _flow_of(*steps: Any, name: str = "f") -> Any:
+    from blumkin.browser.model import Flow
+
+    return Flow(name=name, steps=tuple(steps))
+
+
+def _step(action: str, **kw: Any) -> Any:
+    from blumkin.browser.model import FlowStep
+
+    return FlowStep(action=action, control=kw.pop("control", "C"), expect=None, page="p", **kw)
+
+
+def test_a_missing_binding_for_a_step_that_will_run_is_named_before_anything_runs() -> None:
+    from blumkin.browser.flow_params import validate_bindings
+
+    flow = _flow_of(_step("click"), _step("fill", control="Amount"))
+
+    with pytest.raises(LedgerError, match=r"Amount \(step 2\)"):
+        validate_bindings(flow, {})
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        _step("fill", control="Amount", value="8"),  # a literal needs no value
+        _step("fill", control="Amount", bind="amt"),
+        _step("select", bind="opt", control="Type"),
+        _step("select", value="Meals", control="Type"),
+        _step("pick", value="Row 1"),
+        _step("cell", row="1", column="2", value="8"),
+        _step("cell", row="$r", column="$c", bind="h"),
+        _step("upload", bind="f"),
+        _step("click"),
+    ],
+)
+def test_a_step_with_what_it_needs_passes(step: Any) -> None:
+    from blumkin.browser.flow_params import validate_bindings
+
+    supplied = {"amt": "8", "opt": "Meals", "r": "1", "c": "2", "h": "8", "f": "x", "path": "x"}
+
+    validate_bindings(_flow_of(step), supplied)
+
+
+@pytest.mark.parametrize(
+    ("step", "name"),
+    [
+        (_step("fill", control="Amount", bind="amt"), "amt"),
+        (_step("select", bind="opt", control="Type"), "opt"),
+        (_step("pick", bind="row"), "row"),
+        (_step("cell", row="$r", column="2", value="8"), "r"),
+        (_step("cell", row="1", column="$c", value="8"), "c"),
+        (_step("cell", row="1", column="2", bind="h"), "h"),
+        (_step("upload", bind="f"), "f"),
+        (_step("upload"), "path"),
+    ],
+)
+def test_each_action_names_the_binding_it_reads(step: Any, name: str) -> None:
+    from blumkin.browser.flow_params import validate_bindings
+
+    with pytest.raises(LedgerError, match=rf"{name} \(step 1\)"):
+        validate_bindings(_flow_of(step), {})
+
+
+def test_the_item_binding_and_an_escaped_cell_reference_need_no_value() -> None:
+    from blumkin.browser.flow_params import validate_bindings
+
+    flow = _flow_of(
+        _step("fill", control="item"),  # the run supplies `item` itself
+        _step("cell", row="$$header", column="1", value="8"),  # `$$x` is the literal `$x`
+    )
+
+    validate_bindings(flow, {})
+
+
+def test_steps_before_the_resume_step_are_not_held_to_their_bindings() -> None:
+    from blumkin.browser.flow_params import validate_bindings
+
+    flow = _flow_of(_step("fill", control="Amount"), _step("click"))
+
+    validate_bindings(flow, {}, start_at=2)
+    with pytest.raises(LedgerError, match=r"Amount \(step 1\)"):
+        validate_bindings(flow, {}, start_at=1)
+
+
+def test_the_error_names_bindings_and_never_shows_a_value() -> None:
+    from blumkin.browser.flow_params import validate_bindings
+
+    flow = _flow_of(_step("fill", control="Amount"), _step("fill", control="Merchant"))
+
+    with pytest.raises(LedgerError) as excinfo:
+        validate_bindings(flow, {"Other": "SECRET-VALUE"})
+
+    assert "SECRET-VALUE" not in str(excinfo.value)
+    assert "Amount (step 1)" in str(excinfo.value) and "Merchant (step 2)" in str(excinfo.value)
+
+
+def test_verify_and_goto_name_the_bindings_they_read() -> None:
+    from blumkin.browser.flow_params import validate_bindings
+
+    with pytest.raises(LedgerError, match=r"Amount \(step 1\)"):
+        validate_bindings(_flow_of(_step("verify", control="Amount")), {})
+    with pytest.raises(LedgerError, match=r"amt \(step 1\)"):
+        validate_bindings(_flow_of(_step("verify", control="Amount", bind="amt")), {})
+    with pytest.raises(LedgerError, match=r"url \(step 1\)"):
+        validate_bindings(_flow_of(_step("goto")), {})
+
+    validate_bindings(_flow_of(_step("verify", control="Amount")), {"Amount": "8"})
+    validate_bindings(_flow_of(_step("goto")), {"page_url": "https://x.example"})
+    validate_bindings(_flow_of(_step("goto")), {"url": "https://x.example"})
+
+
+@pytest.mark.parametrize(
+    ("step", "values", "name"),
+    [
+        (_step("select", bind="opt", control="Type"), {"opt": ""}, "opt"),
+        (_step("pick", bind="row"), {"row": ""}, "row"),
+        (_step("goto"), {"url": ""}, "url"),
+        (_step("goto"), {"url": "", "page_url": ""}, "url"),
+        (_step("upload", bind="f"), {"f": ""}, "f"),
+        (_step("upload"), {"path": ""}, "path"),
+        (_step("upload"), {"path": "", "file": ""}, "path"),
+    ],
+)
+def test_an_empty_value_is_missing_for_the_actions_that_refuse_one(
+    step: Any, values: dict[str, str], name: str
+) -> None:
+    from blumkin.browser.flow_params import validate_bindings
+
+    with pytest.raises(LedgerError, match=rf"{name} \(step 1\)"):
+        validate_bindings(_flow_of(step), values)
+
+
+def test_an_empty_value_is_fine_where_the_step_clears_the_field_and_one_alternative_is_enough() -> (
+    None
+):
+    from blumkin.browser.flow_params import validate_bindings
+
+    validate_bindings(_flow_of(_step("fill", control="Amount")), {"Amount": ""})
+    validate_bindings(_flow_of(_step("cell", row="1", column="2", bind="h")), {"h": ""})
+    validate_bindings(_flow_of(_step("goto")), {"url": "", "page_url": "https://x.example"})
+    validate_bindings(_flow_of(_step("upload")), {"path": "", "file": "x"})
