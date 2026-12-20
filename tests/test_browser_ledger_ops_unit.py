@@ -183,6 +183,24 @@ def test_the_step_a_handoff_paused_the_run_at_is_timed_too(
     assert result.as_dict()["timing"]["total_seconds"] == 4.0
 
 
+def test_short_steps_are_not_rounded_away_before_they_are_summed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    now = _clocked(monkeypatch)
+
+    def run(step: Any, values: Any) -> None:
+        now[0] += 0.004
+
+    result = apply_item(
+        tmp_path, "expense-report", "trip-1", ItemKind.DAY, "2026-10-01",
+        flow_name="add-line", values={"Amount": "8"}, model=_model(), run_step=run,
+    )  # fmt: skip
+
+    assert all(0.003 < seconds < 0.005 for _, _, seconds in result.timing)
+    assert result.as_dict()["timing"]["total_seconds"] == 0.01  # 0.008 rounded once, at the end
+
+
 def test_a_noop_apply_has_no_timing(tmp_path: Path) -> None:
     begin_instance(tmp_path, "expense-report", "trip-1")
     digest = "ab12cd34" * 8
@@ -751,6 +769,7 @@ def test_a_paused_handoff_that_is_neither_done_nor_where_it_starts_pauses_again(
 
     # Still the person's step: it pauses again where it did, not "resume at the handoff".
     assert again.paused is not None and again.paused.resume_from_step == 3
+    assert again.timing == ()  # the handoff did not run: its precondition wait is not a step
     (held,) = instance_status(tmp_path, "expense-report", "trip-1").items
     assert (held.resume_flow, held.resume_step) == ("attach", 3)
 

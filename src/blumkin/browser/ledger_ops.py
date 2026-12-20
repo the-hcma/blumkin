@@ -89,7 +89,7 @@ class ApplyResult:
         if self.timing:
             payload["timing"] = {
                 "steps": [
-                    {"action": action, "seconds": seconds, "step": number}
+                    {"action": action, "seconds": round(seconds, 2), "step": number}
                     for number, action, seconds in self.timing
                 ],
                 "total_seconds": round(sum(seconds for _, _, seconds in self.timing), 2),
@@ -317,13 +317,15 @@ def apply_item(
                 finally:
                     # Timed even when it pauses the run (a handoff). A step that raises ends the
                     # run with the error, which carries no timing: that is not reported (#1045).
-                    timing.append((number, step.action, round(time.monotonic() - began, 2)))
+                    timing.append((number, step.action, time.monotonic() - began))
                 if isinstance(outcome, str):
                     matched.append(outcome)
             except StepNotMadeError as stopped:
                 if outstanding:
                     # The paused handoff is looked at again and is neither done nor where it
-                    # starts: it is still the person's, so it pauses again where it did.
+                    # starts: it is still the person's, so it pauses again where it did. It did
+                    # not run, so the wait for its precondition is not timed as a step.
+                    timing.pop()
                     return paused_at(number, step.instruction or "Finish this step by hand.")
                 # Nothing was done by this step, so the way on is this same step once the page
                 # (or the field) is as the plan expects; the item is not marked failed.
