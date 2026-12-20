@@ -59,6 +59,11 @@ _INSTRUCTION_NOTE = (
 )
 #: How long a step's `starts_on` heading is waited for before the run stops without the step.
 _STARTS_ON_WAIT_S = 10.0
+#: How long a `handoff` step that states a heading looks for it before it pauses: the step before
+#: it (a save) may have only just been made, and a page still moving is not a page that waits for
+#: the person. A save that opened a dialog only they may answer never shows the heading, so that
+#: pause costs this long and no more.
+_HANDOFF_LOOK_S = 6.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -881,7 +886,7 @@ def _default_run_step(task: str, site: SiteModel | None = None) -> StepRunner:
             if step.expect_heading:
                 try:
                     done = actions.heading_task(
-                        config, task, step.expect_heading, wait_s=0.0, what="handoff"
+                        config, task, step.expect_heading, wait_s=_HANDOFF_LOOK_S, what="handoff"
                     )
                 except BrowserActionError, BrowserAttachError:
                     done = {}  # the page is somewhere else: the human has not finished
