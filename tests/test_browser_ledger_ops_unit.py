@@ -2307,3 +2307,30 @@ def test_an_error_before_the_item_was_staged_has_no_state(tmp_path: Path) -> Non
 
     assert result.stopped == "error" and result.stopped_state is None
     assert "stopped_state" not in result.as_dict()
+
+
+def test_a_failing_read_back_does_not_replace_the_real_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import blumkin.browser.ledger_ops as ops
+
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    real = ops.instance_status
+    failed = [False]
+
+    def flaky(*args: Any, **kwargs: Any) -> Any:
+        if failed[0]:  # the read-back after the step failed cannot read the journal
+            raise OSError("the journal is unreadable")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(ops, "instance_status", flaky)
+
+    def run(step: Any, values: Any) -> None:
+        failed[0] = True
+        raise RuntimeError("the page broke")
+
+    result = _batch(tmp_path, [BatchEntry("a"), BatchEntry("b")], run)
+
+    assert result.stopped == "error" and result.stopped_item == "a"
+    assert "the page broke" in (result.error or "") and result.stopped_state is None
+    assert result.not_run == ("b",)

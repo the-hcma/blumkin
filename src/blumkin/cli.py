@@ -4862,9 +4862,8 @@ def browser_ledger_apply_batch(
         if not payload["ok"]:
             raise SystemExit(EXIT_OTHER)
         return
-    count = len(payload["items"]) + (1 if payload.get("stopped_state") else 0)
-    seconds = payload["total_seconds"]
-    lines = [f"{task}/{instance}: {count} {kind} item(s) run in {seconds:g}s"]
+    count, seconds = len(payload["items"]), payload["total_seconds"]
+    lines = [f"{task}/{instance}: {count} {kind} item(s) finished in {seconds:g}s"]
     for entry in payload["items"]:
         item = entry["item"]
         noop = " (already verified)" if entry["noop"] else ""

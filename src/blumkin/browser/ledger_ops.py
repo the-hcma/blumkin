@@ -239,7 +239,9 @@ def apply_batch(
         except Exception as exc:  # noqa: BLE001 - the batch reports it and stops
             # `apply_item` may have staged the item and run steps before it failed: what the
             # ledger holds for it is the truth, and the report says so.
-            left = _find(instance_status(config_dir, task, instance), kind, entry.item)
+            left = None
+            with contextlib.suppress(Exception):  # the read-back must not replace the real error
+                left = _find(instance_status(config_dir, task, instance), kind, entry.item)
             return BatchResult(
                 done=tuple(done),
                 stopped="error",

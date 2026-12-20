@@ -780,7 +780,7 @@ def test_apply_batch_text_output_names_the_pause_and_the_items_not_run(
         "--flow", "attach",
     )  # fmt: skip
 
-    assert "1 receipt item(s) run in 4.5s" in result.output
+    assert "1 receipt item(s) finished in 4.5s" in result.output
     assert "paused at step 2: Click OK." in result.output
     assert "--from-step 3" in result.output
     assert "not run: b, c" in result.output
@@ -934,5 +934,5 @@ def test_apply_batch_counts_and_names_the_item_an_error_failed_at(
         "--flow", "fill-day",
     )  # fmt: skip
 
-    assert "1 day item(s) run" in result.output
+    assert "0 day item(s) finished" in result.output  # only items the result lists are counted
     assert "stopped at a (failed): BrowserActionError: the page broke" in result.output
