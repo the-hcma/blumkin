@@ -335,6 +335,33 @@ def test_options_are_listed_by_the_name_select_would_match() -> None:
             browser.close()
 
 
+def test_an_option_with_both_labels_is_listed_by_the_name_select_matches() -> None:
+    # `aria-labelledby` comes before `aria-label` in the accessible name, as Playwright's role
+    # lookup (what `select` uses) computes it, so the listing must use the same order (#1070).
+    from playwright.sync_api import sync_playwright
+
+    html = """
+    <label id=l>Code</label>
+    <span id=right hidden>Regular Pay</span>
+    <div role=combobox tabindex=0 aria-labelledby=l aria-controls=lb aria-expanded=false id=cb
+      onclick="document.getElementById('lb').style.display='block'">x</div>
+    <div id=lb role=listbox style="display:none">
+      <div role=option aria-labelledby=right aria-label="Wrong">RP</div>
+      <div role=option aria-label="Holiday">H</div>
+    </div>"""
+    with sync_playwright() as playwright:
+        browser, page, driver = _driver_page(playwright, html)
+        try:
+            listing = driver.list_options("Code")
+            page.evaluate("document.getElementById('lb').style.display = 'block'")
+
+            assert listing.options == ("Regular Pay", "Holiday")
+            for name in listing.options:  # each listed name is one select finds exactly once
+                assert page.get_by_role("option", name=name, exact=True).count() == 1
+        finally:
+            browser.close()
+
+
 def test_a_popup_whose_scrollbar_is_on_a_wrapper_is_read_to_the_end() -> None:
     from playwright.sync_api import sync_playwright
 

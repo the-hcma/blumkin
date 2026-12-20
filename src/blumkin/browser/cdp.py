@@ -4519,13 +4519,14 @@ _MAX_OPTION_SCROLLS = 60
 
 _NATIVE_OPTIONS_JS = "(e) => Array.from(e.options || []).map((o) => o.label || o.text || '')"
 
-#: Each option's accessible name as `select` matches it: its `aria-label`, the text of the
-#: elements it is labelled by, or its own text.
+#: Each option's accessible name as `select` matches it, in the order the accessible name is
+#: computed (and Playwright's role lookup follows): the text of the elements it is labelled by,
+#: then its `aria-label`, then its own text.
 _OPTION_NAMES_JS = (
     "(els) => els.map((e) => { const by = (e.getAttribute('aria-labelledby') || '').split(/\\s+/)"
     ".map((id) => { const n = id ? document.getElementById(id) : null; "
     "return n ? (n.innerText || n.textContent || '') : ''; }).join(' '); "
-    "return (e.getAttribute('aria-label') || by || e.innerText || e.textContent || '')"
+    "return (by || e.getAttribute('aria-label') || e.innerText || e.textContent || '')"
     ".replace(/\\s+/g, ' ').trim(); })"
 )
 

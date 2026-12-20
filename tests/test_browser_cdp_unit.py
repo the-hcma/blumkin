@@ -5833,3 +5833,14 @@ def test_access_blocked_treats_a_page_in_transition_as_not_blocked() -> None:
     pw.page.evaluate = torn_down
 
     assert driver.access_blocked(["login.example.net"]) is False
+
+
+def test_the_option_name_script_reads_aria_labelledby_before_aria_label() -> None:
+    # The accessible-name order `select` matches by (Playwright's role lookup); the real-browser
+    # check of it is in test_browser_options_unit.py, which CI does not run (#1070).
+    from blumkin.browser import cdp
+
+    script = cdp._OPTION_NAMES_JS
+    assert script.index("return (by ||") < script.index(
+        "getAttribute('aria-label')", script.index("return (")
+    )
