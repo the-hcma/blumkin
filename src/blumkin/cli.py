@@ -1296,10 +1296,16 @@ def _browser_fail(
     elif isinstance(exc, (BrowserConfigError, BrowserProfileError)):
         slug, code = "usage_error", EXIT_USAGE
     else:
+        unmapped_extra: dict[str, Any] = {}
         if restart_note:
-            # An error this mapping does not know: classify it as elsewhere, but keep the note.
+            unmapped_extra["browser_args_note"] = restart_note
+        if step_timing:
+            unmapped_extra["timing"] = step_timing
+        if unmapped_extra:
+            # An error this mapping does not know: classify it as elsewhere, but keep the note
+            # and the timing of the steps that ran.
             info = classify_exception(exc)
-            if not as_json:
+            if restart_note and not as_json:
                 click.echo(f"note: {sanitize_terminal(restart_note)}", err=True)
             _emit_error(
                 error=info.slug,
@@ -1308,7 +1314,7 @@ def _browser_fail(
                 hint=info.hint,
                 agent_instructions=info.agent_instructions,
                 retry_after_seconds=info.retry_after_seconds,
-                extra={"browser_args_note": restart_note},
+                extra=unmapped_extra,
             )
             raise SystemExit(info.exit_code) from exc
         _fail(exc, as_json=as_json)

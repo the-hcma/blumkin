@@ -1030,3 +1030,28 @@ def test_apply_batch_text_output_shows_the_timing_of_the_item_an_error_stopped(
 
     assert "stopped at a (failed): BrowserActionError: the page broke" in result.output
     assert "timing: 4.25s (2 fill 4.25s)" in result.output
+
+
+def test_an_unmapped_error_still_carries_the_timing_in_json_and_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A raw error the browser commands do not map (here a RuntimeError) takes the generic path.
+    def fake(config: Any, task: str, instance: str, kind: str, item: str, **kw: Any) -> dict:
+        failure = RuntimeError("the driver fell over")
+        failure.step_timing = {  # type: ignore[attr-defined]
+            "steps": [{"action": "fill", "seconds": 4.25, "step": 2}],
+            "total_seconds": 4.25,
+        }
+        raise failure
+
+    monkeypatch.setattr("blumkin.cli.ledger_apply", fake)
+    args = ("browser", "ledger", "apply", "timesheet", "2026-p21", "receipt", "r1", "--flow", "a")
+
+    as_json = _run(*args)
+    as_text = _text(*args)
+
+    assert as_json.exit_code != EXIT_SUCCESS and as_text.exit_code != EXIT_SUCCESS
+    payload = json.loads(as_json.stderr)
+    assert payload["ok"] is False and payload["timing"]["total_seconds"] == 4.25
+    assert "the driver fell over" in payload["message"]
+    assert "timing: 4.25s (2 fill 4.25s)" in as_text.output
