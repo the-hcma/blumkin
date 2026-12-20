@@ -1180,10 +1180,15 @@ def sign_in_task(
             if not _is_expiry(exc, started, total):
                 raise
             abandon(driver)
-            if time.monotonic() - started < total:
-                raise
+            # A call's own bound (the click) can run out before the whole command's: the
+            # sign-in cannot go on either way, so both end with where the browser is and the
+            # command to run again, and the time named is the one that actually ran out.
+            ran = time.monotonic() - started
             raise _deadline_error(
-                driver, total, f"blumkin browser sign-in {task}", started_page="sign-in"
+                driver,
+                total if ran >= total else ran,
+                f"blumkin browser sign-in {task}",
+                started_page="sign-in",
             ) from exc
 
     def _pick_in_deadline(driver: GuardedDriver) -> dict[str, Any]:

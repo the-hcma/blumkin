@@ -4057,6 +4057,34 @@ def test_a_sign_in_that_hangs_ends_within_its_deadline_and_says_where_the_browse
     assert raw.abandoned == 1  # the connection is not trusted again
 
 
+def test_a_calls_own_bound_running_out_first_still_says_where_the_browser_is(
+    raw: _Raw, _config_dir: Path
+) -> None:
+    from blumkin.browser.actions import GotoDeadlineError, sign_in_task
+    from blumkin.browser.cdp import DeadlineExpired
+    from blumkin.config import load_browser_setup
+
+    _authorize_sign_in(_config_dir)
+    raw.url = "https://login.microsoftonline.com/common/oauth2"
+
+    def call_bound_expires(*_args: Any, **_kwargs: Any) -> Any:
+        raise DeadlineExpired("Expected the click within 30 seconds, got no answer")
+
+    raw.pick_account = call_bound_expires  # type: ignore[method-assign]
+
+    with pytest.raises(GotoDeadlineError) as excinfo:
+        sign_in_task(
+            load_browser_setup(), "expense-report", email="ada@example.com", wait_s=0.0,
+            deadline_s=120.0,
+        )  # fmt: skip
+
+    message = str(excinfo.value)
+    assert "The browser is on login.microsoftonline.com" in message
+    assert "run `blumkin browser sign-in expense-report` again" in message
+    assert "ada@example.com" not in message
+    assert raw.abandoned == 1
+
+
 def test_a_sign_in_refusal_well_within_the_deadline_is_not_taken_for_an_expiry(
     raw: _Raw, _config_dir: Path
 ) -> None:
