@@ -2558,3 +2558,51 @@ def test_a_ledger_write_that_fails_after_every_step_ran_still_reports_the_timing
         )  # fmt: skip
 
     assert excinfo.value.step_timing["total_seconds"] == 2.0  # type: ignore[attr-defined]
+
+
+def test_a_failed_state_write_after_a_step_error_still_reports_the_timing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.browser import ledger_ops
+
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    now = _clocked(monkeypatch)
+    real = ledger_ops.record_item
+
+    def failing(*args: Any, **kwargs: Any) -> Any:
+        if ItemState.FAILED in args:
+            raise OSError("the journal could not be written")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(ledger_ops, "record_item", failing)
+
+    def run(step: Any, values: Any) -> None:
+        now[0] += 1.0
+        if step.action == "fill":
+            raise RuntimeError("the page broke")
+
+    with pytest.raises(OSError, match="journal") as excinfo:
+        apply_item(
+            tmp_path, "expense-report", "trip-1", ItemKind.DAY, "2026-10-01",
+            flow_name="add-line", values={"Amount": "8"}, model=_model(), run_step=run,
+        )  # fmt: skip
+
+    assert excinfo.value.step_timing["total_seconds"] == 2.0  # type: ignore[attr-defined]
+
+
+def test_the_batch_total_adds_raw_durations_before_it_rounds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 0.006 + 0.006 is 0.012, which rounds to 0.01; rounding the stopped item's 0.006 first (to
+    # 0.01) would make the total 0.016 and round to 0.02.
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    now = _clocked(monkeypatch)
+
+    def run(step: Any, values: Any) -> None:
+        now[0] += 0.003
+        if values["item"] == "b" and step.action == "fill":
+            raise RuntimeError("the page broke")
+
+    result = _batch(tmp_path, [BatchEntry("a"), BatchEntry("b")], run)
+
+    assert result.as_dict()["total_seconds"] == 0.01

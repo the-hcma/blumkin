@@ -134,13 +134,13 @@ class BatchResult:
     #: the run could be resumed), read back from the ledger; None when it was never staged.
     stopped_state: str | None = None
     #: The per-step timing of the item an error stopped (up to and including the step that
-    #: failed), when any step ran; the same shape as an item's `timing`.
-    stopped_timing: dict[str, Any] | None = None
+    #: failed), as (step number, action, seconds) like an item's `timing`; empty when no step ran.
+    stopped_timing: tuple[tuple[int, str, float], ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
+        # Raw durations are added and the total is rounded once, as an item's own is.
         total = sum(sum(s for _, _, s in r.timing) for r in self.done)
-        if self.stopped_timing is not None:  # the item an error stopped took time too
-            total += self.stopped_timing["total_seconds"]
+        total += sum(seconds for _, _, seconds in self.stopped_timing)  # the stopped item too
         payload: dict[str, Any] = {
             "items": [r.as_dict() for r in self.done],
             "not_run": list(self.not_run),
@@ -153,8 +153,8 @@ class BatchResult:
             payload["error"] = self.error
         if self.stopped_state is not None:
             payload["stopped_state"] = self.stopped_state
-        if self.stopped_timing is not None:
-            payload["stopped_timing"] = self.stopped_timing
+        if self.stopped_timing:
+            payload["stopped_timing"] = _timing_payload(self.stopped_timing)
         return payload
 
 
@@ -256,7 +256,7 @@ def apply_batch(
                 error=f"{type(exc).__name__}: {exc}",
                 not_run=rest,
                 stopped_state=left.state.value if left is not None else None,
-                stopped_timing=getattr(exc, "step_timing", None),
+                stopped_timing=getattr(exc, "step_seconds", ()),
             )
         done.append(result)
         if result.paused is not None:
@@ -562,18 +562,23 @@ def apply_item(
         raise
     except Exception as failed_run:
         _attach_timing(failed_run, timing)
-        record_item(
-            config_dir,
-            task,
-            instance,
-            kind,
-            item,
-            ItemState.FAILED,
-            low_confidence=low_confidence,
-            model_version=site.version,
-            sha256=sha256 if kind is ItemKind.RECEIPT else None,
-            also_sha256=also_sha256,
-        )
+        try:
+            record_item(
+                config_dir,
+                task,
+                instance,
+                kind,
+                item,
+                ItemState.FAILED,
+                low_confidence=low_confidence,
+                model_version=site.version,
+                sha256=sha256 if kind is ItemKind.RECEIPT else None,
+                also_sha256=also_sha256,
+            )
+        except Exception as unrecorded:
+            # The write of the failed state failed too: that error leaves with the timing.
+            _attach_timing(unrecorded, timing)
+            raise
         raise
     try:
         record = record_item(
@@ -1154,12 +1159,14 @@ def _remember_stop(
 def _attach_timing(exc: BaseException, timing: Sequence[tuple[int, str, float]]) -> None:
     """Hang the per-step timing on an error that ends a run, for the command to report.
 
-    The error keeps its type and message; only an attribute is added, read with `getattr` by
-    the commands. Nothing is added when no step ran.
+    The error keeps its type and message; only attributes are added, read with `getattr` by
+    the commands: `step_timing` (the payload) and `step_seconds` (the raw durations, which a
+    batch adds before it rounds). Nothing is added when no step ran.
     """
     if timing:
         with contextlib.suppress(AttributeError):  # an exception type without a __dict__
             exc.step_timing = _timing_payload(timing)  # type: ignore[attr-defined]
+            exc.step_seconds = tuple(timing)  # type: ignore[attr-defined]
 
 
 def _find(status: LedgerStatus, kind: ItemKind, item: str) -> ItemRecord | None:
