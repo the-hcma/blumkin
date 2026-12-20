@@ -954,6 +954,26 @@ def test_a_stalled_detach_still_cancels_a_swallowed_post_first() -> None:
     assert pw.browser.close_calls == 0 and pw.stopped == 0
 
 
+def test_a_stall_inside_the_real_cancel_ends_the_detach_and_never_reaches_the_browser_close() -> (
+    None
+):
+    import time as real_time
+
+    pw, driver = _driver()
+    driver._detach_bound_s = 0.3
+    driver.block_form_submission()
+    context = pw.browser.contexts[0]
+    _swallow_a_post(driver, _named_page("a"))
+    context.stalled.add("a")  # Page.stopLoading never answers; the per-page deadline is longer
+
+    started = real_time.monotonic()
+    driver.close()
+
+    assert real_time.monotonic() - started < 3  # each of the two cancels is cut at 0.3 seconds
+    assert pw.browser.close_calls == 0 and pw.stopped == 0
+    assert context.unrouted == []  # no connection call followed the cut cancel
+
+
 def test_a_stalled_detach_leaves_the_driver_abandoned_and_close_stays_idempotent() -> None:
     import time as real_time
 
