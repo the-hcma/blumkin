@@ -2261,3 +2261,49 @@ def test_a_new_receipt_with_an_excluded_items_file_is_refused_before_the_first_i
         )  # fmt: skip
 
     assert ran == []
+
+
+def test_two_new_receipts_with_the_same_file_are_not_refused_by_the_batch_as_apply_does_not(
+    tmp_path: Path,
+) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    same = "ab" * 32
+
+    result = apply_batch(
+        tmp_path, "expense-report", "trip-1", ItemKind.RECEIPT,
+        [BatchEntry("a", sha256=same), BatchEntry("b", sha256=same)],
+        flow_name="add-line", model=_model(), run_step=lambda s, v: None,
+    )  # fmt: skip
+
+    assert result.stopped is None and len(result.done) == 2
+
+
+def test_an_error_reports_the_state_the_failed_item_was_left_in(tmp_path: Path) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+
+    def run(step: Any, values: Any) -> None:
+        if values["item"] == "b" and step.action == "fill":
+            raise RuntimeError("the page broke")
+
+    result = _batch(tmp_path, [BatchEntry("a"), BatchEntry("b"), BatchEntry("c")], run)
+
+    assert result.stopped_item == "b" and result.stopped_state == "failed"
+    assert result.as_dict()["stopped_state"] == "failed"
+
+
+def test_an_error_before_the_item_was_staged_has_no_state(tmp_path: Path) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    import blumkin.browser.ledger_ops as ops
+
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("refused before staging")
+
+    original = ops.apply_item
+    ops.apply_item = refuse  # type: ignore[assignment]
+    try:
+        result = _batch(tmp_path, [BatchEntry("a")], lambda s, v: None)
+    finally:
+        ops.apply_item = original
+
+    assert result.stopped == "error" and result.stopped_state is None
+    assert "stopped_state" not in result.as_dict()

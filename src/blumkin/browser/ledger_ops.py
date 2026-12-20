@@ -130,6 +130,9 @@ class BatchResult:
     stopped_item: str | None = None
     error: str | None = None
     not_run: tuple[str, ...] = ()
+    #: The ledger state the item that an error stopped was left in (failed, or still staged when
+    #: the run could be resumed), read back from the ledger; None when it was never staged.
+    stopped_state: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         total = sum(sum(s for _, _, s in r.timing) for r in self.done)
@@ -143,6 +146,8 @@ class BatchResult:
             payload["stopped_item"] = self.stopped_item
         if self.error is not None:
             payload["error"] = self.error
+        if self.stopped_state is not None:
+            payload["stopped_state"] = self.stopped_state
         return payload
 
 
@@ -232,12 +237,16 @@ def apply_batch(
                 restart=entry.restart,
             )
         except Exception as exc:  # noqa: BLE001 - the batch reports it and stops
+            # `apply_item` may have staged the item and run steps before it failed: what the
+            # ledger holds for it is the truth, and the report says so.
+            left = _find(instance_status(config_dir, task, instance), kind, entry.item)
             return BatchResult(
                 done=tuple(done),
                 stopped="error",
                 stopped_item=entry.item,
                 error=f"{type(exc).__name__}: {exc}",
                 not_run=rest,
+                stopped_state=left.state.value if left is not None else None,
             )
         done.append(result)
         if result.paused is not None:

@@ -909,3 +909,30 @@ def test_apply_batch_text_output_strips_terminal_escapes_from_item_names(
     )  # fmt: skip
 
     assert "\x1b" not in result.output
+
+
+def test_apply_batch_counts_and_names_the_item_an_error_failed_at(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fake(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return {
+            "error": "BrowserActionError: the page broke",
+            "items": [],
+            "not_run": ["b"],
+            "ok": False,
+            "stopped": "error",
+            "stopped_item": "a",
+            "stopped_state": "failed",
+            "total_seconds": 0,
+        }
+
+    monkeypatch.setattr("blumkin.cli.ledger_apply_batch", fake)
+    path = _batch_file(tmp_path, [{"item": "a"}])
+
+    result = _text(
+        "browser", "ledger", "apply-batch", "timesheet", "2026-p21", "day", str(path),
+        "--flow", "fill-day",
+    )  # fmt: skip
+
+    assert "1 day item(s) run" in result.output
+    assert "stopped at a (failed): BrowserActionError: the page broke" in result.output

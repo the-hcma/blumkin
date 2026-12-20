@@ -4862,7 +4862,8 @@ def browser_ledger_apply_batch(
         if not payload["ok"]:
             raise SystemExit(EXIT_OTHER)
         return
-    count, seconds = len(payload["items"]), payload["total_seconds"]
+    count = len(payload["items"]) + (1 if payload.get("stopped_state") else 0)
+    seconds = payload["total_seconds"]
     lines = [f"{task}/{instance}: {count} {kind} item(s) run in {seconds:g}s"]
     for entry in payload["items"]:
         item = entry["item"]
@@ -4884,8 +4885,9 @@ def browser_ledger_apply_batch(
                 f"--from-step {paused['resume_from_step']}, then another batch for the rest"
             )
     if payload.get("error"):
+        left = f" ({payload['stopped_state']})" if payload.get("stopped_state") else ""
         lines.append(
-            f"stopped at {sanitize_terminal(payload['stopped_item'])}: "
+            f"stopped at {sanitize_terminal(payload['stopped_item'])}{left}: "
             f"{sanitize_terminal(payload['error'])}"
         )
     if payload["not_run"]:
