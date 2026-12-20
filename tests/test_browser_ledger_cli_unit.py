@@ -954,3 +954,104 @@ def test_a_failed_batch_writes_one_message_to_stderr_and_the_whole_result_to_std
     assert result.exit_code == EXIT_OTHER
     assert json.loads(result.stdout)["ok"] is False  # stdout stays one JSON document
     assert "the batch stopped at a: BrowserActionError: the page broke" in result.stderr
+
+
+def _failing_apply(monkeypatch: pytest.MonkeyPatch) -> None:
+    from blumkin.browser.ledger_ops import StepConditionError
+
+    def fake(config: Any, task: str, instance: str, kind: str, item: str, **kw: Any) -> dict:
+        failure = StepConditionError("Flow step 2 (fill) was made, but its condition failed")
+        failure.step_timing = {  # type: ignore[attr-defined]
+            "steps": [
+                {"action": "click", "seconds": 1.5, "step": 1},
+                {"action": "fill", "seconds": 4.25, "step": 2},
+            ],
+            "total_seconds": 5.75,
+        }
+        raise failure
+
+    monkeypatch.setattr("blumkin.cli.ledger_apply", fake)
+
+
+def test_a_failed_apply_prints_the_timing_line_with_its_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _failing_apply(monkeypatch)
+
+    result = _text(
+        "browser", "ledger", "apply", "timesheet", "2026-p21", "receipt", "r1", "--flow", "attach"
+    )
+
+    assert result.exit_code != EXIT_SUCCESS
+    assert "condition failed" in result.output
+    assert "timing: 5.75s (1 click 1.5s, 2 fill 4.25s)" in result.output
+
+
+def test_a_failed_apply_carries_the_timing_in_its_json_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _failing_apply(monkeypatch)
+
+    result = _run(
+        "browser", "ledger", "apply", "timesheet", "2026-p21", "receipt", "r1", "--flow", "attach"
+    )
+
+    assert result.exit_code != EXIT_SUCCESS
+    payload = json.loads(result.stderr)
+    assert payload["ok"] is False and payload["timing"]["total_seconds"] == 5.75
+
+
+def test_apply_batch_text_output_shows_the_timing_of_the_item_an_error_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fake(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return {
+            "error": "BrowserActionError: the page broke",
+            "items": [],
+            "not_run": [],
+            "ok": False,
+            "stopped": "error",
+            "stopped_item": "a",
+            "stopped_state": "failed",
+            "stopped_timing": {
+                "steps": [{"action": "fill", "seconds": 4.25, "step": 2}],
+                "total_seconds": 4.25,
+            },
+            "total_seconds": 0.0,
+        }
+
+    monkeypatch.setattr("blumkin.cli.ledger_apply_batch", fake)
+    path = _batch_file(tmp_path, [{"item": "a"}])
+
+    result = _text(
+        "browser", "ledger", "apply-batch", "timesheet", "2026-p21", "receipt", str(path),
+        "--flow", "attach",
+    )  # fmt: skip
+
+    assert "stopped at a (failed): BrowserActionError: the page broke" in result.output
+    assert "timing: 4.25s (2 fill 4.25s)" in result.output
+
+
+def test_an_unmapped_error_still_carries_the_timing_in_json_and_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A raw error the browser commands do not map (here a RuntimeError) takes the generic path.
+    def fake(config: Any, task: str, instance: str, kind: str, item: str, **kw: Any) -> dict:
+        failure = RuntimeError("the driver fell over")
+        failure.step_timing = {  # type: ignore[attr-defined]
+            "steps": [{"action": "fill", "seconds": 4.25, "step": 2}],
+            "total_seconds": 4.25,
+        }
+        raise failure
+
+    monkeypatch.setattr("blumkin.cli.ledger_apply", fake)
+    args = ("browser", "ledger", "apply", "timesheet", "2026-p21", "receipt", "r1", "--flow", "a")
+
+    as_json = _run(*args)
+    as_text = _text(*args)
+
+    assert as_json.exit_code != EXIT_SUCCESS and as_text.exit_code != EXIT_SUCCESS
+    payload = json.loads(as_json.stderr)
+    assert payload["ok"] is False and payload["timing"]["total_seconds"] == 4.25
+    assert "the driver fell over" in payload["message"]
+    assert "timing: 4.25s (2 fill 4.25s)" in as_text.output
