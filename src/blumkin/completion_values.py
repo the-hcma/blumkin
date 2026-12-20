@@ -426,7 +426,12 @@ _WIRING: tuple[tuple[str, str, object, tuple[tuple[str, ...], ...]], ...] = (
     ("option", "--instance", ledger_instances, (("receipts", "rehome"),)),
     ("option", "--currency", currency_codes, (("receipts", "rehome"),)),
     ("option", "--voice", narration_voices, (("browser",),)),
-    ("option", "--flow", flow_names, (("browser", "ledger", "apply"),)),
+    (
+        "option",
+        "--flow",
+        flow_names,
+        (("browser", "ledger", "apply"), ("browser", "ledger", "apply-batch")),
+    ),
     ("argument", "name", flow_names, (("browser", "model", "flows"),)),
     ("option", "--vault", onepassword_vault_names, (("secret",),)),
     ("option", "--within", within_roles, (("browser",),)),

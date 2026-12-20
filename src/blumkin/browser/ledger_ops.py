@@ -36,6 +36,8 @@ from blumkin.browser.ledger import (
     LedgerStatus,
     Phase,
     attach_supporting,
+    check_item_id,
+    check_receipt_hash,
     check_supporting,
     instance_status,
     record_decisions,
@@ -104,6 +106,158 @@ class ApplyResult:
         return payload
 
 
+@dataclass(frozen=True, slots=True)
+class BatchEntry:
+    """One item of a batch: what `apply_item` takes for it, from the batch file."""
+
+    item: str
+    values: Mapping[str, str] | None = None
+    sha256: str | None = None
+    also_sha256: tuple[str, ...] = ()
+    from_step: int | None = None
+    restart: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class BatchResult:
+    """What a batch did: the items it ran, and why it stopped before the rest (if it did)."""
+
+    done: tuple[ApplyResult, ...]
+    #: Why the run stopped early: "handoff" (the person's step) or "error"; None when it ran all.
+    stopped: str | None
+    #: The item the run stopped at, the error that stopped it (an error never holds a value) and
+    #: the items that were not run, in order.
+    stopped_item: str | None = None
+    error: str | None = None
+    not_run: tuple[str, ...] = ()
+    #: The ledger state the item that an error stopped was left in (failed, or still staged when
+    #: the run could be resumed), read back from the ledger; None when it was never staged.
+    stopped_state: str | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        total = sum(sum(s for _, _, s in r.timing) for r in self.done)
+        payload: dict[str, Any] = {
+            "items": [r.as_dict() for r in self.done],
+            "not_run": list(self.not_run),
+            "stopped": self.stopped,
+            "total_seconds": round(total, 2),
+        }
+        if self.stopped_item is not None:
+            payload["stopped_item"] = self.stopped_item
+        if self.error is not None:
+            payload["error"] = self.error
+        if self.stopped_state is not None:
+            payload["stopped_state"] = self.stopped_state
+        return payload
+
+
+BATCH_ITEMS_MAX = 200
+
+
+def apply_batch(
+    config_dir: Path,
+    task: str,
+    instance: str,
+    kind: ItemKind,
+    entries: Sequence[BatchEntry],
+    *,
+    flow_name: str,
+    model: SiteModel | None = None,
+    models_store: Path | None = None,
+    run_step: StepRunner | None = None,
+) -> BatchResult:
+    """Run one flow for each of ``entries`` in order, stopping at the first handoff or error.
+
+    Every entry is checked first (a flow that exists, each item once, its bindings, hashes and
+    step to start from, and that the ledger lets the item be applied), so a bad entry of those
+    kinds changes nothing and the browser is never touched. What only a run can tell (a page
+    that is not as the flow expects, a step that is refused) stops the batch where it happens.
+    An item that was
+    already verified is a no-op and the run goes on. A `handoff` step pauses the whole batch
+    at that item, and an error stops it there; the items after it are listed as `not_run`, so
+    the caller deals with the one that stopped and runs the rest as another batch.
+    """
+    if not entries:
+        raise LedgerError("Expected at least one item in the batch, got none")
+    if len(entries) > BATCH_ITEMS_MAX:
+        raise LedgerError(
+            f"Expected at most {BATCH_ITEMS_MAX} items in a batch, got {len(entries)}"
+        )
+    names = [entry.item for entry in entries]
+    repeated = sorted({name for name in names if names.count(name) > 1})
+    if repeated:
+        raise LedgerError(f"Expected each item once in a batch, got {len(repeated)} repeated")
+    site = (
+        model
+        if model is not None
+        else load_model(
+            models_store if models_store is not None else default_store(config_dir), task
+        )
+    )
+    if site is None:
+        raise LedgerError(f"Expected a saved site model for task {task!r}, got none")
+    flow = _require_flow(site, flow_name)
+    status = instance_status(config_dir, task, instance)
+    if status.phase is not Phase.OPEN:
+        raise LedgerClosedError(
+            f"Expected an open instance to apply a batch, got a {status.phase.value} one"
+        )
+    for number, entry in enumerate(entries, start=1):
+        existing = _find(status, kind, entry.item)
+        try:
+            if entry.restart and entry.from_step is not None:
+                raise LedgerError("Expected either a step to start from or a restart, got both")
+            if existing is not None and existing.state is ItemState.VERIFIED:
+                continue  # a no-op whatever the entry says: its bindings are never used
+            _refuse_by_state(existing, entry.item)
+            _refuse_by_request(
+                config_dir, task, instance, kind, entry.item, existing, flow, flow_name,
+                values=entry.values, sha256=entry.sha256, also_sha256=entry.also_sha256,
+                start_at=entry.from_step, restart=entry.restart,
+            )  # fmt: skip
+        except LedgerError as exc:
+            raise LedgerError(f"Item {number} of the batch: {exc}") from None
+    done: list[ApplyResult] = []
+    for index, entry in enumerate(entries):
+        rest = tuple(e.item for e in entries[index + 1 :])
+        try:
+            result = apply_item(
+                config_dir,
+                task,
+                instance,
+                kind,
+                entry.item,
+                flow_name=flow_name,
+                values=entry.values,
+                sha256=entry.sha256,
+                also_sha256=entry.also_sha256,
+                model=site,
+                run_step=run_step,
+                start_at=entry.from_step,
+                restart=entry.restart,
+            )
+        except Exception as exc:  # noqa: BLE001 - the batch reports it and stops
+            # `apply_item` may have staged the item and run steps before it failed: what the
+            # ledger holds for it is the truth, and the report says so.
+            left = None
+            with contextlib.suppress(Exception):  # the read-back must not replace the real error
+                left = _find(instance_status(config_dir, task, instance), kind, entry.item)
+            return BatchResult(
+                done=tuple(done),
+                stopped="error",
+                stopped_item=entry.item,
+                error=f"{type(exc).__name__}: {exc}",
+                not_run=rest,
+                stopped_state=left.state.value if left is not None else None,
+            )
+        done.append(result)
+        if result.paused is not None:
+            return BatchResult(
+                done=tuple(done), stopped="handoff", stopped_item=entry.item, not_run=rest
+            )
+    return BatchResult(done=tuple(done), stopped=None)
+
+
 class HandoffRequired(Exception):  # noqa: N818 - a pause the run reports, not a failure
     """A `handoff` step needs the human to act before the run can go on."""
 
@@ -156,41 +310,8 @@ class ReconcileReport:
 StepRunner = Callable[[FlowStep, Mapping[str, str]], str | None]
 
 
-def apply_item(
-    config_dir: Path,
-    task: str,
-    instance: str,
-    kind: ItemKind,
-    item: str,
-    *,
-    flow_name: str,
-    values: Mapping[str, str] | None = None,
-    sha256: str | None = None,
-    also_sha256: Sequence[str] | None = None,
-    low_confidence: bool | None = None,
-    model: SiteModel | None = None,
-    models_store: Path | None = None,
-    run_step: StepRunner | None = None,
-    start_at: int | None = None,
-    restart: bool = False,
-) -> ApplyResult:
-    """Run a recorded flow for ``item``, then mark it filled (or no-op if already verified).
-
-    A `handoff` step stops the run, without failing the item, and the result says what the
-    human is to do and which step to resume from (`start_at`, 1-based) once they have. The
-    steps before `start_at` are not run again.
-
-    The stop is saved in the ledger (the flow and the step to go on from). While it is, a plain
-    run, with no `start_at`, is refused and names the step to resume from: what was done is not
-    undone, so running the flow again from its first step would repeat it. `restart` says that
-    is meant; `start_at` is the person's own say-so and is taken as given.
-    """
-    if restart and start_at is not None:
-        raise LedgerError("Expected either a step to start from or a restart, got both")
-    status = instance_status(config_dir, task, instance)
-    existing = _find(status, kind, item)
-    if existing is not None and existing.state is ItemState.VERIFIED:
-        return ApplyResult(item=existing, noop=True, status=status)
+def _refuse_by_state(existing: ItemRecord | None, item: str) -> None:
+    """The refusals that depend only on where the ledger has the item (before any browser)."""
     if existing is not None and existing.state is ItemState.EXCLUDED:
         # The person left it out: refused before the browser is touched, with the reason.
         raise LedgerError(
@@ -205,24 +326,44 @@ def apply_item(
             f"Expected {item!r} to be staged or failed to apply a flow, got one that is already "
             "filled; check it against the page with `ledger verify`"
         )
-    if also_sha256:
-        # Refused before the browser is touched, whatever state the item is in.
-        check_supporting(
-            config_dir, task, instance, kind, item, sha256=sha256, also_sha256=also_sha256
-        )
-    site = (
-        model
-        if model is not None
-        else load_model(
-            models_store if models_store is not None else default_store(config_dir), task
-        )
-    )
-    if site is None:
-        raise LedgerError(f"Expected a saved site model for task {task!r}, got none")
-    flow = _require_flow(site, flow_name)
+
+
+def _refuse_by_request(
+    config_dir: Path,
+    task: str,
+    instance: str,
+    kind: ItemKind,
+    item: str,
+    existing: ItemRecord | None,
+    flow: Flow,
+    flow_name: str,
+    *,
+    values: Mapping[str, str] | None,
+    sha256: str | None,
+    also_sha256: Sequence[str] | None,
+    start_at: int | None,
+    restart: bool,
+) -> int:
+    """Every refusal of a request that needs no browser; returns the step the run starts from.
+
+    `apply_item` and `apply_batch` both call it, so a batch is refused for exactly what a single
+    apply would refuse, before any item runs. It changes nothing.
+    """
     # Checked before the item is staged or the browser touched: a refused run changes nothing.
     validate_params(flow, values or {})
     validate_cell_values(flow, values or {})
+    check_item_id(item)
+    check_receipt_hash(kind, sha256)
+    if existing is None and kind is ItemKind.RECEIPT and sha256 is None:
+        raise LedgerError(f"Expected a sha256 for the new receipt {item!r}, got none")
+    if existing is not None and sha256 is not None and sha256 != existing.sha256:
+        raise LedgerError(f"Expected the sha256 of {item!r} to stay the same, got another")
+    if also_sha256 or (sha256 is not None and existing is None):
+        # Refused before the browser is touched, whatever state the item is in; a new receipt's
+        # own file is checked too (it may be the file of an item the person excluded).
+        check_supporting(
+            config_dir, task, instance, kind, item, sha256=sha256, also_sha256=also_sha256 or ()
+        )
     pending_step = (
         existing.resume_step
         if existing is not None and existing.state is ItemState.STAGED
@@ -263,6 +404,59 @@ def apply_item(
             "Expected an item that an earlier run staged to resume from a later step, got "
             f"{'none' if existing is None else 'a failed one'}; run the flow from step 1"
         )
+    return start_at
+
+
+def apply_item(
+    config_dir: Path,
+    task: str,
+    instance: str,
+    kind: ItemKind,
+    item: str,
+    *,
+    flow_name: str,
+    values: Mapping[str, str] | None = None,
+    sha256: str | None = None,
+    also_sha256: Sequence[str] | None = None,
+    low_confidence: bool | None = None,
+    model: SiteModel | None = None,
+    models_store: Path | None = None,
+    run_step: StepRunner | None = None,
+    start_at: int | None = None,
+    restart: bool = False,
+) -> ApplyResult:
+    """Run a recorded flow for ``item``, then mark it filled (or no-op if already verified).
+
+    A `handoff` step stops the run, without failing the item, and the result says what the
+    human is to do and which step to resume from (`start_at`, 1-based) once they have. The
+    steps before `start_at` are not run again.
+
+    The stop is saved in the ledger (the flow and the step to go on from). While it is, a plain
+    run, with no `start_at`, is refused and names the step to resume from: what was done is not
+    undone, so running the flow again from its first step would repeat it. `restart` says that
+    is meant; `start_at` is the person's own say-so and is taken as given.
+    """
+    if restart and start_at is not None:
+        raise LedgerError("Expected either a step to start from or a restart, got both")
+    status = instance_status(config_dir, task, instance)
+    existing = _find(status, kind, item)
+    if existing is not None and existing.state is ItemState.VERIFIED:
+        return ApplyResult(item=existing, noop=True, status=status)
+    _refuse_by_state(existing, item)
+    site = (
+        model
+        if model is not None
+        else load_model(
+            models_store if models_store is not None else default_store(config_dir), task
+        )
+    )
+    if site is None:
+        raise LedgerError(f"Expected a saved site model for task {task!r}, got none")
+    flow = _require_flow(site, flow_name)
+    start_at = _refuse_by_request(
+        config_dir, task, instance, kind, item, existing, flow, flow_name,
+        values=values, sha256=sha256, also_sha256=also_sha256, start_at=start_at, restart=restart,
+    )  # fmt: skip
     if existing is None or existing.state is ItemState.FAILED:
         stage_item(
             config_dir,

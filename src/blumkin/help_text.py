@@ -1139,6 +1139,17 @@ closes, so after `browser close` and a new launch you may have to sign in again;
 browser open between runs to stay signed in.
 """
 
+BROWSER_LEDGER_APPLY_BATCH_EPILOG = """
+Examples:
+
+\b
+  blumkin browser ledger apply-batch expense-report trip-lisbon receipt items.json --flow add
+
+Runs one flow for each item of a JSON file (keys and limits: docs/browser-tasks.md), no submit.
+Every item is checked first with the refusals of `ledger apply`, so a bad entry changes nothing.
+A handoff pauses the batch (exit 0), an error stops it (exit 1); later items are listed not run.
+"""
+
 BROWSER_LEDGER_APPLY_EPILOG = """
 Examples:
 

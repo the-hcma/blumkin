@@ -167,6 +167,7 @@ from blumkin.browser.ledger import (
 )
 from blumkin.browser.ledger_commands import (
     ledger_apply,
+    ledger_apply_batch,
     ledger_begin,
     ledger_close,
     ledger_decide,
@@ -4829,6 +4830,78 @@ def browser_ledger_apply(
             f"when it is done, run the same command with --from-step {paused['resume_from_step']}"
         )
     emit_lines(lines)
+
+
+@browser_ledger.command("apply-batch", epilog=help_text.BROWSER_LEDGER_APPLY_BATCH_EPILOG)
+@click.argument("task")
+@click.argument("instance")
+@click.argument("kind", type=click.Choice(["day", "receipt"]))
+@click.argument("batch_file", type=click.Path(dir_okay=False, path_type=Path))
+@click.option("--flow", required=True, help="Recorded site-model flow name to run for each item.")
+@click.option("--json", "as_json_flag", is_flag=True, help="Machine-readable JSON on stdout.")
+@click.pass_context
+def browser_ledger_apply_batch(
+    ctx: click.Context,
+    task: str,
+    instance: str,
+    kind: str,
+    batch_file: Path,
+    flow: str,
+    as_json_flag: bool,
+) -> None:
+    """Run one recorded flow for every item in a JSON file; stop at the first handoff or error."""
+    as_json = _as_json(ctx, as_json_flag)
+    try:
+        payload = ledger_apply_batch(
+            load_browser_setup(), task, instance, kind, batch_file, flow=flow
+        )
+    except Exception as exc:  # noqa: BLE001 - _browser_fail owns the mapping
+        _browser_fail(exc, as_json=as_json, task=task)
+    if not payload["ok"]:
+        # The failure is in the result (partial items, not_run), so it is printed whole; the
+        # message on stderr keeps the output contract of a failing command.
+        click.echo(
+            f"error: the batch stopped at {sanitize_terminal(payload['stopped_item'])}: "
+            f"{sanitize_terminal(payload['error'])}",
+            err=True,
+        )
+    if as_json:
+        emit_json(payload)
+        if not payload["ok"]:
+            raise SystemExit(EXIT_OTHER)
+        return
+    count, seconds = len(payload["items"]), payload["total_seconds"]
+    lines = [f"{task}/{instance}: {count} {kind} item(s) listed, {seconds:g}s in steps"]
+    for entry in payload["items"]:
+        item = entry["item"]
+        noop = " (already verified)" if entry["noop"] else ""
+        lines.append(f"{sanitize_terminal(item['item'])}: {item['state']}{noop}")
+        timing = entry.get("timing")
+        if timing:
+            each = ", ".join(
+                f"{t['step']} {t['action']} {t['seconds']:g}s" for t in timing["steps"]
+            )
+            lines.append(f"timing: {timing['total_seconds']:g}s ({each})")
+        paused = entry.get("paused")
+        if paused:
+            lines.append(
+                f"paused at step {paused['step']}: {sanitize_terminal(paused['instruction'])}"
+            )
+            lines.append(
+                "when it is done, run `blumkin browser ledger apply` for that item with "
+                f"--from-step {paused['resume_from_step']}, then another batch for the rest"
+            )
+    if payload.get("error"):
+        left = f" ({payload['stopped_state']})" if payload.get("stopped_state") else ""
+        lines.append(
+            f"stopped at {sanitize_terminal(payload['stopped_item'])}{left}: "
+            f"{sanitize_terminal(payload['error'])}"
+        )
+    if payload["not_run"]:
+        lines.append(f"not run: {sanitize_terminal(', '.join(payload['not_run']))}")
+    emit_lines(lines)
+    if not payload["ok"]:
+        raise SystemExit(EXIT_OTHER)
 
 
 @browser_ledger.command("begin", epilog=help_text.BROWSER_LEDGER_BEGIN_EPILOG)

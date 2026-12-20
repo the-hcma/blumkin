@@ -18,7 +18,9 @@ from blumkin.browser.ledger import (
     record_item,
 )
 from blumkin.browser.ledger_ops import (
+    BatchEntry,
     HandoffRequired,
+    apply_batch,
     apply_item,
     handoff_from_ledger,
     reconcile,
@@ -30,10 +32,12 @@ from blumkin.browser.model import (
     ControlKind,
     ControlSafety,
     Flow,
+    FlowParam,
     FlowStep,
     Locator,
     LocatorStrategy,
     Page,
+    ParamKind,
     SiteModel,
 )
 
@@ -1932,3 +1936,401 @@ def test_a_sign_in_lost_after_the_action_is_a_condition_failure_not_a_step_not_m
         )
     assert made == ["click"]  # the action was made, then the heading check was refused
     assert not isinstance(excinfo.value, ledger_ops.StepNotMadeError)
+
+
+def _batch(tmp_path: Path, entries: list[BatchEntry], run: Any, model: Any = None) -> Any:
+    return apply_batch(
+        tmp_path, "expense-report", "trip-1", ItemKind.DAY, entries,
+        flow_name="add-line", model=model or _model(), run_step=run,
+    )  # fmt: skip
+
+
+def test_a_batch_runs_the_flow_for_every_item_and_reports_once(tmp_path: Path) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    seen: list[tuple[str, str]] = []
+
+    def run(step: Any, values: Any) -> None:
+        seen.append((values["item"], step.action))
+
+    result = _batch(tmp_path, [BatchEntry("a"), BatchEntry("b"), BatchEntry("c")], run)
+
+    assert result.stopped is None and result.not_run == ()
+    assert [r.item.item for r in result.done] == ["a", "b", "c"]
+    assert [r.item.state for r in result.done] == [ItemState.FILLED] * 3
+    assert seen == [(i, a) for i in "abc" for a in ("click", "fill")]
+    assert len(result.as_dict()["items"]) == 3
+
+
+def test_a_batch_stops_at_the_first_handoff_and_lists_the_rest_as_not_run(tmp_path: Path) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+
+    def run(step: Any, values: Any) -> None:
+        if step.action == "handoff" and values["item"] == "b":
+            raise HandoffRequired("Click OK.")
+
+    entries = [BatchEntry("a"), BatchEntry("b"), BatchEntry("c"), BatchEntry("d")]
+    result = apply_batch(
+        tmp_path, "expense-report", "trip-1", ItemKind.DAY, entries,
+        flow_name="attach", model=_handoff_model(), run_step=run,
+    )  # fmt: skip
+
+    assert result.stopped == "handoff" and result.stopped_item == "b"
+    assert result.not_run == ("c", "d")
+    # "a" was not stopped by the handoff of "b": it ran every step, its own handoff included
+    assert [r.item.item for r in result.done] == ["a", "b"]
+    assert result.done[1].paused is not None
+
+
+def test_a_batch_stops_on_an_error_with_the_item_failed_and_the_rest_not_run(
+    tmp_path: Path,
+) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+
+    def run(step: Any, values: Any) -> None:
+        if values["item"] == "b" and step.action == "fill":
+            raise RuntimeError("the page broke")
+
+    result = _batch(tmp_path, [BatchEntry("a"), BatchEntry("b"), BatchEntry("c")], run)
+
+    assert result.stopped == "error" and result.stopped_item == "b"
+    assert "the page broke" in (result.error or "")
+    assert result.not_run == ("c",)
+    states = {i.item: i.state for i in instance_status_items(tmp_path)}
+    assert states == {"a": ItemState.FILLED, "b": ItemState.FAILED}
+
+
+def test_a_verified_item_is_a_no_op_and_the_batch_goes_on(tmp_path: Path) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    ran: list[str] = []
+    stage_item(tmp_path, "expense-report", "trip-1", ItemKind.DAY, "a")
+    verify_item(tmp_path, "expense-report", "trip-1", ItemKind.DAY, "a", present_on_page=True)
+
+    result = _batch(
+        tmp_path, [BatchEntry("a"), BatchEntry("b")], lambda s, v: ran.append(v["item"])
+    )
+
+    assert [r.noop for r in result.done] == [True, False]
+    assert set(ran) == {"b"}
+
+
+def test_a_bad_entry_changes_nothing_and_the_browser_is_never_touched(tmp_path: Path) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    ran: list[str] = []
+    model = _model()
+    flow = dataclasses.replace(
+        model.flows[0], params=(FlowParam(name="Amount", kind=ParamKind.TEXT),)
+    )
+    model = dataclasses.replace(model, flows=(flow,))
+    entries = [BatchEntry("a", {"Amount": "8"}), BatchEntry("b", {})]  # b misses Amount
+
+    with pytest.raises(LedgerError, match="Item 2 of the batch"):
+        _batch(tmp_path, entries, lambda s, v: ran.append(v["item"]), model)
+
+    assert ran == [] and instance_status_items(tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    ("entries", "wording"),
+    [([], "at least one item"), ([BatchEntry("a"), BatchEntry("a")], "each item once")],
+)
+def test_an_empty_batch_or_a_repeated_item_is_refused(
+    tmp_path: Path, entries: list[BatchEntry], wording: str
+) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+
+    with pytest.raises(LedgerError, match=wording):
+        _batch(tmp_path, entries, lambda s, v: None)
+
+
+def test_a_batch_over_the_limit_is_refused(tmp_path: Path) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    entries = [BatchEntry(f"i{n}") for n in range(201)]
+
+    with pytest.raises(LedgerError, match="at most 200"):
+        _batch(tmp_path, entries, lambda s, v: None)
+
+
+@pytest.mark.parametrize(
+    ("bad", "wording"),
+    [
+        (BatchEntry("b", sha256="nothex"), "sha256"),
+        (BatchEntry("b", restart=True, from_step=2), "or a restart"),
+        (BatchEntry("b", from_step=9), "between 1 and 3"),
+        (BatchEntry("b", from_step=2), "resume from a later step"),
+    ],
+)
+def test_a_later_entry_that_apply_item_would_refuse_is_refused_before_the_first_runs(
+    tmp_path: Path, bad: BatchEntry, wording: str
+) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    ran: list[str] = []
+
+    with pytest.raises(LedgerError, match=wording):
+        _batch(tmp_path, [BatchEntry("a"), bad], lambda s, v: ran.append(v["item"]))
+
+    assert ran == [] and instance_status_items(tmp_path) == []
+
+
+def test_a_filled_item_in_a_batch_is_refused_before_any_item_runs(tmp_path: Path) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    _batch(tmp_path, [BatchEntry("b")], lambda s, v: None)  # b is now filled
+    ran: list[str] = []
+
+    with pytest.raises(LedgerError, match="already filled"):
+        _batch(tmp_path, [BatchEntry("a"), BatchEntry("b")], lambda s, v: ran.append(v["item"]))
+
+    assert ran == []
+
+
+def test_a_verified_item_is_not_held_to_its_bindings(tmp_path: Path) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    stage_item(tmp_path, "expense-report", "trip-1", ItemKind.DAY, "a")
+    verify_item(tmp_path, "expense-report", "trip-1", ItemKind.DAY, "a", present_on_page=True)
+    model = _model()
+    flow = dataclasses.replace(
+        model.flows[0], params=(FlowParam(name="Amount", kind=ParamKind.TEXT),)
+    )
+    model = dataclasses.replace(model, flows=(flow,))
+
+    result = _batch(
+        tmp_path, [BatchEntry("a", {}), BatchEntry("b", {"Amount": "8"})], lambda s, v: None, model
+    )
+
+    assert [r.noop for r in result.done] == [True, False]
+
+
+def _leave_item_paused(tmp_path: Path, item: str = "b") -> None:
+    """Leave `item` staged and paused at the handoff of the `attach` flow (resume step 3)."""
+    begin_instance(tmp_path, "expense-report", "trip-1")
+
+    def run(step: Any, values: Any) -> None:
+        if step.action == "handoff":
+            raise HandoffRequired("Click OK.")
+
+    apply_item(
+        tmp_path, "expense-report", "trip-1", ItemKind.DAY, item,
+        flow_name="attach", model=_handoff_model(), run_step=run,
+    )  # fmt: skip
+
+
+def test_a_paused_item_with_no_resume_step_is_refused_before_the_first_item_runs(
+    tmp_path: Path,
+) -> None:
+    _leave_item_paused(tmp_path)
+    ran: list[str] = []
+
+    with pytest.raises(LedgerError, match="Item 2 of the batch.*--from-step 3"):
+        apply_batch(
+            tmp_path, "expense-report", "trip-1", ItemKind.DAY,
+            [BatchEntry("a"), BatchEntry("b")],
+            flow_name="attach", model=_handoff_model(), run_step=lambda s, v: ran.append(v["item"]),
+        )  # fmt: skip
+
+    assert ran == []
+
+
+def test_a_paused_item_in_another_flow_is_refused_before_the_first_item_runs(
+    tmp_path: Path,
+) -> None:
+    _leave_item_paused(tmp_path)
+    ran: list[str] = []
+    both = dataclasses.replace(_handoff_model(), flows=(*_handoff_model().flows, *_model().flows))
+
+    with pytest.raises(LedgerError, match="Item 2 of the batch.*flow 'attach'"):
+        apply_batch(
+            tmp_path, "expense-report", "trip-1", ItemKind.DAY,
+            [BatchEntry("a"), BatchEntry("b", from_step=3)],
+            flow_name="add-line", model=both, run_step=lambda s, v: ran.append(v["item"]),
+        )  # fmt: skip
+
+    assert ran == []
+
+
+def test_a_refused_supporting_hash_list_is_refused_before_the_first_item_runs(
+    tmp_path: Path,
+) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    ran: list[str] = []
+    own = "ab" * 32
+    bad = BatchEntry("b", sha256=own, also_sha256=(own,))  # the receipt's own hash again
+
+    with pytest.raises(LedgerError, match="Item 2 of the batch"):
+        apply_batch(
+            tmp_path, "expense-report", "trip-1", ItemKind.RECEIPT,
+            [BatchEntry("a", sha256="cd" * 32), bad],
+            flow_name="add-line", model=_model(), run_step=lambda s, v: ran.append(v["item"]),
+        )  # fmt: skip
+
+    assert ran == []
+
+
+def test_a_paused_item_that_names_its_resume_step_runs_in_a_batch(tmp_path: Path) -> None:
+    _leave_item_paused(tmp_path)
+    ran: list[tuple[str, str]] = []
+
+    result = apply_batch(
+        tmp_path, "expense-report", "trip-1", ItemKind.DAY,
+        [BatchEntry("b", from_step=3)],
+        flow_name="attach", model=_handoff_model(),
+        run_step=lambda s, v: ran.append((v["item"], s.action)),
+    )  # fmt: skip
+
+    assert result.stopped is None and ran == [("b", "fill")]
+
+
+def test_a_new_receipt_without_a_hash_is_refused_before_the_first_item_runs(
+    tmp_path: Path,
+) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    ran: list[str] = []
+
+    with pytest.raises(LedgerError, match="Item 2 of the batch.*sha256 for the new receipt"):
+        apply_batch(
+            tmp_path, "expense-report", "trip-1", ItemKind.RECEIPT,
+            [BatchEntry("a", sha256="cd" * 32), BatchEntry("b")],
+            flow_name="add-line", model=_model(), run_step=lambda s, v: ran.append(v["item"]),
+        )  # fmt: skip
+
+    assert ran == []
+
+
+def test_a_changed_hash_for_an_item_on_record_is_refused_before_the_first_item_runs(
+    tmp_path: Path,
+) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    stage_item(tmp_path, "expense-report", "trip-1", ItemKind.RECEIPT, "b", sha256="ab" * 32)
+    ran: list[str] = []
+
+    with pytest.raises(LedgerError, match="Item 2 of the batch.*sha256 of 'b' to stay the same"):
+        apply_batch(
+            tmp_path, "expense-report", "trip-1", ItemKind.RECEIPT,
+            [BatchEntry("a", sha256="cd" * 32), BatchEntry("b", sha256="ef" * 32)],
+            flow_name="add-line", model=_model(), run_step=lambda s, v: ran.append(v["item"]),
+        )  # fmt: skip
+
+    assert ran == []
+
+
+@pytest.mark.parametrize("close", ["discard", "submitted"])
+def test_a_batch_on_a_closed_instance_is_refused_before_any_item_runs(
+    tmp_path: Path, close: str
+) -> None:
+    from blumkin.browser.ledger import LedgerClosedError, discard_instance, mark_submitted
+
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    if close == "discard":
+        discard_instance(tmp_path, "expense-report", "trip-1")
+    else:
+        mark_submitted(tmp_path, "expense-report", "trip-1")
+    ran: list[str] = []
+
+    with pytest.raises(LedgerClosedError, match="open instance"):
+        _batch(tmp_path, [BatchEntry("a")], lambda s, v: ran.append(v["item"]))
+
+    assert ran == []
+
+
+def test_a_bad_item_id_is_refused_before_the_first_item_runs(tmp_path: Path) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    ran: list[str] = []
+
+    with pytest.raises(LedgerError, match="Item 2 of the batch.*item id"):
+        _batch(
+            tmp_path, [BatchEntry("a"), BatchEntry("Bad Id")], lambda s, v: ran.append(v["item"])
+        )
+
+    assert ran == []
+
+
+def test_a_new_receipt_with_an_excluded_items_file_is_refused_before_the_first_item_runs(
+    tmp_path: Path,
+) -> None:
+    from blumkin.browser.ledger import exclude_item
+
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    held = "ab" * 32
+    stage_item(tmp_path, "expense-report", "trip-1", ItemKind.RECEIPT, "x", sha256=held)
+    exclude_item(tmp_path, "expense-report", "trip-1", ItemKind.RECEIPT, "x", "duplicate")
+    ran: list[str] = []
+
+    with pytest.raises(LedgerError, match="Item 2 of the batch.*was not excluded"):
+        apply_batch(
+            tmp_path, "expense-report", "trip-1", ItemKind.RECEIPT,
+            [BatchEntry("a", sha256="cd" * 32), BatchEntry("b", sha256=held)],
+            flow_name="add-line", model=_model(), run_step=lambda s, v: ran.append(v["item"]),
+        )  # fmt: skip
+
+    assert ran == []
+
+
+def test_two_new_receipts_with_the_same_file_are_not_refused_by_the_batch_as_apply_does_not(
+    tmp_path: Path,
+) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    same = "ab" * 32
+
+    result = apply_batch(
+        tmp_path, "expense-report", "trip-1", ItemKind.RECEIPT,
+        [BatchEntry("a", sha256=same), BatchEntry("b", sha256=same)],
+        flow_name="add-line", model=_model(), run_step=lambda s, v: None,
+    )  # fmt: skip
+
+    assert result.stopped is None and len(result.done) == 2
+
+
+def test_an_error_reports_the_state_the_failed_item_was_left_in(tmp_path: Path) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+
+    def run(step: Any, values: Any) -> None:
+        if values["item"] == "b" and step.action == "fill":
+            raise RuntimeError("the page broke")
+
+    result = _batch(tmp_path, [BatchEntry("a"), BatchEntry("b"), BatchEntry("c")], run)
+
+    assert result.stopped_item == "b" and result.stopped_state == "failed"
+    assert result.as_dict()["stopped_state"] == "failed"
+
+
+def test_an_error_before_the_item_was_staged_has_no_state(tmp_path: Path) -> None:
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    import blumkin.browser.ledger_ops as ops
+
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("refused before staging")
+
+    original = ops.apply_item
+    ops.apply_item = refuse  # type: ignore[assignment]
+    try:
+        result = _batch(tmp_path, [BatchEntry("a")], lambda s, v: None)
+    finally:
+        ops.apply_item = original
+
+    assert result.stopped == "error" and result.stopped_state is None
+    assert "stopped_state" not in result.as_dict()
+
+
+def test_a_failing_read_back_does_not_replace_the_real_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import blumkin.browser.ledger_ops as ops
+
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    real = ops.instance_status
+    failed = [False]
+
+    def flaky(*args: Any, **kwargs: Any) -> Any:
+        if failed[0]:  # the read-back after the step failed cannot read the journal
+            raise OSError("the journal is unreadable")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(ops, "instance_status", flaky)
+
+    def run(step: Any, values: Any) -> None:
+        failed[0] = True
+        raise RuntimeError("the page broke")
+
+    result = _batch(tmp_path, [BatchEntry("a"), BatchEntry("b")], run)
+
+    assert result.stopped == "error" and result.stopped_item == "a"
+    assert "the page broke" in (result.error or "") and result.stopped_state is None
+    assert result.not_run == ("b",)

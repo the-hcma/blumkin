@@ -686,3 +686,271 @@ def test_apply_and_record_carry_the_supporting_files_too(monkeypatch: pytest.Mon
     )
     assert applied.exit_code == EXIT_SUCCESS, applied.output
     assert seen["also_sha256"] == (other, "c" * 64)
+
+
+def _batch_file(tmp_path: Path, content: Any) -> Path:
+    path = tmp_path / "items.json"
+    path.write_text(content if isinstance(content, str) else json.dumps(content))
+    return path
+
+
+def test_apply_batch_reads_the_file_and_prints_one_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: dict[str, Any] = {}
+
+    def fake(config_dir: Any, task: str, instance: str, kind: Any, entries: Any, **kw: Any) -> Any:
+        from blumkin.browser.ledger_ops import BatchResult
+
+        seen.update(entries=entries, flow=kw["flow_name"], kind=kind.value)
+        return BatchResult(done=(), stopped=None)
+
+    monkeypatch.setattr("blumkin.browser.ledger_commands.apply_batch", fake)
+    path = _batch_file(
+        tmp_path, [{"item": "a", "values": {"Amount": "8"}, "sha256": "ab" * 32, "from_step": 2}]
+    )
+
+    result = _run(
+        "browser", "ledger", "apply-batch", "timesheet", "2026-p21", "day", str(path),
+        "--flow", "fill-day",
+    )  # fmt: skip
+
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    assert seen["flow"] == "fill-day" and seen["kind"] == "day"
+    (entry,) = seen["entries"]
+    assert (entry.item, dict(entry.values), entry.sha256, entry.from_step) == (
+        "a", {"Amount": "8"}, "ab" * 32, 2,
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("content", "wording"),
+    [
+        ("not json", "readable JSON"),
+        ({"item": "a"}, "JSON list"),
+        (["a"], "to be an object"),
+        ([{"values": {}}], "name its item"),
+        ([{"item": "a", "valeus": {}}], "other key"),
+        ([{"item": "a", "values": {"k": 8}}], "text for each key"),
+        ([{"item": "a", "from_step": 0}], "from 1"),
+        ([{"item": "a", "from_step": True}], "from 1"),
+        ([{"item": "a", "restart": "yes"}], "true or false"),
+        ([{"item": "a", "also_sha256": "x"}], "list of text"),
+    ],
+)
+def test_apply_batch_refuses_a_malformed_file_before_anything_runs(
+    tmp_path: Path, content: Any, wording: str
+) -> None:
+    path = _batch_file(tmp_path, content)
+
+    result = _run(
+        "browser", "ledger", "apply-batch", "timesheet", "2026-p21", "day", str(path),
+        "--flow", "fill-day",
+    )  # fmt: skip
+
+    assert result.exit_code != EXIT_SUCCESS
+    assert wording in result.output
+
+
+def test_apply_batch_text_output_names_the_pause_and_the_items_not_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fake(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return {
+            "items": [
+                {
+                    "item": {"item": "a", "kind": "receipt", "state": "staged"},
+                    "noop": False,
+                    "paused": {"instruction": "Click OK.", "resume_from_step": 3, "step": 2},
+                    "status": {"summary": "1 staged"},
+                }
+            ],
+            "not_run": ["b", "c"],
+            "ok": True,
+            "stopped": "handoff",
+            "stopped_item": "a",
+            "total_seconds": 4.5,
+        }
+
+    monkeypatch.setattr("blumkin.cli.ledger_apply_batch", fake)
+    path = _batch_file(tmp_path, [{"item": "a"}])
+
+    result = _text(
+        "browser", "ledger", "apply-batch", "timesheet", "2026-p21", "receipt", str(path),
+        "--flow", "attach",
+    )  # fmt: skip
+
+    assert "1 receipt item(s) listed, 4.5s in steps" in result.output
+    assert "paused at step 2: Click OK." in result.output
+    assert "--from-step 3" in result.output
+    assert "not run: b, c" in result.output
+
+
+def _stopped_batch(monkeypatch: pytest.MonkeyPatch, stopped: str) -> None:
+    def fake(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        item = {"item": "a", "kind": "receipt", "state": "staged"}
+        entry: dict[str, Any] = {
+            "item": item,
+            "noop": False,
+            "status": {"summary": "1 staged"},
+            "timing": {
+                "steps": [{"action": "click", "seconds": 1.5, "step": 1}],
+                "total_seconds": 1.5,
+            },
+        }
+        return {
+            "error": "BrowserActionError: the page broke" if stopped == "error" else None,
+            "items": [entry],
+            "not_run": ["b"],
+            "ok": stopped != "error",
+            "stopped": stopped,
+            "stopped_item": "a",
+            "total_seconds": 1.5,
+        } | ({} if stopped == "error" else {"error": None})
+
+    monkeypatch.setattr("blumkin.cli.ledger_apply_batch", fake)
+
+
+def test_apply_batch_that_stops_on_an_error_exits_nonzero_in_both_modes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stopped_batch(monkeypatch, "error")
+    path = _batch_file(tmp_path, [{"item": "a"}])
+    args = ("browser", "ledger", "apply-batch", "timesheet", "2026-p21", "receipt", str(path))
+
+    as_json = _run(*args, "--flow", "attach")
+    as_text = _text(*args, "--flow", "attach")
+
+    assert as_json.exit_code == EXIT_OTHER and json.loads(as_json.stdout)["ok"] is False
+    assert as_text.exit_code == EXIT_OTHER
+    assert "stopped at a: BrowserActionError: the page broke" in as_text.output
+    assert "not run: b" in as_text.output
+
+
+def test_apply_batch_that_pauses_for_the_person_exits_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stopped_batch(monkeypatch, "handoff")
+    path = _batch_file(tmp_path, [{"item": "a"}])
+
+    result = _run(
+        "browser", "ledger", "apply-batch", "timesheet", "2026-p21", "receipt", str(path),
+        "--flow", "attach",
+    )  # fmt: skip
+
+    assert result.exit_code == EXIT_SUCCESS and _json(result)["ok"] is True
+
+
+def test_apply_batch_text_output_shows_each_items_step_timing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stopped_batch(monkeypatch, "handoff")
+    path = _batch_file(tmp_path, [{"item": "a"}])
+
+    result = _text(
+        "browser", "ledger", "apply-batch", "timesheet", "2026-p21", "receipt", str(path),
+        "--flow", "attach",
+    )  # fmt: skip
+
+    assert "timing: 1.5s (1 click 1.5s)" in result.output
+
+
+@pytest.mark.parametrize(("stopped", "ok"), [("error", False), ("handoff", True), (None, True)])
+def test_the_batch_payload_is_not_ok_only_when_an_error_stopped_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stopped: str | None, ok: bool
+) -> None:
+    from types import SimpleNamespace
+
+    from blumkin.browser.ledger_commands import ledger_apply_batch
+    from blumkin.browser.ledger_ops import BatchResult
+
+    monkeypatch.setattr(
+        "blumkin.browser.ledger_commands.apply_batch",
+        lambda *a, **k: BatchResult(
+            done=(), stopped=stopped, error="x" if stopped == "error" else None
+        ),
+    )
+    monkeypatch.setattr("blumkin.browser.ledger_commands.resolve_store", lambda config: tmp_path)
+    config: Any = SimpleNamespace(config_dir=tmp_path)
+
+    payload = ledger_apply_batch(
+        config, "timesheet", "2026-p21", "day", _batch_file(tmp_path, [{"item": "a"}]), flow="f"
+    )
+
+    assert payload["ok"] is ok
+
+
+def test_apply_batch_text_output_strips_terminal_escapes_from_item_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fake(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return {
+            "error": "BrowserActionError: x",
+            "items": [
+                {
+                    "item": {"item": "a\x1b[31m", "kind": "day", "state": "failed"},
+                    "noop": False,
+                    "status": {"summary": "1 failed"},
+                }
+            ],
+            "not_run": ["b\x1b[32m"],
+            "ok": False,
+            "stopped": "error",
+            "stopped_item": "a\x1b[31m",
+            "total_seconds": 0,
+        }
+
+    monkeypatch.setattr("blumkin.cli.ledger_apply_batch", fake)
+    path = _batch_file(tmp_path, [{"item": "a"}])
+
+    result = _text(
+        "browser", "ledger", "apply-batch", "timesheet", "2026-p21", "day", str(path),
+        "--flow", "fill-day",
+    )  # fmt: skip
+
+    assert "\x1b" not in result.output
+    assert "stopped at a" in result.output and "not run: b" in result.output  # it rendered
+
+
+def test_apply_batch_counts_and_names_the_item_an_error_failed_at(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fake(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return {
+            "error": "BrowserActionError: the page broke",
+            "items": [],
+            "not_run": ["b"],
+            "ok": False,
+            "stopped": "error",
+            "stopped_item": "a",
+            "stopped_state": "failed",
+            "total_seconds": 0,
+        }
+
+    monkeypatch.setattr("blumkin.cli.ledger_apply_batch", fake)
+    path = _batch_file(tmp_path, [{"item": "a"}])
+
+    result = _text(
+        "browser", "ledger", "apply-batch", "timesheet", "2026-p21", "day", str(path),
+        "--flow", "fill-day",
+    )  # fmt: skip
+
+    assert "0 day item(s) listed" in result.output  # only items the result lists are counted
+    assert "stopped at a (failed): BrowserActionError: the page broke" in result.output
+
+
+def test_a_failed_batch_writes_one_message_to_stderr_and_the_whole_result_to_stdout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stopped_batch(monkeypatch, "error")
+    path = _batch_file(tmp_path, [{"item": "a"}])
+
+    result = CliRunner().invoke(
+        main,
+        ["--json", "browser", "ledger", "apply-batch", "timesheet", "2026-p21", "receipt",
+         str(path), "--flow", "attach"],
+    )  # fmt: skip
+
+    assert result.exit_code == EXIT_OTHER
+    assert json.loads(result.stdout)["ok"] is False  # stdout stays one JSON document
+    assert "the batch stopped at a: BrowserActionError: the page broke" in result.stderr
