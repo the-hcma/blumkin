@@ -4524,12 +4524,14 @@ _NATIVE_OPTIONS_JS = "(e) => Array.from(e.options || []).map((o) => o.label || o
 #: own `aria-label`, else its text), then its `aria-label`, then its own text. A label that is
 #: itself labelled by other elements is not followed further.
 _OPTION_NAMES_JS = (
-    "(els) => els.map((e) => { const by = (e.getAttribute('aria-labelledby') || '').split(/\\s+/)"
-    ".map((id) => { const n = id ? document.getElementById(id) : null; "
-    "return n ? (n.getAttribute('aria-label') || n.innerText || n.textContent || '') : ''; })"
-    ".join(' '); "
-    "return (by || e.getAttribute('aria-label') || e.innerText || e.textContent || '')"
-    ".replace(/\\s+/g, ' ').trim(); })"
+    "(els) => els.map((e) => { "
+    "const norm = (t) => (t || '').replace(/\\s+/g, ' ').trim(); "
+    "const ids = Array.from(new Set((e.getAttribute('aria-labelledby') || '').split(/\\s+/))); "
+    "const by = ids.map((id) => { const n = id ? document.getElementById(id) : null; "
+    "return n ? (norm(n.getAttribute('aria-label')) || norm(n.innerText) "
+    "|| norm(n.textContent)) : ''; }).filter(Boolean).join(' '); "
+    "return by || norm(e.getAttribute('aria-label')) || norm(e.innerText) "
+    "|| norm(e.textContent); })"
 )
 
 #: The elements a list scrolls in: itself, what is inside it, and the containers around it up

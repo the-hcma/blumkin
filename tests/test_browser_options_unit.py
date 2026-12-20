@@ -344,12 +344,16 @@ def test_an_option_with_both_labels_is_listed_by_the_name_select_matches() -> No
     <label id=l>Code</label>
     <span id=right hidden>Regular Pay</span>
     <span id=named aria-label="Paid Time Off" hidden>PTO text</span>
+    <span id=blank aria-label=" " hidden>Meals</span>
     <div role=combobox tabindex=0 aria-labelledby=l aria-controls=lb aria-expanded=false id=cb
       onclick="document.getElementById('lb').style.display='block'">x</div>
     <div id=lb role=listbox style="display:none">
       <div role=option aria-labelledby=right aria-label="Wrong">RP</div>
       <div role=option aria-label="Holiday">H</div>
       <div role=option aria-labelledby=named>PTO</div>
+      <div role=option aria-labelledby=blank>x</div>
+      <div role=option aria-labelledby="gone-a gone-b" aria-label="Lodging">y</div>
+      <div role=option aria-labelledby="named named">z</div>
     </div>"""
     with sync_playwright() as playwright:
         browser, page, driver = _driver_page(playwright, html)
@@ -358,9 +362,18 @@ def test_an_option_with_both_labels_is_listed_by_the_name_select_matches() -> No
             page.evaluate("document.getElementById('lb').style.display = 'block'")
 
             # the last one is labelled by an element that has an `aria-label` of its own
-            assert listing.options == ("Regular Pay", "Holiday", "Paid Time Off")
-            for name in listing.options:  # each listed name is one select finds exactly once
-                assert page.get_by_role("option", name=name, exact=True).count() == 1
+            # also a blank `aria-label` on a label (its text is used), references that resolve to
+            # nothing (the option's own `aria-label` is used) and a label named twice (once)
+            assert listing.options == (
+                "Regular Pay",
+                "Holiday",
+                "Paid Time Off",
+                "Meals",
+                "Lodging",
+                "Paid Time Off",
+            )
+            for name in set(listing.options):  # a listed name is one select can match
+                assert page.get_by_role("option", name=name, exact=True).count() >= 1
         finally:
             browser.close()
 

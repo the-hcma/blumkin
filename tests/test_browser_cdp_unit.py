@@ -5841,6 +5841,4 @@ def test_the_option_name_script_reads_aria_labelledby_before_aria_label() -> Non
     from blumkin.browser import cdp
 
     script = cdp._OPTION_NAMES_JS
-    assert script.index("return (by ||") < script.index(
-        "getAttribute('aria-label')", script.index("return (")
-    )
+    assert "return by || norm(e.getAttribute('aria-label'))" in script
