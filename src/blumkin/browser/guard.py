@@ -176,6 +176,7 @@ class GuardedDriver:
     def __init__(self, raw: RawBrowserDriver, policy: GuardPolicy) -> None:
         validate_control_patterns(policy.allowed_controls, policy.extra_deny_names)
         validate_control_patterns(policy.allowed_links, policy.extra_deny_names)
+        self._abandoned = False
         self._allow_all = policy.allow_all_controls
         self._allowed = frozenset(
             _exact(name) for name in policy.allowed_controls if "*" not in name
@@ -320,7 +321,13 @@ class GuardedDriver:
         return chosen
 
     def abandon(self) -> None:
-        """Give up on the connection after a deadline: closing it then skips the teardown."""
+        """Give up on the connection after a deadline: closing it then skips the teardown.
+
+        Once only, however many handlers give up on the same connection.
+        """
+        if self._abandoned:
+            return
+        self._abandoned = True
         abandon = getattr(self._raw, "abandon", None)
         if abandon is not None:
             abandon()

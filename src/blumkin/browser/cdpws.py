@@ -25,7 +25,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
-from blumkin.browser.cdp import BrowserActionError
+from blumkin.browser.cdp import BrowserActionError, DeadlineExpired
 
 DEFAULT_MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 MAX_FRAMES = 32
@@ -264,6 +264,8 @@ class ExistingFrames:
                 rejected=self._rejected,
                 evaluate_timeout_s=self._evaluate_timeout_s,
             )
+        except DeadlineExpired:
+            raise  # a deadline is not "no extra frames": no write may start after it
         except OSError, ValueError, KeyError, TypeError, AttributeError, BrowserActionError:
             return []
         kept = {frame.target_id for frame in found}

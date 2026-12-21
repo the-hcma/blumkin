@@ -3435,6 +3435,17 @@ def _watched_requests(config: BrowserSetup, task: str, seconds: float) -> dict[s
     return _requests_payload(task, entries, hosts, sign_in_hosts, watched=seconds)
 
 
+def _ran_out_of_time(exc: BaseException | None) -> bool:
+    """Whether `exc` is a deadline running out, or was raised because one did."""
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        if isinstance(exc, DeadlineExpired):
+            return True
+        seen.add(id(exc))
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
 def _with_driver(
     config: BrowserSetup,
     task: str,
@@ -3474,6 +3485,14 @@ def _with_driver(
             _require_allowed_page(driver, task, hosts, "the action")
         driver.mark_window(task, hosts, sign_in_hosts)
         return result
+    except BrowserActionError as failed:
+        # A deadline ran out on this connection (a flow step's, or an outer command's), as
+        # itself or wrapped in an error that keeps its own meaning (`CellEditedError` keeps a
+        # ledger step resumable): it is not trusted any more, so the close below skips the calls
+        # that would wait on it. A held form post is still cancelled there, bounded per page.
+        if _ran_out_of_time(failed):
+            driver.abandon()
+        raise
     finally:
         driver.close()
 

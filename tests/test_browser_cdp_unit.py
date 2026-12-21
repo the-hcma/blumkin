@@ -775,7 +775,7 @@ def test_a_playwright_stop_that_hangs_after_a_failed_attach_is_bounded(
 
     from blumkin.browser import cdp
 
-    monkeypatch.setattr(cdp, "_DEADLINE_SLACK_S", 0.2)
+    monkeypatch.setattr(cdp, "_ATTACH_CLEANUP_S", 0.2)
     pw = _Playwright()
     pw.failures = [PlaywrightError("refused")] * 5
     pw.stop = lambda: time.sleep(5)  # type: ignore[method-assign]
@@ -789,7 +789,7 @@ def test_a_playwright_stop_that_hangs_after_a_failed_attach_is_bounded(
             attempts=2,
             timeout_s=0.1,
         )
-    assert time.monotonic() - started < 3
+    assert time.monotonic() - started < 1.5  # one short bound, not the attach's own budget
 
 
 def test_a_browser_close_that_hangs_after_a_failed_attach_is_bounded(
@@ -799,7 +799,7 @@ def test_a_browser_close_that_hangs_after_a_failed_attach_is_bounded(
 
     from blumkin.browser import cdp
 
-    monkeypatch.setattr(cdp, "_DEADLINE_SLACK_S", 0.2)
+    monkeypatch.setattr(cdp, "_ATTACH_CLEANUP_S", 0.2)
     pw = _Playwright()
     pw.browser.contexts = []
     pw.browser.close = lambda: time.sleep(5)  # type: ignore[method-assign]
@@ -1180,6 +1180,29 @@ def test_an_abandoned_connection_still_cancels_a_swallowed_post_before_dropping_
     assert "cdp:a:Page.stopLoading" in context.events
     assert pw.browser.close_calls == 0
     assert pw.stopped == 0
+
+
+def test_a_hung_frame_close_on_an_abandoned_connection_is_bounded_and_the_post_is_still_cancelled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+
+    pw, driver = _driver()
+    driver.block_form_submission()
+    context = pw.browser.contexts[0]
+    page = _named_page("a")
+    _swallow_a_post(driver, page)
+    monkeypatch.setattr(driver, "_detach_bound_s", 0.2)
+    driver._existing_frames = SimpleNamespace(close=lambda: time.sleep(5))
+
+    driver.abandon()
+    started = time.monotonic()
+    driver.close()
+
+    assert time.monotonic() - started < 2  # the hung close ends at its own bound
+    # The bound firing must not stop the held post from being cancelled: that is its purpose.
+    assert "cdp:a:Page.stopLoading" in context.events
+    assert pw.browser.close_calls == 0
 
 
 def test_a_swallowed_post_is_cancelled_before_the_route_goes() -> None:
@@ -4102,6 +4125,92 @@ def test_the_outer_deadline_handler_is_back_after_a_nested_inner_block_ends() ->
         with _deadline(30, "inner", lambda: None):
             pass
         assert signal.getsignal(signal.SIGALRM) is before
+
+
+def test_a_deadline_in_the_frame_listing_reaches_the_caller_not_the_page_frames_alone() -> None:
+    from blumkin.browser.cdp import DeadlineExpired, PlaywrightDriver
+
+    def expires(known: Any) -> list[Any]:
+        raise DeadlineExpired("Expected to finish within 1 seconds, got no answer")
+
+    page = SimpleNamespace(frames=[], main_frame=object(), context=object())
+    driver = PlaywrightDriver(
+        browser=SimpleNamespace(),
+        page=page,
+        playwright=SimpleNamespace(),
+        timeout_s=1,
+        existing_frames=SimpleNamespace(frames=expires, close=lambda: None),
+    )
+
+    with pytest.raises(DeadlineExpired):
+        driver._child_frames()
+
+
+def _list_driver() -> Any:
+    from blumkin.browser.cdp import PlaywrightDriver
+
+    driver = PlaywrightDriver(
+        browser=SimpleNamespace(),
+        page=SimpleNamespace(wait_for_timeout=lambda ms: None, context=object()),
+        playwright=SimpleNamespace(),
+        timeout_s=1,
+    )
+    driver._still_allowed = lambda scope, target: None  # type: ignore[method-assign]
+    return driver
+
+
+class _OpenList:
+    """A popup, its options and the scope around it, as `_read_open_list` walks them."""
+
+    def __init__(self, scroll_error: Exception) -> None:
+        self.error = scroll_error
+        self.pressed: list[str] = []
+        self.lookups = 0
+        self.first = self  # `lists.first` is the popup itself
+        self.opener = SimpleNamespace(evaluate=lambda script: {"controls": ""}, press=self._press)
+
+    def _press(self, key: str, **_: Any) -> None:
+        self.pressed.append(key)
+
+    def count(self) -> int:
+        return 0
+
+    def evaluate(self, script: str, *_: Any) -> Any:
+        raise self.error
+
+    def get_by_role(self, role: str) -> Any:
+        return SimpleNamespace(first=SimpleNamespace(wait_for=lambda **_k: None))
+
+    def locator(self, selector: str) -> Any:
+        self.lookups += 1
+        return self
+
+
+def test_a_deadline_while_a_list_is_read_presses_no_escape_and_looks_nothing_up() -> None:
+    from blumkin.browser.cdp import DeadlineExpired
+
+    driver = _list_driver()
+    popup = _OpenList(DeadlineExpired("Expected to finish within 1 seconds, got no answer"))
+    driver._popup = lambda scope, controls: popup  # type: ignore[method-assign]
+
+    with pytest.raises(DeadlineExpired):
+        driver._read_open_list(popup, popup.opener, object())  # type: ignore[arg-type]
+
+    # The list was not closed with a key press and no lookup ran after the deadline: the
+    # connection is not trusted, and the cleanup would wait on it with no timer left.
+    assert popup.pressed == []
+    assert popup.lookups == 1  # the one that found the list to scroll, before the deadline
+
+
+def test_a_list_read_that_fails_otherwise_is_still_closed_with_escape() -> None:
+    driver = _list_driver()
+    popup = _OpenList(BrowserActionError("the list is gone"))
+    driver._popup = lambda scope, controls: popup  # type: ignore[method-assign]
+
+    with pytest.raises(BrowserActionError, match="the list is gone"):
+        driver._read_open_list(popup, popup.opener, object())  # type: ignore[arg-type]
+
+    assert popup.pressed == ["Escape"]  # an ordinary failure still closes the list, as before
 
 
 def test_a_control_lookup_that_never_answers_is_bounded_whatever_the_wait(
