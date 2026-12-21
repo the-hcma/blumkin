@@ -8428,7 +8428,8 @@ def _update_check_lines(result: UpdateCheck) -> list[str]:
     if result.disabled:
         return [
             f"installed: {result.installed}",
-            "update check: off ([updates] enabled = false in config.toml; --refresh asks anyway)",
+            "update check: off (enabled = false under [updates] in config.toml, or the CI "
+            "variable is set; --refresh asks anyway)",
         ]
     if result.error and not result.outdated:
         return [f"installed: {result.installed}", f"update check: {result.error}"]

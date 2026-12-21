@@ -702,3 +702,14 @@ def test_check_text_keeps_the_release_when_only_the_notes_are_unavailable(checke
 
     assert result.exit_code == EXIT_SUCCESS, result.output
     assert "1.29.0" in result.output and "notes could not be read" in result.output
+
+
+def test_check_text_for_a_disabled_check_names_both_ways_it_is_turned_off(checked) -> None:
+    checked["result"] = _found(disabled=False, features=(), fixes=(), latest=None, outdated=False)
+    checked["result"] = _found(
+        checked=False, disabled=True, features=(), fixes=(), latest=None, outdated=False
+    )
+    result = CliRunner().invoke(main, ["upgrade", "--check"])
+
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    assert "enabled = false" in result.output and "CI" in result.output
