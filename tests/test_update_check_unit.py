@@ -52,6 +52,12 @@ _CHANGELOG = """\
 """
 
 
+@pytest.fixture(autouse=True)
+def _not_in_ci(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests run in CI, which sets `CI`; the automatic check is off there by design."""
+    monkeypatch.delenv("CI", raising=False)
+
+
 def _fetchers(latest: str = "1.30.0", changelog: str = _CHANGELOG) -> tuple[Any, Any, list[str]]:
     calls: list[str] = []
 
@@ -456,7 +462,7 @@ def test_the_automatic_check_is_off_in_ci_but_a_refresh_still_asks(
     assert forced.outdated is True and calls == ["latest", "changelog"]
 
 
-@pytest.mark.parametrize("value", ["", "0", "false"])
+@pytest.mark.parametrize("value", ["", "0", "false", "no"])
 def test_ci_unset_or_falsy_leaves_the_check_on(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
 ) -> None:

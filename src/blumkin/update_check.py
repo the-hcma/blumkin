@@ -2,9 +2,10 @@
 
 An installed blumkin goes stale while the agent using it keeps hitting bugs a release already
 fixed. This asks PyPI for the latest version at most once a period (a day by default, set by
-`[updates] check_every_hours` in config.toml, or off with `enabled = false`, and always off when
-`CI` is set), and when the install is behind, lists the features and fixes the newer releases brought, read from the
-project's public changelog. The answer is remembered between checks, so the agent hears about
+`[updates] check_every_hours` in config.toml, or off with `enabled = false`, and off when the `CI`
+variable is set to a value other than empty, `0`, `false` or `no`), and when the install is
+behind, lists the features and fixes the newer releases brought, read from the project's public
+changelog. The answer is remembered between checks, so the agent hears about
 an available release on every look without a request each time.
 
 Only the public package name goes out (two GETs of a public JSON and a public text file): no
