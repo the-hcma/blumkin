@@ -8430,7 +8430,7 @@ def _update_check_lines(result: UpdateCheck) -> list[str]:
             f"installed: {result.installed}",
             "update check: off ([updates] enabled = false in config.toml; --refresh asks anyway)",
         ]
-    if result.error:
+    if result.error and not result.outdated:
         return [f"installed: {result.installed}", f"update check: {result.error}"]
     if not result.outdated:
         return [f"installed: {result.installed}", "up to date with PyPI"]
@@ -8445,6 +8445,8 @@ def _update_check_lines(result: UpdateCheck) -> list[str]:
     if result.fixes:
         lines.append("bug fixes:")
         lines.extend(f"  - {note}" for note in result.fixes)
+    if result.error:
+        lines.append(f"update check: {result.error}")
     lines.append("run `blumkin upgrade` to install it (ask the user first)")
     return lines
 

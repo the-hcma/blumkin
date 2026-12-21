@@ -694,3 +694,11 @@ def test_check_with_a_bad_updates_table_is_a_usage_error_not_a_traceback(
     assert result.exit_code == EXIT_USAGE
     assert result.exception is None or isinstance(result.exception, SystemExit)
     assert "check_every_hours" in result.output
+
+
+def test_check_text_keeps_the_release_when_only_the_notes_are_unavailable(checked) -> None:
+    checked["result"] = _found(error="the release notes could not be read", features=(), fixes=())
+    result = CliRunner().invoke(main, ["upgrade", "--check"])
+
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    assert "1.29.0" in result.output and "notes could not be read" in result.output

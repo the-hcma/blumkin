@@ -42,7 +42,7 @@ _MAX_NOTE_CHARS = 200
 _MAX_NOTES = 30
 _RELEASE = re.compile(r"^## \[(\d+\.\d+\.\d+)\]")
 _NOTE = re.compile(r"^\* (.+?)(?: \(\[#\d+\]\(.*)?$")
-_VERSION = re.compile(r"\d+\.\d+\.\d+")
+_VERSION = re.compile(r"\d{1,6}\.\d{1,6}\.\d{1,6}")
 _UPDATES_KEYS = {"check_every_hours", "enabled"}
 
 
@@ -174,9 +174,18 @@ def check_for_update(
     if _newer(latest, installed):
         notes = _notes_between(installed, latest, fetch_changelog or _fetch_changelog)
         if notes is None:
-            # The notes could not be read: report the release but remember nothing, so the next
-            # look asks again instead of showing an empty list for the whole period.
-            return _result(installed, latest, (), (), checked=True)
+            # The notes could not be read: report the release but remember nothing (and drop an
+            # older answer), so the next look asks again instead of showing an empty list.
+            with contextlib.suppress(OSError):
+                (config_dir / CACHE_FILENAME).unlink(missing_ok=True)
+            return _result(
+                installed,
+                latest,
+                (),
+                (),
+                checked=True,
+                error="the release notes could not be read",
+            )
         features, fixes = notes
     _save(config_dir, installed, latest, moment, features, fixes)
     return _result(installed, latest, features, fixes, checked=True)
@@ -224,7 +233,7 @@ def _key(version: str) -> tuple[int, ...]:
 def _load(config_dir: Path) -> dict[str, Any] | None:
     try:
         data = json.loads((config_dir / CACHE_FILENAME).read_text())
-    except OSError, ValueError:
+    except OSError, ValueError, RecursionError:
         return None
     if not isinstance(data, dict):
         return None
@@ -252,6 +261,8 @@ def _notes_between(
         notes = parse_changelog(fetch())
     except Exception:  # noqa: BLE001 - the newer version is still worth reporting
         return None
+    if latest not in notes:
+        return None  # an empty or partial answer: do not remember it as "no notes"
     features: list[str] = []
     fixes: list[str] = []
     for version in sorted(notes, key=_key, reverse=True):

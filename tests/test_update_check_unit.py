@@ -362,3 +362,56 @@ def test_load_update_settings_defaults_without_a_config(
 
     monkeypatch.setenv("BLUMKIN_CONFIG_DIR", str(tmp_path))
     assert load_update_settings() == UpdateSettings()
+
+
+def test_a_changelog_failure_says_the_notes_are_unavailable_but_still_reports_the_release(
+    tmp_path: Path,
+) -> None:
+    def broken() -> str:
+        raise OSError("blocked")
+
+    result = check_for_update(
+        tmp_path, installed="1.29.0", settings=UpdateSettings(), now=_NOW,
+        fetch_latest=lambda: "1.30.0", fetch_changelog=broken,
+    )  # fmt: skip
+
+    assert result.outdated is True and result.latest == "1.30.0"
+    assert result.error is not None and "notes" in result.error
+
+
+@pytest.mark.parametrize("changelog", ["", "# Changelog\n\n## [1.2.0] (2026-01-01)\n"])
+def test_a_changelog_without_the_latest_release_is_not_remembered(
+    tmp_path: Path, changelog: str
+) -> None:
+    result, _ = _check(tmp_path, changelog=changelog)
+
+    assert result.outdated is True and result.error is not None
+    assert not (tmp_path / "update_check.json").exists()
+
+
+def test_a_failed_notes_read_drops_an_older_remembered_answer(tmp_path: Path) -> None:
+    _check(tmp_path, latest="1.29.5")  # remembers 1.29.5
+
+    def broken() -> str:
+        raise OSError("blocked")
+
+    check_for_update(
+        tmp_path, installed="1.29.0", settings=UpdateSettings(), now=_NOW + timedelta(hours=1),
+        fetch_latest=lambda: "1.30.0", fetch_changelog=broken, force=True,
+    )  # fmt: skip
+
+    assert not (tmp_path / "update_check.json").exists()
+
+
+def test_a_huge_version_is_refused_not_converted(tmp_path: Path) -> None:
+    result, _ = _check(tmp_path, latest="9" * 5000 + ".0.0")
+
+    assert result.outdated is False and result.error is not None
+
+
+def test_a_deeply_nested_cache_is_ignored_not_crashed_on(tmp_path: Path) -> None:
+    (tmp_path / "update_check.json").write_text("[" * 5000 + "0" + "]" * 5000)
+
+    result, calls = _check(tmp_path)
+
+    assert result.outdated is True and calls == ["latest", "changelog"]
