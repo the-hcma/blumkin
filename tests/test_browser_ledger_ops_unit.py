@@ -2606,3 +2606,228 @@ def test_the_batch_total_adds_raw_durations_before_it_rounds(
     result = _batch(tmp_path, [BatchEntry("a"), BatchEntry("b")], run)
 
     assert result.as_dict()["total_seconds"] == 0.01
+
+
+def test_a_step_that_hangs_ends_the_run_at_its_deadline_with_the_timing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    from blumkin.browser import ledger_ops
+    from blumkin.browser.ledger import instance_status
+    from blumkin.browser.ledger_ops import StepTimedOutError
+
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    monkeypatch.setattr(ledger_ops, "_STEP_DEADLINE_S", 0.2)
+
+    def run(step: Any, values: Any) -> None:
+        if step.action == "fill":
+            time.sleep(5)
+
+    with pytest.raises(
+        StepTimedOutError,
+        match=r"step 2 \(fill\) ran out of time: it did not finish within 0\.2 seconds"
+        r".*--from-step 2.*--from-step 3",
+    ) as e:
+        apply_item(
+            tmp_path, "expense-report", "trip-1", ItemKind.DAY, "2026-10-01",
+            flow_name="add-line", values={"Amount": "8"}, model=_model(), run_step=run,
+        )  # fmt: skip
+
+    steps = e.value.step_timing["steps"]  # type: ignore[attr-defined]
+    assert [x["step"] for x in steps] == [1, 2]
+    assert steps[1]["seconds"] < 2.0
+    (held,) = instance_status(tmp_path, "expense-report", "trip-1").items
+    assert held.state is ItemState.STAGED  # not marked failed
+    assert (held.resume_flow, held.resume_step) == ("add-line", 2)
+
+
+def test_an_error_swallowed_into_another_on_the_way_out_still_ends_as_the_step_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    from blumkin.browser import ledger_ops
+    from blumkin.browser.cdp import BrowserActionError
+    from blumkin.browser.ledger_ops import StepTimedOutError
+
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    monkeypatch.setattr(ledger_ops, "_STEP_DEADLINE_S", 0.2)
+
+    def run(step: Any, values: Any) -> None:
+        if step.action == "fill":
+            try:
+                time.sleep(5)
+            except BrowserActionError as inner:
+                raise BrowserActionError("a handler made this one") from inner
+
+    with pytest.raises(StepTimedOutError, match="ran out of time"):
+        apply_item(
+            tmp_path, "expense-report", "trip-1", ItemKind.DAY, "2026-10-01",
+            flow_name="add-line", values={"Amount": "8"}, model=_model(), run_step=run,
+        )  # fmt: skip
+
+
+def test_a_deadline_an_action_ran_out_on_by_itself_is_not_called_the_step_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.browser import cdp, ledger_ops
+
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    monkeypatch.setattr(ledger_ops, "_STEP_DEADLINE_S", 30.0)
+
+    def run(step: Any, values: Any) -> None:
+        if step.action == "fill":
+            raise cdp.DeadlineExpired("Expected to fill within 3 seconds, got no answer")
+
+    with pytest.raises(cdp.DeadlineExpired, match="within 3 seconds"):
+        apply_item(
+            tmp_path, "expense-report", "trip-1", ItemKind.DAY, "2026-10-01",
+            flow_name="add-line", values={"Amount": "8"}, model=_model(), run_step=run,
+        )  # fmt: skip
+
+
+def test_a_handoff_step_has_no_step_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    from blumkin.browser import ledger_ops
+    from blumkin.browser.ledger_ops import HandoffRequired
+
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    monkeypatch.setattr(ledger_ops, "_STEP_DEADLINE_S", 0.05)
+
+    def run(step: Any, values: Any) -> None:
+        if step.action == "handoff":
+            time.sleep(0.3)
+            raise HandoffRequired("finish by hand")
+
+    result = apply_item(
+        tmp_path, "expense-report", "trip-1", ItemKind.DAY, "2026-10-01",
+        flow_name="attach", model=_handoff_model(), run_step=run,
+    )  # fmt: skip
+
+    assert result.paused is not None
+
+
+def test_a_timeout_on_the_first_step_refuses_a_plain_retry_but_allows_an_explicit_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    from blumkin.browser import ledger_ops
+    from blumkin.browser.ledger_ops import LedgerError, StepTimedOutError
+
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    monkeypatch.setattr(ledger_ops, "_STEP_DEADLINE_S", 0.2)
+
+    def slow(step: Any, values: Any) -> None:
+        time.sleep(5)
+
+    with pytest.raises(StepTimedOutError, match="--from-step 1 if it did not"):
+        apply_item(
+            tmp_path, "expense-report", "trip-1", ItemKind.DAY, "2026-10-01",
+            flow_name="add-line", values={"Amount": "8"}, model=_model(), run_step=slow,
+        )  # fmt: skip
+
+    # Step 1 may already have taken effect: repeating it unasked could do it twice.
+    with pytest.raises(LedgerError, match=r"may or may not.*--from-step 1.*--from-step 2"):
+        apply_item(
+            tmp_path, "expense-report", "trip-1", ItemKind.DAY, "2026-10-01",
+            flow_name="add-line", values={"Amount": "8"}, model=_model(),
+            run_step=lambda s, v: None,
+        )  # fmt: skip
+
+    again = apply_item(
+        tmp_path, "expense-report", "trip-1", ItemKind.DAY, "2026-10-01",
+        flow_name="add-line", values={"Amount": "8"}, model=_model(),
+        run_step=lambda s, v: None, start_at=1,
+    )  # fmt: skip
+    assert again.item.state is ItemState.FILLED
+
+    assert again.item.resume_unsure is False  # a later state change clears the doubt
+
+
+def test_a_timeout_whose_doubt_cannot_be_saved_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    from blumkin.browser import ledger_ops
+    from blumkin.browser.ledger_ops import LedgerError, StepTimedOutError
+
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    monkeypatch.setattr(ledger_ops, "_STEP_DEADLINE_S", 0.2)
+
+    def cannot_save(*a: Any, **k: Any) -> None:
+        raise LedgerError("the instance was closed")
+
+    monkeypatch.setattr(ledger_ops, "record_resume", cannot_save)
+
+    with pytest.raises(StepTimedOutError, match="could not save that.*NOT refused"):
+        apply_item(
+            tmp_path, "expense-report", "trip-1", ItemKind.DAY, "2026-10-01",
+            flow_name="add-line", values={"Amount": "8"}, model=_model(),
+            run_step=lambda s, v: time.sleep(5),
+        )  # fmt: skip
+
+
+def test_a_goto_step_has_no_step_deadline_so_a_sign_in_window_is_not_cut_short(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    from blumkin.browser import ledger_ops
+
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    monkeypatch.setattr(ledger_ops, "_STEP_DEADLINE_S", 0.05)
+    from dataclasses import replace
+
+    model = replace(
+        _model(),
+        flows=(
+            Flow(
+                name="open",
+                steps=(FlowStep(action="goto", control=None, expect=None, page="form"),),
+            ),
+        ),
+    )
+
+    result = apply_item(
+        tmp_path, "expense-report", "trip-1", ItemKind.DAY, "2026-10-01",
+        flow_name="open", values={"url": "https://erp.example.com/x"}, model=model,
+        run_step=lambda s, v: time.sleep(0.3),
+    )  # fmt: skip
+
+    assert result.item.state is ItemState.FILLED
+
+
+def test_a_timed_out_step_that_the_flow_no_longer_has_reports_the_changed_flow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    from blumkin.browser import ledger_ops
+    from blumkin.browser.ledger import record_resume
+    from blumkin.browser.ledger_ops import LedgerError
+
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    monkeypatch.setattr(ledger_ops, "_STEP_DEADLINE_S", 0.2)
+    with pytest.raises(ledger_ops.StepTimedOutError):
+        apply_item(
+            tmp_path, "expense-report", "trip-1", ItemKind.DAY, "2026-10-01",
+            flow_name="add-line", values={"Amount": "8"}, model=_model(),
+            run_step=lambda s, v: time.sleep(5),
+        )  # fmt: skip
+    # The flow was shortened since: step 1 is the last step now, and the saved stop is past it.
+    record_resume(
+        tmp_path, "expense-report", "trip-1", ItemKind.DAY, "2026-10-01", "add-line", 3, unsure=True
+    )
+
+    with pytest.raises(LedgerError, match="now has 2 steps"):
+        apply_item(
+            tmp_path, "expense-report", "trip-1", ItemKind.DAY, "2026-10-01",
+            flow_name="add-line", values={"Amount": "8"}, model=_model(),
+            run_step=lambda s, v: None,
+        )  # fmt: skip

@@ -1407,11 +1407,19 @@ def _emit_ledger(payload: dict[str, Any], *, as_json: bool, items: bool = False)
             )
     for held in payload.get("items", ()):
         if held.get("resume"):  # a flow that stopped part way: where, so it is not repeated
-            lines.append(
-                f"  {held['kind']} {held['item']}: stopped in flow "
-                f"{sanitize_terminal(held['resume']['flow'])}, go on with "
-                f"--from-step {held['resume']['step']}"
-            )
+            where = held["resume"]["step"]
+            flow_name = sanitize_terminal(held["resume"]["flow"])
+            if held["resume"].get("unsure"):  # a timeout: the step may have taken effect
+                lines.append(
+                    f"  {held['kind']} {held['item']}: step {where} of flow {flow_name} ran out "
+                    f"of time and may or may not have taken effect; look at the page, then go on "
+                    f"with --from-step {where} if it did not, or --from-step {where + 1} if it did"
+                )
+            else:
+                lines.append(
+                    f"  {held['kind']} {held['item']}: stopped in flow {flow_name}, go on with "
+                    f"--from-step {where}"
+                )
     for note in payload.get("decisions") or ():
         if note["answer"] is None:
             lines.append(f"  decision {note['id']} (open): {sanitize_terminal(note['text'])}")

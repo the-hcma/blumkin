@@ -29,6 +29,7 @@ from blumkin.browser.ledger import (
     record_decisions,
     record_item,
     record_report,
+    record_resume,
     record_session,
     resolve_decision,
 )
@@ -1450,3 +1451,23 @@ def test_a_second_attach_is_a_damaged_journal(tmp_path: Path) -> None:
     _attach_line(tmp_path, "r1", ["12ab34cd" * 8])
     with pytest.raises(LedgerJournalError):
         instance_status(tmp_path, "expense-report", "trip")
+
+
+def test_a_timed_out_step_is_saved_under_its_own_event_so_an_older_blumkin_refuses_it(
+    tmp_path: Path,
+) -> None:
+    begin_instance(tmp_path, "expense-report", "trip")
+    _stage_with(tmp_path, "r1", ())
+    record_resume(tmp_path, "expense-report", "trip", ItemKind.RECEIPT, "r1", "add", 1, unsure=True)
+    events = [
+        json.loads(x)["event"]
+        for x in _journal(tmp_path, "expense-report", "trip").read_text().splitlines()
+    ]
+    # A new event name: a blumkin from before it refuses the journal instead of reading the
+    # stop as one a plain re-run may repeat.
+    assert events[-1] == "resume_unsure"
+    (held,) = instance_status(tmp_path, "expense-report", "trip").items
+    assert held.resume_unsure is True
+    record_resume(tmp_path, "expense-report", "trip", ItemKind.RECEIPT, "r1", "add", 2)
+    (again,) = instance_status(tmp_path, "expense-report", "trip").items
+    assert again.resume_unsure is False  # a later, certain stop replaces the doubt

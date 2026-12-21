@@ -4264,8 +4264,11 @@ def open_driver(
             f"Expected to attach to {endpoint}, got {detail} after {attempts} attempts"
         )
     except BaseException:
-        with contextlib.suppress(_playwright_error()):
-            playwright.stop()
+        # Bounded on its own: an outer alarm that already fired (a flow step's deadline) is spent,
+        # and a stop that waits on a connection that stopped answering would hold the caller.
+        with contextlib.suppress(_playwright_error(), _DeadlineExpired):
+            with _deadline(timeout_s + _DEADLINE_SLACK_S, "stop the browser library"):
+                playwright.stop()
         raise
 
 
@@ -4996,7 +4999,28 @@ def _deadline(
 
     nearer, _ = signal.getitimer(signal.ITIMER_REAL)
     if 0 < nearer < seconds:  # an outer deadline that is nearer than this one still applies
-        yield
+        outer = signal.getsignal(signal.SIGALRM)
+        inside = [True]
+
+        def chained(signum: int, frame: Any) -> None:
+            # The outer alarm is what fires, so this block's cut runs here, inside the alarm
+            # handler, before the outer error is raised: a broad `except` in the block that
+            # swallows that error cannot skip it, as with this block's own bound.
+            if inside[0] and on_fire is not None:
+                with contextlib.suppress(Exception):
+                    on_fire()
+            if callable(outer):
+                outer(signum, frame)
+
+        if on_fire is None:
+            yield
+            return
+        signal.signal(signal.SIGALRM, chained)
+        try:
+            yield
+        finally:
+            inside[0] = False
+            signal.signal(signal.SIGALRM, outer if outer is not None else signal.SIG_DFL)
         return
 
     live = [True]
@@ -5250,8 +5274,9 @@ def _driver_for(
         page = _first_page(contexts[0], endpoint, timeout_s, open_page=open_page)
         page.set_default_timeout(timeout_s * 1000)
     except BaseException:
-        with contextlib.suppress(_playwright_error()):
-            browser.close()
+        with contextlib.suppress(_playwright_error(), _DeadlineExpired):
+            with _deadline(timeout_s + _DEADLINE_SLACK_S, "close the browser connection"):
+                browser.close()
         raise
     if existing_frames is None and read_existing_frames:
         existing_frames = _existing_frames_for(endpoint, page, timeout_s)

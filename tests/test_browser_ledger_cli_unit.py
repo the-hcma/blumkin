@@ -506,6 +506,22 @@ def test_status_shows_where_a_flow_stopped_for_an_item(tmp_path: Path) -> None:
     assert item["resume"] == {"flow": "fill-day", "step": 4}
 
 
+def test_status_says_a_timed_out_step_may_have_taken_effect(tmp_path: Path) -> None:
+    from blumkin.browser.ledger import ItemKind, ItemState, record_item, record_resume
+
+    _begin()
+    config = tmp_path / "config"
+    record_item(config, "timesheet", "2026-p21", ItemKind.DAY, "d1", ItemState.STAGED)
+    record_resume(config, "timesheet", "2026-p21", ItemKind.DAY, "d1", "fill-day", 4, unsure=True)
+
+    (item,) = _json(_run("browser", "ledger", "status", "timesheet", "2026-p21"))["items"]
+    text = _text("browser", "ledger", "status", "timesheet", "2026-p21").output
+
+    assert item["resume"] == {"flow": "fill-day", "step": 4, "unsure": True}
+    assert "may or may not have taken effect" in text
+    assert "--from-step 4 if it did not" in text and "--from-step 5 if it did" in text
+
+
 def test_apply_passes_restart_on_and_refuses_it_with_from_step(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

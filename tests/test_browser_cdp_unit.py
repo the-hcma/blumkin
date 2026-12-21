@@ -768,6 +768,52 @@ def test_a_browser_with_no_context_is_closed_and_playwright_stopped_once() -> No
     assert pw.stopped == 1
 
 
+def test_a_playwright_stop_that_hangs_after_a_failed_attach_is_bounded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+
+    from blumkin.browser import cdp
+
+    monkeypatch.setattr(cdp, "_DEADLINE_SLACK_S", 0.2)
+    pw = _Playwright()
+    pw.failures = [PlaywrightError("refused")] * 5
+    pw.stop = lambda: time.sleep(5)  # type: ignore[method-assign]
+    started = time.monotonic()
+    with pytest.raises(BrowserAttachError):
+        open_driver(
+            "http://127.0.0.1:40123",
+            factory=lambda: pw,
+            fetch_version=_good_version,
+            sleep=lambda _s: None,
+            attempts=2,
+            timeout_s=0.1,
+        )
+    assert time.monotonic() - started < 3
+
+
+def test_a_browser_close_that_hangs_after_a_failed_attach_is_bounded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+
+    from blumkin.browser import cdp
+
+    monkeypatch.setattr(cdp, "_DEADLINE_SLACK_S", 0.2)
+    pw = _Playwright()
+    pw.browser.contexts = []
+    pw.browser.close = lambda: time.sleep(5)  # type: ignore[method-assign]
+    started = time.monotonic()
+    with pytest.raises(BrowserAttachError):
+        open_driver(
+            "http://127.0.0.1:40123",
+            factory=lambda: pw,
+            fetch_version=_good_version,
+            timeout_s=0.1,
+        )
+    assert time.monotonic() - started < 3
+
+
 def test_the_timeout_in_an_action_error_is_labelled_as_a_timeout_setting() -> None:
     pw, driver = _driver()
     pw.page.missing.add("Amount")
@@ -4015,6 +4061,47 @@ def test_a_nearer_outer_deadline_is_kept_inside_a_longer_inner_one() -> None:
             with _deadline(30, "inner"):
                 time.sleep(3)
     assert time.monotonic() - started < 2
+
+
+def test_an_inner_deadline_still_cuts_its_connection_when_a_nearer_outer_one_fires() -> None:
+    import time
+
+    from blumkin.browser.cdp import BrowserActionError, _deadline
+
+    cut: list[bool] = []
+    with pytest.raises(BrowserActionError, match="outer"):
+        with _deadline(0.3, "outer"):
+            with _deadline(30, "inner", lambda: cut.append(True)):
+                time.sleep(3)
+    assert cut == [True]
+
+
+def test_an_inner_deadline_cuts_its_connection_even_when_the_block_swallows_the_outer_one() -> None:
+    import time
+
+    from blumkin.browser.cdp import BrowserActionError, _deadline
+
+    cut: list[bool] = []
+    with pytest.raises(BrowserActionError, match="outer"):
+        with _deadline(0.3, "outer"):
+            with _deadline(30, "inner", lambda: cut.append(True)):
+                try:
+                    time.sleep(3)
+                except Exception:  # noqa: BLE001, S110 - the case under test
+                    pass
+    assert cut == [True]
+
+
+def test_the_outer_deadline_handler_is_back_after_a_nested_inner_block_ends() -> None:
+    import signal
+
+    from blumkin.browser.cdp import _deadline
+
+    with _deadline(5, "outer"):
+        before = signal.getsignal(signal.SIGALRM)
+        with _deadline(30, "inner", lambda: None):
+            pass
+        assert signal.getsignal(signal.SIGALRM) is before
 
 
 def test_a_control_lookup_that_never_answers_is_bounded_whatever_the_wait(
