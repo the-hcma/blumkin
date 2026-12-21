@@ -2709,3 +2709,41 @@ def test_a_handoff_step_has_no_step_deadline(
     )  # fmt: skip
 
     assert result.paused is not None
+
+
+def test_a_timeout_on_the_first_step_refuses_a_plain_retry_but_allows_an_explicit_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    from blumkin.browser import ledger_ops
+    from blumkin.browser.ledger_ops import LedgerError, StepTimedOutError
+
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    monkeypatch.setattr(ledger_ops, "_STEP_DEADLINE_S", 0.2)
+
+    def slow(step: Any, values: Any) -> None:
+        time.sleep(5)
+
+    with pytest.raises(StepTimedOutError, match="--from-step 1 if it did not"):
+        apply_item(
+            tmp_path, "expense-report", "trip-1", ItemKind.DAY, "2026-10-01",
+            flow_name="add-line", values={"Amount": "8"}, model=_model(), run_step=slow,
+        )  # fmt: skip
+
+    # Step 1 may already have taken effect: repeating it unasked could do it twice.
+    with pytest.raises(LedgerError, match=r"may or may not.*--from-step 1.*--from-step 2"):
+        apply_item(
+            tmp_path, "expense-report", "trip-1", ItemKind.DAY, "2026-10-01",
+            flow_name="add-line", values={"Amount": "8"}, model=_model(),
+            run_step=lambda s, v: None,
+        )  # fmt: skip
+
+    again = apply_item(
+        tmp_path, "expense-report", "trip-1", ItemKind.DAY, "2026-10-01",
+        flow_name="add-line", values={"Amount": "8"}, model=_model(),
+        run_step=lambda s, v: None, start_at=1,
+    )  # fmt: skip
+    assert again.item.state is ItemState.FILLED
+
+    assert again.item.resume_unsure is False  # a later state change clears the doubt

@@ -64,6 +64,9 @@ class ItemRecord:
     #: (see `record_resume`). Any later change of the item's state clears it.
     resume_flow: str | None = None
     resume_step: int | None = None
+    #: The stop was a timeout: the step may have taken effect, so even a stop at step 1 refuses a
+    #: plain re-run (a step that was definitely not made does not).
+    resume_unsure: bool = False
     #: Why an `excluded` item was left out, one of `EXCLUDE_REASONS` (never free text).
     excluded_reason: str | None = None
     #: The hashes of the other files that support this receipt (the invoice is `sha256`, a
@@ -431,7 +434,15 @@ def expect_items(
 
 
 def record_resume(
-    config_dir: Path, task: str, instance: str, kind: ItemKind, item: str, flow: str, step: int
+    config_dir: Path,
+    task: str,
+    instance: str,
+    kind: ItemKind,
+    item: str,
+    flow: str,
+    step: int,
+    *,
+    unsure: bool = False,
 ) -> LedgerStatus:
     """Remember that a flow stopped part way for a staged item, and the step to go on from.
 
@@ -462,7 +473,15 @@ def record_resume(
             )
         _append(
             journal,
-            {"event": "resume", "flow": flow, "item": item, "kind": kind.value, "step": step},
+            {
+                # A timeout has its own event name, so a blumkin from before it refuses the
+                # journal outright, instead of reading it as a stop that is safe to repeat.
+                "event": "resume_unsure" if unsure else "resume",
+                "flow": flow,
+                "item": item,
+                "kind": kind.value,
+                "step": step,
+            },
         )
         return _status(journal, task, instance)
 
@@ -1203,14 +1222,19 @@ def _apply(folded: _Folded | None, entry: dict[str, Any]) -> _Folded:
             report_id=None if report_id is None else str(report_id),
             total_confirmed=total_confirmed,
         )
-    elif event == "resume":
+    elif event in ("resume", "resume_unsure"):
         folded.session = None
         key = (ItemKind(entry["kind"]), entry["item"])
         held = folded.items.get(key)
         _check_resume(entry["flow"], entry["step"])
         if held is None or held.state is not ItemState.STAGED:
             raise ValueError("resume for an item that is not staged")
-        folded.items[key] = replace(held, resume_flow=entry["flow"], resume_step=entry["step"])
+        folded.items[key] = replace(
+            held,
+            resume_flow=entry["flow"],
+            resume_step=entry["step"],
+            resume_unsure=event == "resume_unsure",
+        )
     elif event == "decision":
         # A note is not work: it keeps the pending-session hint (the handoff writes it).
         number = len(folded.decisions) + 1
@@ -1254,6 +1278,7 @@ def _apply(folded: _Folded | None, entry: dict[str, Any]) -> _Folded:
             excluded_reason=entry["reason"],
             resume_flow=None,
             resume_step=None,
+            resume_unsure=False,
             state=ItemState.EXCLUDED,
         )
     elif event == "include":

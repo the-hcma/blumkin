@@ -1174,7 +1174,11 @@ saved in the ledger (`status` shows it for the item): while it is, a run with no
 refused and names the step to resume from, since running the flow again from step 1 would repeat
 what was done; `--restart` says that is meant, and the other flow, or an item that stopped in a
 different flow, is refused the same way (except a stop at step 1, where nothing was made yet, so a
-plain re-run, even with another flow, just starts again). `--from-step` is taken as given. A
+plain re-run, even with another flow, just starts again). A step that runs past its 120 second
+deadline ends the run with its timing and is saved the same way, even at step 1: it may or may
+not have taken effect, so a plain re-run is refused, and you choose `--from-step N` (it did not)
+or `--from-step N+1` (it did) after looking at the page, or `--restart`. `--from-step` is taken
+as given. A
 journal that holds such an entry is not read by a blumkin from before this change.
 """
 

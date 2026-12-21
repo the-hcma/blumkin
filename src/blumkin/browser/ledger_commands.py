@@ -491,7 +491,10 @@ def _payload(status: LedgerStatus) -> dict[str, Any]:
             | ({"also_sha256": list(item.also_sha256)} if item.also_sha256 else {})
             | ({"excluded_reason": item.excluded_reason} if item.excluded_reason else {})
             | (
-                {"resume": {"flow": item.resume_flow, "step": item.resume_step}}
+                {
+                    "resume": {"flow": item.resume_flow, "step": item.resume_step}
+                    | ({"unsure": True} if item.resume_unsure else {})
+                }
                 if item.resume_step is not None
                 else {}
             )

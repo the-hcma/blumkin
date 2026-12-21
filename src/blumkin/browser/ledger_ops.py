@@ -386,13 +386,23 @@ def _refuse_by_request(
         if existing is not None and existing.state is ItemState.STAGED
         else None
     )
-    if pending_step is not None and pending_step > 1 and not restart:
+    unsure = existing is not None and existing.resume_unsure
+    if pending_step is not None and (pending_step > 1 or unsure) and not restart:
         stopped_in = existing.resume_flow if existing is not None else None
         if start_at is None and pending_step > len(flow.steps) + 1:
             raise LedgerError(
                 f"Expected {item!r} to go on from step {pending_step} of flow {stopped_in!r}, "
                 f"where it stopped, got a flow that now has {len(flow.steps)} steps; look at "
                 "the page, then run again with --restart"
+            )
+        if start_at is None and unsure:
+            raise LedgerError(
+                f"Expected {item!r} to go on from step {pending_step} of flow {stopped_in!r}, "
+                f"where it ran out of time, got a run from the start; that step may or may not "
+                f"have taken effect, so look at the page, then run again with --from-step "
+                f"{pending_step} if it did not, or --from-step {pending_step + 1} if it did, or "
+                "with --restart to run the flow again from step 1 (steps already done are "
+                "repeated)"
             )
         if start_at is None:
             raise LedgerError(
@@ -561,7 +571,9 @@ def apply_item(
             except StepTimedOutError as slow:
                 # Whether the step took effect is not known, so neither "made" nor "not made" is
                 # said: the page is looked at, then the run goes on from this step or the next.
-                _remember_stop(config_dir, task, instance, kind, item, flow_name, number)
+                _remember_stop(
+                    config_dir, task, instance, kind, item, flow_name, number, unsure=True
+                )
                 raise StepTimedOutError(
                     f"Flow step {number} ({step.action}) ran out of time: {slow}; it may or may "
                     f"not have taken effect, and the item was not marked failed. Look at the page, "
@@ -1168,7 +1180,15 @@ def _default_run_step(task: str, site: SiteModel | None = None) -> StepRunner:
 
 
 def _remember_stop(
-    config_dir: Path, task: str, instance: str, kind: ItemKind, item: str, flow: str, step: int
+    config_dir: Path,
+    task: str,
+    instance: str,
+    kind: ItemKind,
+    item: str,
+    flow: str,
+    step: int,
+    *,
+    unsure: bool = False,
 ) -> None:
     """Save where a flow stopped, without ever hiding why it stopped.
 
@@ -1178,7 +1198,7 @@ def _remember_stop(
     held across a run, so two runs for one item at the same time are not serialized by it.
     """
     with contextlib.suppress(LedgerError, OSError):
-        record_resume(config_dir, task, instance, kind, item, flow, step)
+        record_resume(config_dir, task, instance, kind, item, flow, step, unsure=unsure)
 
 
 def _within[T](deadline_s: float, fn: Callable[[], T], *, number: int) -> T:
