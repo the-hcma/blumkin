@@ -2606,3 +2606,106 @@ def test_the_batch_total_adds_raw_durations_before_it_rounds(
     result = _batch(tmp_path, [BatchEntry("a"), BatchEntry("b")], run)
 
     assert result.as_dict()["total_seconds"] == 0.01
+
+
+def test_a_step_that_hangs_ends_the_run_at_its_deadline_with_the_timing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    from blumkin.browser import ledger_ops
+    from blumkin.browser.ledger import instance_status
+    from blumkin.browser.ledger_ops import StepTimedOutError
+
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    monkeypatch.setattr(ledger_ops, "_STEP_DEADLINE_S", 0.2)
+
+    def run(step: Any, values: Any) -> None:
+        if step.action == "fill":
+            time.sleep(5)
+
+    with pytest.raises(
+        StepTimedOutError,
+        match=r"step 2 \(fill\) ran out of time: it did not finish within 0\.2 seconds"
+        r".*--from-step 2.*--from-step 3",
+    ) as e:
+        apply_item(
+            tmp_path, "expense-report", "trip-1", ItemKind.DAY, "2026-10-01",
+            flow_name="add-line", values={"Amount": "8"}, model=_model(), run_step=run,
+        )  # fmt: skip
+
+    steps = e.value.step_timing["steps"]  # type: ignore[attr-defined]
+    assert [x["step"] for x in steps] == [1, 2]
+    assert steps[1]["seconds"] < 2.0
+    (held,) = instance_status(tmp_path, "expense-report", "trip-1").items
+    assert held.state is ItemState.STAGED  # not marked failed
+    assert (held.resume_flow, held.resume_step) == ("add-line", 2)
+
+
+def test_an_error_swallowed_into_another_on_the_way_out_still_ends_as_the_step_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    from blumkin.browser import ledger_ops
+    from blumkin.browser.cdp import BrowserActionError
+    from blumkin.browser.ledger_ops import StepTimedOutError
+
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    monkeypatch.setattr(ledger_ops, "_STEP_DEADLINE_S", 0.2)
+
+    def run(step: Any, values: Any) -> None:
+        if step.action == "fill":
+            try:
+                time.sleep(5)
+            except BrowserActionError as inner:
+                raise BrowserActionError("a handler made this one") from inner
+
+    with pytest.raises(StepTimedOutError, match="ran out of time"):
+        apply_item(
+            tmp_path, "expense-report", "trip-1", ItemKind.DAY, "2026-10-01",
+            flow_name="add-line", values={"Amount": "8"}, model=_model(), run_step=run,
+        )  # fmt: skip
+
+
+def test_a_deadline_an_action_ran_out_on_by_itself_is_not_called_the_step_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.browser import cdp, ledger_ops
+
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    monkeypatch.setattr(ledger_ops, "_STEP_DEADLINE_S", 30.0)
+
+    def run(step: Any, values: Any) -> None:
+        if step.action == "fill":
+            raise cdp.DeadlineExpired("Expected to fill within 3 seconds, got no answer")
+
+    with pytest.raises(cdp.DeadlineExpired, match="within 3 seconds"):
+        apply_item(
+            tmp_path, "expense-report", "trip-1", ItemKind.DAY, "2026-10-01",
+            flow_name="add-line", values={"Amount": "8"}, model=_model(), run_step=run,
+        )  # fmt: skip
+
+
+def test_a_handoff_step_has_no_step_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    from blumkin.browser import ledger_ops
+    from blumkin.browser.ledger_ops import HandoffRequired
+
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    monkeypatch.setattr(ledger_ops, "_STEP_DEADLINE_S", 0.05)
+
+    def run(step: Any, values: Any) -> None:
+        if step.action == "handoff":
+            time.sleep(0.3)
+            raise HandoffRequired("finish by hand")
+
+    result = apply_item(
+        tmp_path, "expense-report", "trip-1", ItemKind.DAY, "2026-10-01",
+        flow_name="attach", model=_handoff_model(), run_step=run,
+    )  # fmt: skip
+
+    assert result.paused is not None

@@ -23,6 +23,7 @@ from blumkin.browser.cdp import (
     BrowserAttachError,
     CellEditedError,
     CellNotCommittedError,
+    deadline,
 )
 from blumkin.browser.flow_params import validate_bindings, validate_cell_values, validate_params
 from blumkin.browser.guard import SubmitBlockedError
@@ -65,6 +66,10 @@ _STARTS_ON_WAIT_S = 10.0
 #: pause costs this much heading polling on top of the page's own settle wait (which can add a few
 #: seconds more while requests keep going): it is not a bound on the whole pause.
 _HANDOFF_LOOK_S = 6.0
+#: The longest one flow step may run before the run stops at it (a handoff is the person's, so it
+#: has no such bound). A step that hangs would otherwise hold the run for as long as the page does
+#: and leave no word of where the time went (#1075).
+_STEP_DEADLINE_S = 120.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -276,6 +281,10 @@ class HandoffRequired(Exception):  # noqa: N818 - a pause the run reports, not a
 
 class StepConditionError(BrowserActionError):
     """A step ran, but the heading it states never showed (a runtime failure, not a bad request)."""
+
+
+class StepTimedOutError(StepConditionError):
+    """A step ran past its deadline: whether it took effect is not known."""
 
 
 class StepNotMadeError(StepConditionError):
@@ -516,7 +525,13 @@ def apply_item(
             began = time.monotonic()
             try:
                 try:
-                    outcome = runner(step, bindings)
+                    outcome = (
+                        runner(step, bindings)
+                        if step.action.strip().lower() == "handoff"
+                        else _within(
+                            _STEP_DEADLINE_S, lambda: runner(step, bindings), number=number
+                        )
+                    )
                 finally:
                     # Timed even when it pauses the run (a handoff) or raises: the error that
                     # ends the run carries the timing up to this step (`_attach_timing`).
@@ -543,6 +558,16 @@ def apply_item(
                 # same step once the browser is signed in; the item is not marked failed (#1009).
                 _remember_stop(config_dir, task, instance, kind, item, flow_name, number)
                 raise
+            except StepTimedOutError as slow:
+                # Whether the step took effect is not known, so neither "made" nor "not made" is
+                # said: the page is looked at, then the run goes on from this step or the next.
+                _remember_stop(config_dir, task, instance, kind, item, flow_name, number)
+                raise StepTimedOutError(
+                    f"Flow step {number} ({step.action}) ran out of time: {slow}; it may or may "
+                    f"not have taken effect, and the item was not marked failed. Look at the page, "
+                    f"then resume with --from-step {number} if it did not take effect, or "
+                    f"--from-step {number + 1} if it did"
+                ) from slow
             except StepConditionError as failed:
                 # The step itself was made: the item stays as it is and the way on is named, so
                 # a plain re-run from step 1 does not repeat what already happened. The place is
@@ -1154,6 +1179,32 @@ def _remember_stop(
     """
     with contextlib.suppress(LedgerError, OSError):
         record_resume(config_dir, task, instance, kind, item, flow, step)
+
+
+def _within[T](deadline_s: float, fn: Callable[[], T], *, number: int) -> T:
+    """Run one step, and end the run at it when it takes longer than `deadline_s` seconds.
+
+    This is a timer signal in the calling thread (main thread only, as every other deadline
+    is), not a worker thread: the step's own bounds keep working, and nothing is left driving the
+    browser after the run has moved on. Whether an overrunning step took effect is not known,
+    so it is reported as timed out, never as made or as not made.
+
+    Only this timer's own expiry is converted: the flag is set by its alarm handler, so a
+    deadline an action ran out on by itself keeps its own error, and an inner handler that turned
+    the alarm into another error on the way out still ends as the step's deadline.
+    """
+    own = [False]
+
+    def fired() -> None:
+        own[0] = True
+
+    try:
+        with deadline(deadline_s, f"finish flow step {number}", fired):
+            return fn()
+    except Exception as ended:
+        if not own[0]:
+            raise
+        raise StepTimedOutError(f"it did not finish within {deadline_s:g} seconds") from ended
 
 
 def _attach_timing(exc: BaseException, timing: Sequence[tuple[int, str, float]]) -> None:
