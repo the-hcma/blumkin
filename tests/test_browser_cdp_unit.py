@@ -775,7 +775,7 @@ def test_a_playwright_stop_that_hangs_after_a_failed_attach_is_bounded(
 
     from blumkin.browser import cdp
 
-    monkeypatch.setattr(cdp, "_DEADLINE_SLACK_S", 0.2)
+    monkeypatch.setattr(cdp, "_ATTACH_CLEANUP_S", 0.2)
     pw = _Playwright()
     pw.failures = [PlaywrightError("refused")] * 5
     pw.stop = lambda: time.sleep(5)  # type: ignore[method-assign]
@@ -789,7 +789,7 @@ def test_a_playwright_stop_that_hangs_after_a_failed_attach_is_bounded(
             attempts=2,
             timeout_s=0.1,
         )
-    assert time.monotonic() - started < 3
+    assert time.monotonic() - started < 1.5  # one short bound, not the attach's own budget
 
 
 def test_a_browser_close_that_hangs_after_a_failed_attach_is_bounded(
@@ -799,7 +799,7 @@ def test_a_browser_close_that_hangs_after_a_failed_attach_is_bounded(
 
     from blumkin.browser import cdp
 
-    monkeypatch.setattr(cdp, "_DEADLINE_SLACK_S", 0.2)
+    monkeypatch.setattr(cdp, "_ATTACH_CLEANUP_S", 0.2)
     pw = _Playwright()
     pw.browser.contexts = []
     pw.browser.close = lambda: time.sleep(5)  # type: ignore[method-assign]

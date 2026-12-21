@@ -568,6 +568,39 @@ def test_fill_sets_a_field_by_its_label(raw: _Raw) -> None:
     assert "12.50" not in result.output
 
 
+def test_a_deadline_in_an_action_abandons_the_driver_before_it_is_closed(
+    raw: _Raw, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.browser.actions import DeadlineExpired, fill_task
+    from blumkin.config import load_browser_setup
+
+    def expires(label: str, value: str, target: Any = None) -> str | None:
+        raise DeadlineExpired("Expected to finish within 1 seconds, got no answer")
+
+    monkeypatch.setattr(raw, "fill", expires)
+
+    with pytest.raises(DeadlineExpired):
+        fill_task(load_browser_setup(), "expense-report", "Amount", "12.50")
+
+    # The connection is not trusted after the deadline: closing it skips the teardown calls.
+    assert raw.abandoned == 1
+
+
+def test_an_ordinary_action_error_does_not_abandon_the_driver(
+    raw: _Raw, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.browser.actions import BrowserActionError, fill_task
+    from blumkin.config import load_browser_setup
+
+    def refuses(label: str, value: str, target: Any = None) -> str | None:
+        raise BrowserActionError("Expected a field named 'Amount', got none")
+
+    monkeypatch.setattr(raw, "fill", refuses)
+    with pytest.raises(BrowserActionError):
+        fill_task(load_browser_setup(), "expense-report", "Amount", "12.50")
+    assert raw.abandoned == 0
+
+
 def test_upload_attaches_a_file(raw: _Raw, _config_dir: Path, tmp_path: Path) -> None:
     receipt = tmp_path / "r.png"
     receipt.write_bytes(b"x")
@@ -3024,7 +3057,9 @@ def test_an_inner_per_call_expiry_keeps_its_own_message_and_is_not_rewritten(
         )  # fmt: skip
 
     assert "within 70 seconds" in str(excinfo.value)
-    assert raw.abandoned == 1  # an expiry still means the connection is no longer trusted
+    # An expiry still means the connection is no longer trusted. Abandoning is only a flag on the
+    # real driver, so both the goto's own handler and the generic one doing it is harmless.
+    assert raw.abandoned >= 1
 
 
 def test_the_connection_is_abandoned_before_the_sign_in_pass_cleans_up(

@@ -3474,6 +3474,12 @@ def _with_driver(
             _require_allowed_page(driver, task, hosts, "the action")
         driver.mark_window(task, hosts, sign_in_hosts)
         return result
+    except DeadlineExpired:
+        # A deadline ran out on this connection (a flow step's, or an outer command's): it is
+        # not trusted any more, so the close below skips the calls that would wait on it. A
+        # held form post is still cancelled there, bounded per page.
+        driver.abandon()
+        raise
     finally:
         driver.close()
 

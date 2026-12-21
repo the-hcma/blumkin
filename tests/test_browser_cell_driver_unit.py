@@ -614,6 +614,41 @@ def test_a_refused_neighbour_cell_cancels_the_edit_and_still_refuses() -> None:
     assert ("press", "Escape") in page.events
 
 
+def test_a_deadline_in_the_neighbour_lookup_ends_the_edit_with_no_further_call() -> None:
+    page = _Page()
+    page.editing = [True]
+    real = page.evaluate_handle
+
+    def expiring(script: str, arg: Any = None) -> Any:
+        if page.finds >= 1:  # the cell itself was found; the neighbour lookup is what hangs
+            page.finds += 1
+            raise cdp._DeadlineExpired("Expected to finish within 1 seconds, got no answer")
+        return real(script, arg)
+
+    page.evaluate_handle = expiring  # type: ignore[method-assign]
+
+    with pytest.raises(cdp._DeadlineExpired):
+        _edit(page, "8")
+
+    # One lookup of the cell and one of the first neighbour: the expiry is not "no such cell", so
+    # the other neighbour is never looked up, and no key is sent on a connection not trusted.
+    assert page.finds == 2
+    assert ("press", "Escape") not in page.events
+
+
+def test_a_deadline_while_the_neighbour_click_is_made_sends_no_escape() -> None:
+    page = _Page()
+    page.editing = [True]
+
+    def vet(info: ControlInfo) -> None:
+        if page.events.count(("click", "")) == 1:
+            raise cdp._DeadlineExpired("Expected to finish within 1 seconds, got no answer")
+
+    with pytest.raises(cdp._DeadlineExpired):
+        _driver(page).edit_cell("2", "5", "8", 1, vet, _refuse_name)
+    assert ("press", "Escape") not in page.events
+
+
 def test_the_neighbour_cell_is_scrolled_into_view_before_it_is_checked_and_clicked() -> None:
     page = _Page()
     page.editing = [True, True, True, True, False]

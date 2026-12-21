@@ -442,6 +442,10 @@ HEADING_REPORT_CHARS = 200
 _MAX_CHAIN = 40
 #: Seconds added to twice the action timeout for a driver call's deadline.
 _DEADLINE_SLACK_S = 10.0
+#: The longest each cleanup call after a failed attach may take (closing the browser, stopping the
+#: library): the connection already failed, so a short bound each keeps a stalled attach from
+#: adding most of a minute to whatever deadline the caller has.
+_ATTACH_CLEANUP_S = 5.0
 #: The longest the cosmetic window mark may take.
 _INDICATOR_DEADLINE_S = 5.0
 #: The longest the normal detach after a command may take (the unroute, the browser close and
@@ -3120,6 +3124,8 @@ class PlaywrightDriver:
                 continue
             try:
                 return self._find_cell(row, str(other), grid)[0]
+            except _DeadlineExpired:
+                raise  # a deadline is not "no such cell": no further lookup runs after it
             except BrowserActionError:
                 continue
         return None
@@ -3154,6 +3160,8 @@ class PlaywrightDriver:
                     vet(self._describe(other))
                     other.click(timeout=self._timeout_ms)
                     self._page.wait_for_timeout(_CELL_OPTION_POLL_MS)
+            except _DeadlineExpired:
+                raise  # the connection is not trusted any more: no further call is made on it
             except Exception:
                 # A refused or failed neighbour click must not leave the editor open; a failing
                 # Escape must not hide the error that made it necessary.
@@ -4267,7 +4275,7 @@ def open_driver(
         # Bounded on its own: an outer alarm that already fired (a flow step's deadline) is spent,
         # and a stop that waits on a connection that stopped answering would hold the caller.
         with contextlib.suppress(_playwright_error(), _DeadlineExpired):
-            with _deadline(timeout_s + _DEADLINE_SLACK_S, "stop the browser library"):
+            with _deadline(_ATTACH_CLEANUP_S, "stop the browser library"):
                 playwright.stop()
         raise
 
@@ -5275,7 +5283,7 @@ def _driver_for(
         page.set_default_timeout(timeout_s * 1000)
     except BaseException:
         with contextlib.suppress(_playwright_error(), _DeadlineExpired):
-            with _deadline(timeout_s + _DEADLINE_SLACK_S, "close the browser connection"):
+            with _deadline(_ATTACH_CLEANUP_S, "close the browser connection"):
                 browser.close()
         raise
     if existing_frames is None and read_existing_frames:
