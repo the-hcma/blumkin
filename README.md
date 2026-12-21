@@ -81,7 +81,7 @@ blumkin upgrade
 ```toml
 [updates]
 check_every_hours = 24   # whole hours from 1 to 8760, default 24
-enabled = true           # false stops the automatic check
+enabled = true           # false stops the automatic check (it is always off when CI is set)
 ```
 
 Only the public package name is requested; no version, account or machine data leaves the machine.

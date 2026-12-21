@@ -442,3 +442,26 @@ def test_a_huge_changelog_heading_is_ignored_not_converted(tmp_path: Path) -> No
     result, _ = _check(tmp_path, changelog=text)
 
     assert result.outdated is True and result.features == ("browser: a new thing",)
+
+
+def test_the_automatic_check_is_off_in_ci_but_a_refresh_still_asks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CI", "true")
+
+    quiet, calls = _check(tmp_path)
+    assert quiet.disabled is True and quiet.outdated is False and calls == []
+
+    forced, calls = _check(tmp_path, force=True)
+    assert forced.outdated is True and calls == ["latest", "changelog"]
+
+
+@pytest.mark.parametrize("value", ["", "0", "false"])
+def test_ci_unset_or_falsy_leaves_the_check_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("CI", value)
+
+    result, calls = _check(tmp_path)
+
+    assert result.outdated is True and calls == ["latest", "changelog"]

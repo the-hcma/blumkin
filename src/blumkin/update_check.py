@@ -2,8 +2,8 @@
 
 An installed blumkin goes stale while the agent using it keeps hitting bugs a release already
 fixed. This asks PyPI for the latest version at most once a period (a day by default, set by
-`[updates] check_every_hours` in config.toml, or off with `enabled = false`), and when the
-install is behind, lists the features and fixes the newer releases brought, read from the
+`[updates] check_every_hours` in config.toml, or off with `enabled = false`, and always off when
+`CI` is set), and when the install is behind, lists the features and fixes the newer releases brought, read from the
 project's public changelog. The answer is remembered between checks, so the agent hears about
 an available release on every look without a request each time.
 
@@ -143,7 +143,7 @@ def check_for_update(
 ) -> UpdateCheck:
     """The update state, asking PyPI only when the period has passed (or `force`). Never raises."""
     moment = now or datetime.now(UTC)
-    if not settings.enabled and not force:
+    if (not settings.enabled or _in_ci()) and not force:
         return _result(installed, None, (), (), checked=False, disabled=True)
     remembered = _load(config_dir)
     if (
@@ -228,6 +228,11 @@ def _get(url: str) -> str:
     request = urllib.request.Request(url, headers={"User-Agent": "blumkin-update-check"})  # noqa: S310
     with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_S) as response:  # noqa: S310
         return response.read(_MAX_BYTES).decode("utf-8", "replace")
+
+
+def _in_ci() -> bool:
+    """A CI run (the usual `CI` variable) never makes the automatic request."""
+    return os.environ.get("CI", "").strip().lower() not in {"", "0", "false", "no"}
 
 
 def _key(version: str) -> tuple[int, ...]:
