@@ -11,7 +11,7 @@ from click.testing import CliRunner
 
 from blumkin import cli
 from blumkin.cli import main
-from blumkin.exit_codes import EXIT_OTHER, EXIT_SUCCESS
+from blumkin.exit_codes import EXIT_OTHER, EXIT_SUCCESS, EXIT_USAGE
 from blumkin.install_method import (
     METHOD_EDITABLE_PIPX,
     METHOD_EDITABLE_UV,
@@ -22,6 +22,7 @@ from blumkin.install_method import (
     Checkout,
     Install,
 )
+from blumkin.update_check import UpdateSettings
 
 
 def _completed(returncode: int = 0, stdout: str = "", stderr: str = ""):
@@ -576,3 +577,139 @@ def test_upgrade_text_reports_stale_processes(install, monkeypatch) -> None:
     assert "stale processes found" in result.output
     assert "pid=111" in result.output
     assert "retired" in result.output
+
+
+# --- `upgrade --check` (issue #1077) ---------------------------------------------------------
+
+
+def _found(**over):
+    from blumkin.update_check import UpdateCheck
+
+    base = {
+        "checked": True,
+        "disabled": False,
+        "error": None,
+        "features": ("browser: cards lists periods",),
+        "fixes": ("browser: a hung step ends the run",),
+        "installed": "1.28.0",
+        "latest": "1.29.0",
+        "outdated": True,
+    }
+    base.update(over)
+    return UpdateCheck(**base)
+
+
+@pytest.fixture
+def checked(monkeypatch, install):
+    """Pin the update check; the install and any upgrade command must stay untouched."""
+    seen: dict = {}
+
+    def _check(directory, **kwargs):
+        seen.update(kwargs)
+        return seen["result"]
+
+    seen["result"] = _found()
+    monkeypatch.setattr(cli, "check_for_update", _check)
+    monkeypatch.setattr(cli, "load_update_settings", lambda: UpdateSettings())
+    monkeypatch.setattr(cli, "package_version", lambda: "1.28.0")
+    monkeypatch.setattr(cli, "config_dir", lambda: Path("/nowhere"))
+    install["value"] = _editable_uv()
+    return seen
+
+
+def test_check_reports_a_newer_release_with_what_it_adds_and_upgrades_nothing(
+    checked, monkeypatch
+) -> None:
+    calls = _run_records(monkeypatch)
+    result = CliRunner().invoke(main, ["upgrade", "--check", "--json"])
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    payload = json.loads(result.output)
+    assert payload["outdated"] is True
+    assert payload["latest"] == "1.29.0"
+    assert payload["installed"] == "1.28.0"
+    assert payload["features"] == ["browser: cards lists periods"]
+    assert payload["fixes"] == ["browser: a hung step ends the run"]
+    assert calls == []
+    assert checked["installed"] == "1.28.0"
+    assert checked["force"] is False
+
+
+def test_check_text_names_the_versions_and_the_notes_and_asks_before_upgrading(checked) -> None:
+    result = CliRunner().invoke(main, ["upgrade", "--check"])
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    assert "1.29.0" in result.output
+    assert "browser: cards lists periods" in result.output
+    assert "browser: a hung step ends the run" in result.output
+    assert "blumkin upgrade" in result.output
+
+
+def test_check_when_current_says_so(checked) -> None:
+    checked["result"] = _found(features=(), fixes=(), latest="1.28.0", outdated=False)
+    result = CliRunner().invoke(main, ["upgrade", "--check"])
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    assert "up to date" in result.output
+
+
+def test_check_failure_is_reported_without_failing_the_command(checked) -> None:
+    checked["result"] = _found(
+        error="the latest version could not be read",
+        features=(),
+        fixes=(),
+        latest=None,
+        outdated=False,
+    )
+    result = CliRunner().invoke(main, ["upgrade", "--check"])
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    assert "could not be read" in result.output
+
+
+def test_check_is_forced_by_the_option_only(checked) -> None:
+    CliRunner().invoke(main, ["upgrade", "--check", "--refresh"])
+    assert checked["force"] is True
+
+
+def test_check_refuses_yes(checked) -> None:
+    result = CliRunner().invoke(main, ["upgrade", "--check", "--yes"])
+    assert result.exit_code != EXIT_SUCCESS
+    assert "--check" in result.output
+
+
+def test_refresh_needs_check(checked) -> None:
+    result = CliRunner().invoke(main, ["upgrade", "--refresh"])
+    assert result.exit_code != EXIT_SUCCESS
+    assert "--check" in result.output
+
+
+def test_check_with_a_bad_updates_table_is_a_usage_error_not_a_traceback(
+    checked, monkeypatch
+) -> None:
+    from blumkin.providers.kind import ProviderConfigError
+
+    def _bad():
+        raise ProviderConfigError("updates.check_every_hours must be a whole number")
+
+    monkeypatch.setattr(cli, "load_update_settings", _bad)
+    result = CliRunner().invoke(main, ["upgrade", "--check", "--json"])
+
+    assert result.exit_code == EXIT_USAGE
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert "check_every_hours" in result.output
+
+
+def test_check_text_keeps_the_release_when_only_the_notes_are_unavailable(checked) -> None:
+    checked["result"] = _found(error="the release notes could not be read", features=(), fixes=())
+    result = CliRunner().invoke(main, ["upgrade", "--check"])
+
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    assert "1.29.0" in result.output and "notes could not be read" in result.output
+
+
+def test_check_text_for_a_disabled_check_names_both_ways_it_is_turned_off(checked) -> None:
+    checked["result"] = _found(disabled=False, features=(), fixes=(), latest=None, outdated=False)
+    checked["result"] = _found(
+        checked=False, disabled=True, features=(), fixes=(), latest=None, outdated=False
+    )
+    result = CliRunner().invoke(main, ["upgrade", "--check"])
+
+    assert result.exit_code == EXIT_SUCCESS, result.output
+    assert "enabled = false" in result.output and "CI" in result.output

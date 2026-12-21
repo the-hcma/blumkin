@@ -1145,9 +1145,8 @@ def test_an_unknown_top_level_key_is_still_rejected_and_the_error_lists_the_allo
         _profile_tables({"profiles": {"a": {}}, "browsr": {}, "client_id": "x"})
     message = str(excinfo.value)
     assert "(browsr, client_id)" in message
-    assert "allowed next to [profiles.*]: browser, cron, default_profile, loop, preferences" in (
-        message
-    )
+    allowed = "allowed next to [profiles.*]: browser, cron, default_profile, loop, preferences"
+    assert f"{allowed}, updates" in message
     # Only an old build rejects an allowed key, and an old build prints its own message, so
     # an "upgrade" hint here could never reach the person it was written for.
     assert "upgrade" not in message and "older than" not in message

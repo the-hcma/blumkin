@@ -25,6 +25,7 @@ from blumkin.config_lock import config_file_lock
 from blumkin.loop.config import LoopSetup
 from blumkin.output import emit_warning
 from blumkin.providers.kind import ProviderConfigError, ProviderKind, parse_provider_kind
+from blumkin.update_check import UpdateSettings
 
 ACCOUNT_ADDRESS_SYNTAX = re.compile(r"[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+")
 
@@ -38,7 +39,7 @@ DEFAULT_TOKEN_REVERIFY_AFTER = timedelta(hours=24)
 # The top-level keys a named `[profiles.*]` file may carry next to the profiles. Anything else
 # at the top level is a flat key (`client_id`, ...) that does not belong beside named profiles.
 NAMED_LAYOUT_TOP_LEVEL_TABLES = frozenset(
-    {"browser", "cron", "default_profile", "loop", "preferences", "profiles"}
+    {"browser", "cron", "default_profile", "loop", "preferences", "profiles", "updates"}
 )
 RSVP_FRESHNESS_FLOOR_SECONDS = 30
 
@@ -662,6 +663,20 @@ def load_browser_setup() -> BrowserSetup:
             f"Expected a valid config.toml in {directory}, got: {exc}"
         ) from exc
     return BrowserSetup(browser=_browser_config(file_data), config_dir=directory)
+
+
+def load_update_settings() -> UpdateSettings:
+    """Read the optional `[updates]` table from `config.toml` (no account profile involved)."""
+    from blumkin.update_check import parse_update_settings
+
+    directory = config_dir()
+    try:
+        file_data = _read_toml(directory / "config.toml")
+    except tomllib.TOMLDecodeError as exc:
+        raise ProviderConfigError(
+            f"Expected a valid config.toml in {directory}, got: {exc}"
+        ) from exc
+    return parse_update_settings(file_data)
 
 
 def load_loop_setup() -> LoopSetup:

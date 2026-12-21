@@ -235,6 +235,7 @@ from blumkin.config import (
     load_browser_setup,
     load_config,
     load_loop_setup,
+    load_update_settings,
     set_profile_address,
     set_profile_email,
 )
@@ -425,6 +426,7 @@ from blumkin.tasks import (
     format_tasks_show_human,
     format_tasks_update_human,
 )
+from blumkin.update_check import UpdateCheck, check_for_update
 from blumkin.version import (
     build_info,
     build_status_fields,
@@ -8282,8 +8284,20 @@ def capabilities(ctx: click.Context, as_json_flag: bool) -> None:
     is_flag=True,
     help="Run the upgrade commands (an editable / source checkout needs this).",
 )
+@click.option(
+    "--check",
+    "check",
+    is_flag=True,
+    help="Only report whether PyPI has a newer release and what it adds; change nothing.",
+)
+@click.option(
+    "--refresh",
+    "refresh",
+    is_flag=True,
+    help="With --check: ask PyPI now instead of using the answer from the last check.",
+)
 @click.pass_context
-def upgrade(ctx: click.Context, as_json_flag: bool, yes: bool) -> None:
+def upgrade(ctx: click.Context, as_json_flag: bool, yes: bool, check: bool, refresh: bool) -> None:
     """Upgrade blumkin the way it was installed - pipx, uv tool, or an editable checkout.
 
     Detects the install method rather than assuming pipx: `pipx upgrade blumkin`
@@ -8300,6 +8314,13 @@ def upgrade(ctx: click.Context, as_json_flag: bool, yes: bool) -> None:
     only reported, with restart guidance.
     """
     as_json = _as_json(ctx, as_json_flag)
+    if refresh and not check:
+        raise click.UsageError("--refresh needs --check")
+    if check:
+        if yes:
+            raise click.UsageError("--check only reports; it cannot be combined with --yes")
+        _emit_update_check(as_json=as_json, refresh=refresh)
+        return
     running_build = build_version()
     running_path = running_command_path()
     install = detect_install()
@@ -8370,6 +8391,65 @@ def upgrade(ctx: click.Context, as_json_flag: bool, yes: bool) -> None:
             else _find_stale_processes(before=before, after=after)
         ),
     )
+
+
+def _emit_update_check(*, as_json: bool, refresh: bool) -> None:
+    """`blumkin upgrade --check`: is PyPI ahead of this install, and what does it add (#1077)?"""
+    try:
+        settings = load_update_settings()
+    except ProviderConfigError as exc:
+        _emit_error(error="usage_error", message=str(exc), as_json=as_json)
+        raise SystemExit(EXIT_USAGE) from exc
+    result = check_for_update(
+        config_dir(),
+        installed=package_version(),
+        settings=settings,
+        force=refresh,
+    )
+    if as_json:
+        emit_json(
+            {
+                "checked": result.checked,
+                "disabled": result.disabled,
+                "error": result.error,
+                "features": list(result.features),
+                "fixes": list(result.fixes),
+                "installed": result.installed,
+                "latest": result.latest,
+                "outdated": result.outdated,
+            }
+        )
+    else:
+        emit_lines(_update_check_lines(result))
+    raise SystemExit(EXIT_SUCCESS)
+
+
+def _update_check_lines(result: UpdateCheck) -> list[str]:
+    if result.disabled:
+        return [
+            f"installed: {result.installed}",
+            "update check: off (enabled = false under [updates] in config.toml, or the CI "
+            "variable is set; --refresh asks anyway)",
+        ]
+    if result.error and not result.outdated:
+        return [f"installed: {result.installed}", f"update check: {result.error}"]
+    if not result.outdated:
+        return [f"installed: {result.installed}", "up to date with PyPI"]
+    lines = [
+        f"installed: {result.installed}",
+        f"latest: {result.latest}",
+        "a newer release is available",
+    ]
+    if result.features:
+        lines.append("new features:")
+        lines.extend(f"  - {note}" for note in result.features)
+    if result.fixes:
+        lines.append("bug fixes:")
+        lines.extend(f"  - {note}" for note in result.fixes)
+    if result.error:
+        lines.append(f"update check: {result.error}")
+    lines.append("run `blumkin upgrade` to install it (ask the user first)")
+    return lines
 
 
 @main.command("uninstall", epilog=help_text.UNINSTALL_EPILOG)
