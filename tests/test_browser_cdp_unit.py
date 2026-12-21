@@ -1182,6 +1182,29 @@ def test_an_abandoned_connection_still_cancels_a_swallowed_post_before_dropping_
     assert pw.stopped == 0
 
 
+def test_a_hung_frame_close_on_an_abandoned_connection_is_bounded_and_the_post_is_still_cancelled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+
+    pw, driver = _driver()
+    driver.block_form_submission()
+    context = pw.browser.contexts[0]
+    page = _named_page("a")
+    _swallow_a_post(driver, page)
+    monkeypatch.setattr(driver, "_detach_bound_s", 0.2)
+    driver._existing_frames = SimpleNamespace(close=lambda: time.sleep(5))
+
+    driver.abandon()
+    started = time.monotonic()
+    driver.close()
+
+    assert time.monotonic() - started < 2  # the hung close ends at its own bound
+    # The bound firing must not stop the held post from being cancelled: that is its purpose.
+    assert "cdp:a:Page.stopLoading" in context.events
+    assert pw.browser.close_calls == 0
+
+
 def test_a_swallowed_post_is_cancelled_before_the_route_goes() -> None:
     pw, driver = _driver()
     driver.block_form_submission()

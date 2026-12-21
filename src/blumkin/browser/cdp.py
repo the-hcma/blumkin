@@ -846,10 +846,10 @@ class PlaywrightDriver:
             # wait on it: only the frame sockets, which are blumkin's own, are closed. The
             # process ends right after a command, which drops the connection.
             if self._existing_frames is not None:
+                # No cut callback: a stalled close only ends here, and the held-post cancel below
+                # must still run (it stops when `_cut` is set, which is for a stalled detach).
                 with contextlib.suppress(Exception):
-                    with _deadline(
-                        self._detach_bound_s, "close the frame sockets", self._cut_detach
-                    ):
+                    with _deadline(self._detach_bound_s, "close the frame sockets"):
                         self._existing_frames.close()
             # A form post the safety net swallowed is only held: it goes out when the process
             # ends and the route goes with it. Stopping the page's load is bounded per page, so
