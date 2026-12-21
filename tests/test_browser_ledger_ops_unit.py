@@ -2747,3 +2747,27 @@ def test_a_timeout_on_the_first_step_refuses_a_plain_retry_but_allows_an_explici
     assert again.item.state is ItemState.FILLED
 
     assert again.item.resume_unsure is False  # a later state change clears the doubt
+
+
+def test_a_timeout_whose_doubt_cannot_be_saved_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    from blumkin.browser import ledger_ops
+    from blumkin.browser.ledger_ops import LedgerError, StepTimedOutError
+
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    monkeypatch.setattr(ledger_ops, "_STEP_DEADLINE_S", 0.2)
+
+    def cannot_save(*a: Any, **k: Any) -> None:
+        raise LedgerError("the instance was closed")
+
+    monkeypatch.setattr(ledger_ops, "record_resume", cannot_save)
+
+    with pytest.raises(StepTimedOutError, match="could not save that.*NOT refused"):
+        apply_item(
+            tmp_path, "expense-report", "trip-1", ItemKind.DAY, "2026-10-01",
+            flow_name="add-line", values={"Amount": "8"}, model=_model(),
+            run_step=lambda s, v: time.sleep(5),
+        )  # fmt: skip

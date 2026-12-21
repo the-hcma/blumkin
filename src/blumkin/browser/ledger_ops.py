@@ -571,9 +571,18 @@ def apply_item(
             except StepTimedOutError as slow:
                 # Whether the step took effect is not known, so neither "made" nor "not made" is
                 # said: the page is looked at, then the run goes on from this step or the next.
-                _remember_stop(
-                    config_dir, task, instance, kind, item, flow_name, number, unsure=True
-                )
+                try:
+                    _remember_stop(
+                        config_dir, task, instance, kind, item, flow_name, number, unsure=True
+                    )
+                except _UnsavedDoubtError:
+                    raise StepTimedOutError(
+                        f"Flow step {number} ({step.action}) ran out of time: {slow}; it may or "
+                        f"may not have taken effect, and the ledger could not save that, so a "
+                        f"plain re-run is NOT refused: look at the page first, then resume with "
+                        f"--from-step {number} if it did not take effect, or "
+                        f"--from-step {number + 1} if it did"
+                    ) from slow
                 raise StepTimedOutError(
                     f"Flow step {number} ({step.action}) ran out of time: {slow}; it may or may "
                     f"not have taken effect, and the item was not marked failed. Look at the page, "
@@ -1197,8 +1206,17 @@ def _remember_stop(
     and the original outcome goes on. The refusal it enables is checked when a run starts, not
     held across a run, so two runs for one item at the same time are not serialized by it.
     """
-    with contextlib.suppress(LedgerError, OSError):
+    try:
         record_resume(config_dir, task, instance, kind, item, flow, step, unsure=unsure)
+    except LedgerError, OSError:
+        if unsure:
+            # The doubt is what the caller must hear: without the saved marker a plain re-run
+            # would repeat a step that may have taken effect, so the message says it is unsaved.
+            raise _UnsavedDoubtError from None
+
+
+class _UnsavedDoubtError(Exception):
+    """The timeout's uncertainty could not be saved in the ledger."""
 
 
 def _within[T](deadline_s: float, fn: Callable[[], T], *, number: int) -> T:
