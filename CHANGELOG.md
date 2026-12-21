@@ -1,5 +1,30 @@
 # Changelog
 
+## [1.29.0](https://github.com/the-hcma/blumkin/compare/blumkin-v1.28.0...blumkin-v1.29.0) (2026-12-21)
+
+
+### Features
+
+* **browser:** a handoff after a save pauses on a dialog only the per… ([#1071](https://github.com/the-hcma/blumkin/issues/1071)) ([17edac9](https://github.com/the-hcma/blumkin/commit/17edac9c9cc66b59626c424d43616a647f244b7f))
+* **browser:** a ledger apply run that ends in an error reports its s… ([#1073](https://github.com/the-hcma/blumkin/issues/1073)) ([67b64a0](https://github.com/the-hcma/blumkin/commit/67b64a01be410444b32e6015c98da4f7c3d3014e))
+* **browser:** cards lists the periods on the Existing Time Cards pag… ([#1074](https://github.com/the-hcma/blumkin/issues/1074)) ([e2b4ded](https://github.com/the-hcma/blumkin/commit/e2b4ded4698c500211659f568e5abeec6f2da10b))
+* **browser:** ledger apply reports how long each flow step took ([#1063](https://github.com/the-hcma/blumkin/issues/1063)) ([2bbc4c8](https://github.com/the-hcma/blumkin/commit/2bbc4c83d1eb919f521cce29d05396fda674ccd8))
+* **browser:** ledger apply-batch runs one flow for every item of a file ([#1064](https://github.com/the-hcma/blumkin/issues/1064)) ([92b0d74](https://github.com/the-hcma/blumkin/commit/92b0d74621efd2f0fc853ad981a7af8bdde78f8b))
+
+
+### Bug Fixes
+
+* **browser:** a sign-in that cannot finish ends at a deadline that sa… ([#1061](https://github.com/the-hcma/blumkin/issues/1061)) ([0aacf49](https://github.com/the-hcma/blumkin/commit/0aacf49acb802298c524cb8fee9c07e2f34f1e8e))
+* **browser:** options lists an option by the name select matches ([#1070](https://github.com/the-hcma/blumkin/issues/1070)) ([#1072](https://github.com/the-hcma/blumkin/issues/1072)) ([a9a9fcf](https://github.com/the-hcma/blumkin/commit/a9a9fcfa200836bff3fd057157a00c8843223285))
+* **browser:** the flow runner stops on a missing attachment, checks b… ([#1066](https://github.com/the-hcma/blumkin/issues/1066)) ([40ce91b](https://github.com/the-hcma/blumkin/commit/40ce91b7ee14b69b6e6f046b9354f3441761bb8a))
+* **browser:** the normal detach after a command ends at its own bound… ([#1062](https://github.com/the-hcma/blumkin/issues/1062)) ([c655cd6](https://github.com/the-hcma/blumkin/commit/c655cd6f1c9c8897d7adab7018399d2bd73d992a))
+
+
+### Documentation
+
+* **browser:** list a combobox's choices by their accessible names ([#1069](https://github.com/the-hcma/blumkin/issues/1069)) ([3662a56](https://github.com/the-hcma/blumkin/commit/3662a56c551a9e7f8e33788ecd2b55cb14c272fa))
+* **browser:** one flow can serve several expense types through a bou… ([#1068](https://github.com/the-hcma/blumkin/issues/1068)) ([2b0732f](https://github.com/the-hcma/blumkin/commit/2b0732fc6eeee3038db1963e8eab4ba67c72be04))
+
 ## [1.28.0](https://github.com/the-hcma/blumkin/compare/blumkin-v1.27.0...blumkin-v1.28.0) (2026-12-18)
 
 
