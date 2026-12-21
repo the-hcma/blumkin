@@ -160,5 +160,5 @@ dev = [
     "mcp>=2.3.0",
     "keyring>=25.7.0",
     "hatchling>=1.33.0",
-    "pytest-xdist>=3.8.0",
+    "pytest-xdist>=3.9.0",
 ]
