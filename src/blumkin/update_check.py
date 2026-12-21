@@ -172,7 +172,12 @@ def check_for_update(
     features: tuple[str, ...] = ()
     fixes: tuple[str, ...] = ()
     if _newer(latest, installed):
-        features, fixes = _notes_between(installed, latest, fetch_changelog or _fetch_changelog)
+        notes = _notes_between(installed, latest, fetch_changelog or _fetch_changelog)
+        if notes is None:
+            # The notes could not be read: report the release but remember nothing, so the next
+            # look asks again instead of showing an empty list for the whole period.
+            return _result(installed, latest, (), (), checked=True)
+        features, fixes = notes
     _save(config_dir, installed, latest, moment, features, fixes)
     return _result(installed, latest, features, fixes, checked=True)
 
@@ -242,11 +247,11 @@ def _newer(latest: str, installed: str) -> bool:
 
 def _notes_between(
     installed: str, latest: str, fetch: Callable[[], str]
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
+) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
     try:
         notes = parse_changelog(fetch())
     except Exception:  # noqa: BLE001 - the newer version is still worth reporting
-        return (), ()
+        return None
     features: list[str] = []
     fixes: list[str] = []
     for version in sorted(notes, key=_key, reverse=True):

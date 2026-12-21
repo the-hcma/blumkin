@@ -209,6 +209,24 @@ def test_a_changelog_that_cannot_be_read_still_reports_the_newer_version(tmp_pat
     assert result.outdated is True and result.features == () and result.fixes == ()
 
 
+def test_a_changelog_failure_is_not_remembered_so_the_notes_come_back_next_time(
+    tmp_path: Path,
+) -> None:
+    def broken() -> str:
+        raise OSError("blocked")
+
+    check_for_update(
+        tmp_path, installed="1.29.0", settings=UpdateSettings(), now=_NOW,
+        fetch_latest=lambda: "1.30.0", fetch_changelog=broken,
+    )  # fmt: skip
+    assert not (tmp_path / "update_check.json").exists()
+
+    later, calls = _check(tmp_path, now=_NOW + timedelta(hours=1))
+
+    assert later.features == ("browser: a new thing",)
+    assert calls == ["latest", "changelog"]
+
+
 @pytest.mark.parametrize("answer", ["", "latest", "1.x", "1.30", "<script>", "1.30.0; rm -rf"])
 def test_an_answer_that_is_not_a_version_is_refused(tmp_path: Path, answer: str) -> None:
     result, _ = _check(tmp_path, latest=answer)
