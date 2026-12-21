@@ -390,7 +390,10 @@ def test_a_changelog_without_the_latest_release_is_not_remembered(
 
 
 def test_a_failed_notes_read_drops_an_older_remembered_answer(tmp_path: Path) -> None:
-    _check(tmp_path, latest="1.29.5")  # remembers 1.29.5
+    _check(
+        tmp_path, latest="1.29.5", changelog=_CHANGELOG.replace("1.30.0", "1.29.5")
+    )  # remembers 1.29.5
+    assert (tmp_path / "update_check.json").exists()
 
     def broken() -> str:
         raise OSError("blocked")
@@ -415,3 +418,27 @@ def test_a_deeply_nested_cache_is_ignored_not_crashed_on(tmp_path: Path) -> None
     result, calls = _check(tmp_path)
 
     assert result.outdated is True and calls == ["latest", "changelog"]
+
+
+def test_a_failed_forced_lookup_drops_the_remembered_answer(tmp_path: Path) -> None:
+    _check(tmp_path, latest="1.29.5", changelog=_CHANGELOG.replace("1.30.0", "1.29.5"))
+    assert (tmp_path / "update_check.json").exists()
+
+    def down() -> str:
+        raise OSError("offline")
+
+    result = check_for_update(
+        tmp_path, installed="1.29.0", settings=UpdateSettings(), now=_NOW + timedelta(hours=1),
+        fetch_latest=down, force=True,
+    )  # fmt: skip
+
+    assert result.error is not None
+    assert not (tmp_path / "update_check.json").exists()
+
+
+def test_a_huge_changelog_heading_is_ignored_not_converted(tmp_path: Path) -> None:
+    text = "## [" + "9" * 5000 + ".0.0]\n\n### Features\n\n* **x:** y\n\n" + _CHANGELOG
+
+    result, _ = _check(tmp_path, changelog=text)
+
+    assert result.outdated is True and result.features == ("browser: a new thing",)

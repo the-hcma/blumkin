@@ -40,7 +40,7 @@ REQUEST_TIMEOUT_S = 5.0
 _MAX_BYTES = 2_000_000
 _MAX_NOTE_CHARS = 200
 _MAX_NOTES = 30
-_RELEASE = re.compile(r"^## \[(\d+\.\d+\.\d+)\]")
+_RELEASE = re.compile(r"^## \[(\d{1,6}\.\d{1,6}\.\d{1,6})\]")
 _NOTE = re.compile(r"^\* (.+?)(?: \(\[#\d+\]\(.*)?$")
 _VERSION = re.compile(r"\d{1,6}\.\d{1,6}\.\d{1,6}")
 _UPDATES_KEYS = {"check_every_hours", "enabled"}
@@ -162,10 +162,9 @@ def check_for_update(
     try:
         latest = _valid_version((fetch_latest or _fetch_latest)())
     except Exception:  # noqa: BLE001 - a check must never break the command that runs it
-        return _result(
-            installed, None, (), (), checked=True, error="the latest version could not be read"
-        )
+        latest = None
     if latest is None:
+        _forget(config_dir)
         return _result(
             installed, None, (), (), checked=True, error="the latest version could not be read"
         )
@@ -176,8 +175,7 @@ def check_for_update(
         if notes is None:
             # The notes could not be read: report the release but remember nothing (and drop an
             # older answer), so the next look asks again instead of showing an empty list.
-            with contextlib.suppress(OSError):
-                (config_dir / CACHE_FILENAME).unlink(missing_ok=True)
+            _forget(config_dir)
             return _result(
                 installed,
                 latest,
@@ -217,6 +215,12 @@ def _fresh(remembered: Mapping[str, Any], moment: datetime, settings: UpdateSett
         return False
     age = moment - checked_at
     return timedelta(0) <= age < timedelta(hours=settings.check_every_hours)
+
+
+def _forget(config_dir: Path) -> None:
+    """Drop the remembered answer: a lookup that failed must not leave an older one standing."""
+    with contextlib.suppress(OSError):
+        (config_dir / CACHE_FILENAME).unlink(missing_ok=True)
 
 
 def _get(url: str) -> str:
