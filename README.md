@@ -76,6 +76,16 @@ One presence check is one grant for the whole device: for up to 15 minutes (neve
 blumkin upgrade
 ```
 
+`blumkin upgrade --check` only reports: whether PyPI has a newer release than the installed one and, if so, the features and fixes it adds, read from the public changelog (`--json` carries `installed`, `latest`, `outdated`, `features`, `fixes`, `disabled` and `error`; `--refresh` asks PyPI now). The answer is remembered in `update_check.json` in the config directory, so PyPI is asked at most once a day by default, and the `blumkin` skill tells an agent to run it at the start of a session and ask before upgrading. Set the period, or turn the automatic check off, with an optional top-level table in `config.toml`:
+
+```toml
+[updates]
+check_every_hours = 24   # whole hours from 1 to 8760, default 24
+enabled = true           # false stops the automatic check
+```
+
+Only the public package name is requested; no version, account or machine data leaves the machine.
+
 Detects how `blumkin` is installed and acts to match: `pipx upgrade blumkin` for a pipx app, `uv tool upgrade blumkin` for a uv tool, and for an editable `-e <path>` install (or a bare source checkout) the `git pull --ff-only` plus `--force` reinstall a package upgrade cannot do — printed to run yourself, or run for you with `blumkin upgrade --yes`. `from:` / `to:` are the on-disk `blumkin --version` before and after; an unmanaged install is reported, not touched.
 
 `blumkin uninstall` tears blumkin down in independent categories, each with its own confirm: `--agent`, `--mcp` (or one client at a time with `--mcp-claude`, `--mcp-copilot`, `--mcp-grok`), `--package`, `--config` and `--keyring`. (A Cursor registration written by an earlier version is not touched: delete the `blumkin` entry from `~/.cursor/mcp.json` by hand.) `--dry-run` lists what would be removed and removes nothing, and `--yes` only skips the prompts, it never implies removing everything.
