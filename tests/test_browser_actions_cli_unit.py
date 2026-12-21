@@ -586,6 +586,23 @@ def test_a_deadline_in_an_action_abandons_the_driver_before_it_is_closed(
     assert raw.abandoned == 1
 
 
+def test_a_deadline_wrapped_to_keep_a_step_resumable_still_abandons_the_driver(
+    raw: _Raw, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blumkin.browser.actions import DeadlineExpired, fill_task
+    from blumkin.browser.cdp import CellEditedError
+    from blumkin.config import load_browser_setup
+
+    def wrapped(label: str, value: str, target: Any = None) -> str | None:
+        raise CellEditedError("the edit was made, check the cell") from DeadlineExpired("no answer")
+
+    monkeypatch.setattr(raw, "fill", wrapped)
+
+    with pytest.raises(CellEditedError):  # still the resumable kind, not the bare deadline
+        fill_task(load_browser_setup(), "expense-report", "Amount", "12.50")
+    assert raw.abandoned == 1
+
+
 def test_an_ordinary_action_error_does_not_abandon_the_driver(
     raw: _Raw, monkeypatch: pytest.MonkeyPatch
 ) -> None:
