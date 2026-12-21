@@ -11,7 +11,7 @@ from click.testing import CliRunner
 
 from blumkin import cli
 from blumkin.cli import main
-from blumkin.exit_codes import EXIT_OTHER, EXIT_SUCCESS
+from blumkin.exit_codes import EXIT_OTHER, EXIT_SUCCESS, EXIT_USAGE
 from blumkin.install_method import (
     METHOD_EDITABLE_PIPX,
     METHOD_EDITABLE_UV,
@@ -678,3 +678,19 @@ def test_refresh_needs_check(checked) -> None:
     result = CliRunner().invoke(main, ["upgrade", "--refresh"])
     assert result.exit_code != EXIT_SUCCESS
     assert "--check" in result.output
+
+
+def test_check_with_a_bad_updates_table_is_a_usage_error_not_a_traceback(
+    checked, monkeypatch
+) -> None:
+    from blumkin.providers.kind import ProviderConfigError
+
+    def _bad():
+        raise ProviderConfigError("updates.check_every_hours must be a whole number")
+
+    monkeypatch.setattr(cli, "load_update_settings", _bad)
+    result = CliRunner().invoke(main, ["upgrade", "--check", "--json"])
+
+    assert result.exit_code == EXIT_USAGE
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert "check_every_hours" in result.output

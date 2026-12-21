@@ -8395,10 +8395,15 @@ def upgrade(ctx: click.Context, as_json_flag: bool, yes: bool, check: bool, refr
 
 def _emit_update_check(*, as_json: bool, refresh: bool) -> None:
     """`blumkin upgrade --check`: is PyPI ahead of this install, and what does it add (#1077)?"""
+    try:
+        settings = load_update_settings()
+    except ProviderConfigError as exc:
+        _emit_error(error="usage_error", message=str(exc), as_json=as_json)
+        raise SystemExit(EXIT_USAGE) from exc
     result = check_for_update(
         config_dir(),
         installed=package_version(),
-        settings=load_update_settings(),
+        settings=settings,
         force=refresh,
     )
     if as_json:
