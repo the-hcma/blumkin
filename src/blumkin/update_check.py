@@ -221,7 +221,18 @@ def _load(config_dir: Path) -> dict[str, Any] | None:
         data = json.loads((config_dir / CACHE_FILENAME).read_text())
     except OSError, ValueError:
         return None
-    return data if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return None
+    latest = data.get("latest")
+    if not isinstance(latest, str) or _valid_version(latest) is None:
+        return None
+    for key in ("features", "fixes"):
+        notes = data.get(key)
+        if not isinstance(notes, list) or not all(isinstance(note, str) for note in notes):
+            return None
+    if not isinstance(data.get("checked_at"), str):
+        return None
+    return data
 
 
 def _newer(latest: str, installed: str) -> bool:

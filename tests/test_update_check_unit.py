@@ -234,6 +234,32 @@ def test_a_corrupt_cache_is_ignored(tmp_path: Path) -> None:
     assert result.outdated is True and calls == ["latest", "changelog"]
 
 
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"latest": "1.30"},
+        {"latest": "abc"},
+        {"latest": 130},
+        {"features": "abc"},
+        {"fixes": [1, 2]},
+        {"checked_at": 5},
+    ],
+)
+def test_a_well_formed_cache_with_bad_values_is_ignored_not_crashed_on(
+    tmp_path: Path, bad: dict
+) -> None:
+    _check(tmp_path)
+    path = tmp_path / "update_check.json"
+    data = json.loads(path.read_text())
+    data.update(bad)
+    path.write_text(json.dumps(data))
+
+    result, calls = _check(tmp_path, now=_NOW + timedelta(hours=1))
+
+    assert result.outdated is True
+    assert calls == ["latest", "changelog"]  # the bad answer was not reused: PyPI is asked again
+
+
 def test_the_cache_holds_no_personal_data(tmp_path: Path) -> None:
     _check(tmp_path)
     data = json.loads((tmp_path / "update_check.json").read_text())

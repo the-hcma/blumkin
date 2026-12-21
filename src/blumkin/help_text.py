@@ -4467,7 +4467,6 @@ Examples:
   blumkin upgrade --yes
   blumkin upgrade --json
   blumkin upgrade --check
-  blumkin upgrade --check --refresh
 
 `--check` only reports whether PyPI has a newer release and what it adds (the
 answer is kept for `[updates] check_every_hours` hours, 24 by default).
