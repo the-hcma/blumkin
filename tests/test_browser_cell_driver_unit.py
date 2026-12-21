@@ -649,6 +649,27 @@ def test_a_deadline_while_the_neighbour_click_is_made_sends_no_escape() -> None:
     assert ("press", "Escape") not in page.events
 
 
+def test_a_deadline_in_the_read_after_an_edit_keeps_its_class_not_cell_edited() -> None:
+    page = _Page()
+
+    def expiring(script: str, arg: Any = None) -> Any:
+        raise cdp._DeadlineExpired("Expected to finish within 1 seconds, got no answer")
+
+    page.evaluate_handle = expiring  # type: ignore[method-assign]
+
+    # A deadline is not "the cell is gone": it must stay a deadline so the connection is abandoned.
+    with pytest.raises(cdp._DeadlineExpired):
+        _driver(page)._read_cell_after_edit("2", "5", 1)
+
+
+def test_a_missing_cell_after_an_edit_is_still_reported_as_edited() -> None:
+    page = _Page()
+    page.find_error_from = 1
+
+    with pytest.raises(cdp.CellEditedError, match="the edit itself was made"):
+        _driver(page)._read_cell_after_edit("2", "5", 1)
+
+
 def test_the_neighbour_cell_is_scrolled_into_view_before_it_is_checked_and_clicked() -> None:
     page = _Page()
     page.editing = [True, True, True, True, False]

@@ -17,6 +17,7 @@ import pytest
 from blumkin.browser.cdp import BrowserActionError
 from blumkin.browser.cdpws import (
     CdpSocket,
+    ExistingFrames,
     RawFrame,
     RawFrameError,
     discover_frames,
@@ -717,3 +718,31 @@ def test_a_raw_frame_script_gets_the_evaluate_timeout_not_the_probe_one(server: 
         assert time.monotonic() - started >= 0.3
     finally:
         frame.close()
+
+
+def _existing(fetch: Callable[[], Any]) -> ExistingFrames:
+    return ExistingFrames(
+        endpoint_port=9222,
+        fetch_targets=fetch,
+        open_socket=lambda url: (_ for _ in ()).throw(AssertionError("no socket")),
+        page_frame_ids=lambda: set(),
+    )
+
+
+def test_a_failed_target_lookup_means_no_extra_frames() -> None:
+    def refuses() -> Any:
+        raise OSError("no listener")
+
+    assert _existing(refuses).frames([]) == []
+
+
+def test_a_deadline_during_frame_discovery_is_not_read_as_no_extra_frames() -> None:
+    from blumkin.browser.cdp import DeadlineExpired
+
+    def hangs() -> Any:
+        raise DeadlineExpired("Expected to finish within 1 seconds, got no answer")
+
+    # Swallowed as "no extra frames", a write could still start through a frame Playwright lists
+    # after the deadline: it must reach the caller instead.
+    with pytest.raises(DeadlineExpired):
+        _existing(hangs).frames([])

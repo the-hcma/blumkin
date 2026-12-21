@@ -847,7 +847,10 @@ class PlaywrightDriver:
             # process ends right after a command, which drops the connection.
             if self._existing_frames is not None:
                 with contextlib.suppress(Exception):
-                    self._existing_frames.close()
+                    with _deadline(
+                        self._detach_bound_s, "close the frame sockets", self._cut_detach
+                    ):
+                        self._existing_frames.close()
             # A form post the safety net swallowed is only held: it goes out when the process
             # ends and the route goes with it. Stopping the page's load is bounded per page, so
             # it is still done here, and nothing else that waits on the connection is called.
@@ -1146,6 +1149,7 @@ class PlaywrightDriver:
                 # the page, or the one child frame chosen for this pick.)
                 token = uuid.uuid4().hex
                 handle.evaluate("(e, t) => e.setAttribute('data-blumkin-pick', t)", token)
+                expired = False
                 try:
                     marked = scope.locator(f'[data-blumkin-pick="{token}"]')
                     shown = str(marked.aria_snapshot(timeout=self._timeout_ms))
@@ -1155,16 +1159,21 @@ class PlaywrightDriver:
                             f"Expected the {role} named {name!r} to stay the same element "
                             "while it was checked, got another one; nothing was clicked"
                         )
+                except _DeadlineExpired:
+                    expired = True
+                    raise
                 finally:
                     # Every element that carries the token, not only the original: a page that
-                    # clones the element while it is read copies the attribute with it.
-                    with contextlib.suppress(_playwright_error()):
-                        scope.evaluate(
-                            "t => document.querySelectorAll('[data-blumkin-pick]').forEach("
-                            "e => { if (e.getAttribute('data-blumkin-pick') === t) "
-                            "e.removeAttribute('data-blumkin-pick'); })",
-                            token,
-                        )
+                    # clones the element while it is read copies the attribute with it. After a
+                    # deadline the connection is not trusted, so no call is made on it.
+                    if not expired:
+                        with contextlib.suppress(_playwright_error()):
+                            scope.evaluate(
+                                "t => document.querySelectorAll('[data-blumkin-pick]').forEach("
+                                "e => { if (e.getAttribute('data-blumkin-pick') === t) "
+                                "e.removeAttribute('data-blumkin-pick'); })",
+                                token,
+                            )
                 info = dataclasses.replace(
                     info,
                     own_names=(*info.own_names, shown[:_PICK_SNAPSHOT_CHARS]),
@@ -1258,7 +1267,7 @@ class PlaywrightDriver:
                                 "check the cell before going on"
                             )
                         handle, meta = self._read_cell_after_edit(row, column, grid)
-                except CellEditedError, CellNotCommittedError:
+                except CellEditedError, CellNotCommittedError, _DeadlineExpired:
                     raise
                 except BrowserActionError:
                     if not attempt:
@@ -3134,6 +3143,8 @@ class PlaywrightDriver:
         """Find the cell again after an edit; if that fails, say that the edit was made."""
         try:
             return self._find_cell(row, column, grid)
+        except _DeadlineExpired:
+            raise  # a deadline, not a missing cell: it keeps its class so the driver is abandoned
         except BrowserActionError as exc:
             raise CellEditedError(
                 f"{exc}; the edit itself was made, so check the cell before editing it again"
@@ -3579,6 +3590,7 @@ class PlaywrightDriver:
         """
         seen: list[str] = []
         complete = False
+        expired = False
         try:
             controls = ""
             if popup is None:
@@ -3608,8 +3620,12 @@ class PlaywrightDriver:
                     complete = True
                     break
                 self._page.wait_for_timeout(120)
+        except _DeadlineExpired:
+            expired = True
+            raise
         finally:
-            closed = self._close_list(scope, opener, target) if close else True
+            # After a deadline the connection is not trusted: no key press or lookup follows it.
+            closed = self._close_list(scope, opener, target) if close and not expired else True
         return OptionsListing(
             tuple(_clean(name, 200) for name in seen[:_MAX_OPTIONS]),
             complete=complete,
@@ -3782,6 +3798,8 @@ class PlaywrightDriver:
             known = [str(frame.url) for frame in frames]
             try:
                 frames.extend(self._existing_frames.frames(known))
+            except _DeadlineExpired:
+                raise  # a deadline is not "no extra frames": no write may start after it
             except Exception:  # noqa: BLE001 - a best-effort source must not hide Playwright's frames
                 pass
         return frames
