@@ -2771,3 +2771,63 @@ def test_a_timeout_whose_doubt_cannot_be_saved_says_so(
             flow_name="add-line", values={"Amount": "8"}, model=_model(),
             run_step=lambda s, v: time.sleep(5),
         )  # fmt: skip
+
+
+def test_a_goto_step_has_no_step_deadline_so_a_sign_in_window_is_not_cut_short(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    from blumkin.browser import ledger_ops
+
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    monkeypatch.setattr(ledger_ops, "_STEP_DEADLINE_S", 0.05)
+    from dataclasses import replace
+
+    model = replace(
+        _model(),
+        flows=(
+            Flow(
+                name="open",
+                steps=(FlowStep(action="goto", control=None, expect=None, page="form"),),
+            ),
+        ),
+    )
+
+    result = apply_item(
+        tmp_path, "expense-report", "trip-1", ItemKind.DAY, "2026-10-01",
+        flow_name="open", values={"url": "https://erp.example.com/x"}, model=model,
+        run_step=lambda s, v: time.sleep(0.3),
+    )  # fmt: skip
+
+    assert result.item.state is ItemState.FILLED
+
+
+def test_a_timed_out_step_that_the_flow_no_longer_has_reports_the_changed_flow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    from blumkin.browser import ledger_ops
+    from blumkin.browser.ledger import record_resume
+    from blumkin.browser.ledger_ops import LedgerError
+
+    begin_instance(tmp_path, "expense-report", "trip-1")
+    monkeypatch.setattr(ledger_ops, "_STEP_DEADLINE_S", 0.2)
+    with pytest.raises(ledger_ops.StepTimedOutError):
+        apply_item(
+            tmp_path, "expense-report", "trip-1", ItemKind.DAY, "2026-10-01",
+            flow_name="add-line", values={"Amount": "8"}, model=_model(),
+            run_step=lambda s, v: time.sleep(5),
+        )  # fmt: skip
+    # The flow was shortened since: step 1 is the last step now, and the saved stop is past it.
+    record_resume(
+        tmp_path, "expense-report", "trip-1", ItemKind.DAY, "2026-10-01", "add-line", 3, unsure=True
+    )
+
+    with pytest.raises(LedgerError, match="now has 2 steps"):
+        apply_item(
+            tmp_path, "expense-report", "trip-1", ItemKind.DAY, "2026-10-01",
+            flow_name="add-line", values={"Amount": "8"}, model=_model(),
+            run_step=lambda s, v: None,
+        )  # fmt: skip

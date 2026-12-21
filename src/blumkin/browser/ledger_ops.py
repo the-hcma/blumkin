@@ -70,6 +70,9 @@ _HANDOFF_LOOK_S = 6.0
 #: has no such bound). A step that hangs would otherwise hold the run for as long as the page does
 #: and leave no word of where the time went (#1075).
 _STEP_DEADLINE_S = 120.0
+#: Steps with no step deadline: a handoff is the person's, and a `goto` has its own, longer bound
+#: that leaves room for a manual sign-in (the step timer would cut that window short).
+_UNTIMED_ACTIONS = frozenset({"handoff", "goto"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -395,6 +398,12 @@ def _refuse_by_request(
                 f"where it stopped, got a flow that now has {len(flow.steps)} steps; look at "
                 "the page, then run again with --restart"
             )
+        if start_at is None and unsure and pending_step > len(flow.steps):
+            raise LedgerError(
+                f"Expected {item!r} to go on from step {pending_step} of flow {stopped_in!r}, "
+                f"where it ran out of time, got a flow that now has {len(flow.steps)} steps; "
+                "look at the page, then run again with --restart"
+            )
         if start_at is None and unsure:
             raise LedgerError(
                 f"Expected {item!r} to go on from step {pending_step} of flow {stopped_in!r}, "
@@ -537,7 +546,7 @@ def apply_item(
                 try:
                     outcome = (
                         runner(step, bindings)
-                        if step.action.strip().lower() == "handoff"
+                        if step.action.strip().lower() in _UNTIMED_ACTIONS
                         else _within(
                             _STEP_DEADLINE_S, lambda: runner(step, bindings), number=number
                         )
