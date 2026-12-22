@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.30.0](https://github.com/the-hcma/blumkin/compare/blumkin-v1.29.0...blumkin-v1.30.0) (2026-12-22)
+
+
+### Features
+
+* blumkin upgrade --check reports a newer PyPI release once a day… ([#1083](https://github.com/the-hcma/blumkin/issues/1083)) ([e663d46](https://github.com/the-hcma/blumkin/commit/e663d4634f373fbe74937243b8dcd28834807649))
+
+
+### Bug Fixes
+
+* **browser:** a deadline ends the lookups and cleanup that follow it instead of waiting on a dead connection ([#1082](https://github.com/the-hcma/blumkin/issues/1082)) ([7d9688c](https://github.com/the-hcma/blumkin/commit/7d9688c9cd49ea034e5a6de70a753b7f606cd31f))
+* **browser:** a flow step that hangs ends the run at its own deadline ([#1078](https://github.com/the-hcma/blumkin/issues/1078)) ([7d6e001](https://github.com/the-hcma/blumkin/commit/7d6e001c7d4016c67d46f7660c35fd83c88c3e4d))
+
 ## [1.29.0](https://github.com/the-hcma/blumkin/compare/blumkin-v1.28.0...blumkin-v1.29.0) (2026-12-21)
 
 
