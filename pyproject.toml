@@ -70,7 +70,7 @@ dependencies = [
     "certifi>=2026.11.20",
     "pillow>=13.0.0",
     "pdfplumber>=0.11.11",
-    "opentelemetry-api>=1.46.1",
+    "opentelemetry-api>=1.46.2",
     "pexpect>=4.9.0",
     "playwright>=1.66.0",
     "pyasn1>=0.6.5",
@@ -84,7 +84,7 @@ dev = [
     "pdfplumber>=0.11.11",
     "pyright>=1.1.414",
     "pytest>=9.2.0",
-    "ruff>=0.17.7",
+    "ruff>=0.17.8",
 ]
 # `keychain` and `mcp` are kept as no-op aliases for anyone still typing
 # `pipx install 'blumkin[keychain]'` / `'blumkin[mcp]'` from older docs/scripts:
@@ -156,7 +156,7 @@ dev = [
     "pdfplumber>=0.11.11",
     "pyright>=1.1.414",
     "pytest>=9.2.0",
-    "ruff>=0.17.7",
+    "ruff>=0.17.8",
     "mcp>=2.3.0",
     "keyring>=25.7.0",
     "hatchling>=1.33.0",
