@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.14"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32'",
@@ -281,8 +281,8 @@ requires-dist = [
     { name = "keyring", marker = "sys_platform == 'darwin'", specifier = ">=25.7.0" },
     { name = "keyring", marker = "extra == 'dev'", specifier = ">=25.7.0" },
     { name = "keyring", marker = "extra == 'keychain'", specifier = ">=25.7.0" },
-    { name = "mcp", specifier = ">=2.4.0" },
-    { name = "mcp", marker = "extra == 'mcp'", specifier = ">=2.4.0" },
+    { name = "mcp", specifier = ">=2.4.1" },
+    { name = "mcp", marker = "extra == 'mcp'", specifier = ">=2.4.1" },
     { name = "microsoft-kiota-http", specifier = ">=1.19.1" },
     { name = "msal", specifier = ">=1.40.0" },
     { name = "msgraph-core", specifier = ">=1.5.2" },
@@ -315,7 +315,7 @@ provides-extras = ["dev", "keychain", "mcp", "onepassword", "ocr", "pdf", "xlsx"
 dev = [
     { name = "hatchling", specifier = ">=1.33.0" },
     { name = "keyring", specifier = ">=25.7.0" },
-    { name = "mcp", specifier = ">=2.4.0" },
+    { name = "mcp", specifier = ">=2.4.1" },
     { name = "onepassword-sdk", specifier = ">=0.5.0" },
     { name = "openpyxl", specifier = ">=3.1.5" },
     { name = "pdfplumber", specifier = ">=0.11.11" },
@@ -339,7 +339,7 @@ name = "cffi"
 version = "2.1.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "pycparser", marker = "(python_full_version < '3.15' and implementation_name != 'PyPy') or (implementation_name != 'PyPy' and platform_python_implementation != 'PyPy')" },
+    { name = "pycparser", marker = "implementation_name != 'PyPy'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/9e/ef/008a1939e372c06329a3fce4279c02f328488f3526744906eeec3da7ad5f/cffi-2.1.1.tar.gz", hash = "sha256:dd31f52ea1086513bb9df30f8fcee9b8918323ae067a3d5b78bc826a000712be", size = 530807, upload-time = "2026-08-03T21:21:18.939Z" }
 wheels = [
